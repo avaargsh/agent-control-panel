@@ -4,24 +4,13 @@ The Compose experiment is startup-only: it adds no model or tool route, accepts 
 
 ## Run on an authorized local development host
 
-Requires Docker Engine and Compose v2, a local Unix Docker context, a non-root operator, and access to the upstream registry to obtain the image. Do not run against a remote Docker daemon. Use a fresh checkout and unique Compose project name. The following commands are proposed for runtime acceptance, not reported as executed.
+Use an authorized disposable Linux host with Docker Engine, Compose v2, Bash, curl and Python 3. Run as a non-root operator with an accessible local Unix Docker context and registry access. Do not use a remote daemon.
 
 ```sh
-cd experiments/agentgateway-standalone
-test "$(id -u)" -ne 0
-export AGW_UID="$(id -u)" AGW_GID="$(id -g)"
-export COMPOSE_PROJECT_NAME=acp-agw-local-poc
-mkdir -m 700 state
-docker compose config --quiet
-docker compose up -d
-docker compose ps
-docker compose logs --tail=50 agentgateway
-curl --fail --show-error --silent --max-time 10 -o /dev/null http://127.0.0.1:4000/ui
+bash experiments/agentgateway-standalone/docker_smoke.sh
 ```
 
-Use an unused local port via AGW_PORT if needed and update the URL. Confirm actual listener bindings, container user, internal network, generated config with no model/tool routes, and lack of access from outside the intended development host. Confirm SQLite/config persistence across restart and check that logs contain no credentials. Loopback binding is not enterprise authentication. Docker's actual network behavior, upstream generated defaults and compatibility with dropped capabilities must be verified before declaring PASS.
-
-Stop only the disposable Compose project with `docker compose down`. Retain the state directory for inspection; remove it separately only after confirming it belongs to this experiment. Do not reuse it across tenants.
+The test starts a uniquely named Compose project and publishes an ephemeral loopback port. The startup fixture disables admin, metrics, and readiness listeners, so the probe requires the expected data-plane 404 rather than a management UI. It inspects the container and internal network, checks that the configuration remains intact across a restart, and removes only the disposable project. Configuration persistence does not establish SQLite persistence or a packet-level egress denial. The exact-head Hosted Docker job runs these same checks.
 
 ## Native model and read-only MCP smoke
 
@@ -36,7 +25,7 @@ Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agen
 
 ## Scope and next gates
 
-- M1a: real startup, local UI reachability, image identity, restart, cleanup; currently unverified.
+- M1a: Docker startup, data-listener reachability, isolation configuration, restart, and cleanup. Require a successful Docker smoke on the exact commit.
 - M1b: native loopback model plus synthetic read-only MCP passed; container networking and production service integration are separate gates.
 - M1c: tenant identity, OIDC, authorized routes, denial and revocation cases, trace and usage correlation. No production identity or permits in this experiment.
 
