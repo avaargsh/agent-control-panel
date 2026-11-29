@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import pathlib
+import signal
 import socket
 import subprocess
 import tempfile
+import time
 import httpx, uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -45,6 +47,9 @@ gateways:
     port: {port}
     bindAddress: 127.0.0.1
 llm:
+  policies:
+    timeout:
+      requestTimeout: 2s
   models:
   - name: local-smollm2
     provider: openAI
@@ -130,6 +135,62 @@ mcp:
                         result=await client.call_tool(tools[0].name,arguments={})
                         assert not result.isError and result.content[0].text=="isolated fixture ready" and len(calls)==1
                         print("agentgateway 1.7.0 SDK negotiated",ver,"listed",tools[0].name,"and made exactly one read-only synthetic MCP call")
+                model_route=f"http://127.0.0.1:{port}/v1/chat/completions"
+
+                def assert_no_completion(response):
+                    assert response.status_code >= 400, response.status_code
+                    if "json" in response.headers.get("content-type", ""):
+                        result=response.json()
+                        assert not result.get("choices") and not result.get("usage"), result
+
+                # Pause only the disposable llama.cpp process after its sockets
+                # are established. The HTTP client's timeout exceeds Gateway's.
+                llama.send_signal(signal.SIGSTOP)
+                try:
+                    start=time.monotonic()
+                    response=await hc.post(model_route,json=payload)
+                    elapsed=time.monotonic()-start
+                    assert response.status_code==504 and 1.5<=elapsed<6, (response.status_code,elapsed)
+                    assert_no_completion(response)
+                    print(f"Paused real llama.cpp: HTTP 504 in {elapsed:.2f}s; no completion/usage in response")
+                finally:
+                    llama.send_signal(signal.SIGCONT)
+
+                resumed=await hc.post(model_route,json=payload)
+                resumed.raise_for_status()
+                assert resumed.json()["usage"]["completion_tokens"]>0
+                print("Resumed real llama.cpp: successful completion")
+
+                llama.terminate()
+                try:
+                    llama.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    llama.kill()
+                    llama.wait(timeout=5)
+                llama=None
+                response=await hc.post(model_route,json=payload)
+                assert response.status_code in (502,503), (response.status_code,response.text[:240])
+                assert_no_completion(response)
+                assert len(calls)==1, "failed model requests must not invoke MCP"
+                print(f"Stopped real llama.cpp: HTTP {response.status_code}; no completion/usage or extra MCP calls")
+                # Read the actual access records, not just the client envelope.
+                # This check does not claim OTLP export or billing-ledger behavior.
+                log_path=base/"gateway-mcp.log"
+                async with asyncio.timeout(3):
+                    while True:
+                        records=[line for line in log_path.read_text().splitlines()
+                                 if "http.path=/v1/chat/completions " in line]
+                        model_errors=[line for line in records if "http.status=504 " in line
+                                      or f"http.status={response.status_code} " in line]
+                        if len(model_errors)>=2:
+                            break
+                        await asyncio.sleep(.05)
+                assert len(model_errors)==2, model_errors
+                assert all("gen_ai.usage.output_tokens=" not in line and "duration=" in line
+                           for line in model_errors), model_errors
+                assert any("http.status=200 " in line and "gen_ai.usage.output_tokens=" in line
+                           for line in records), records
+                print("Gateway access logs separately recorded both errors, with durations and no generated-token count.")
         finally:
             for child in (proc, llama):
                 if child is not None:

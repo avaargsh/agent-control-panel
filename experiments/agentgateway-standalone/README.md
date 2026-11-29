@@ -14,14 +14,14 @@ The test starts a uniquely named Compose project and probes the container IP fro
 
 ## Native model and read-only MCP smoke
 
-Use Python 3.12+ with `mcp==1.29.0`, `uvicorn==0.52.1` and `httpx==0.28.1` in a dedicated virtual environment. Supply absolute paths to trusted local binaries and GGUF weights; this script does not download assets or use API keys:
+On Linux, use Python 3.12+ with `mcp==1.29.0`, `uvicorn==0.52.1` and `httpx==0.28.1` in a dedicated virtual environment. Supply absolute paths to trusted local binaries and GGUF weights; this script does not download assets or use API keys:
 
 ```sh
 python model_mcp_smoke.py --gateway /path/to/agentgateway \
   --llama-server /path/to/llama-server --weights /path/to/model.gguf
 ```
 
-Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. Model requests do not invoke MCP automatically. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
+Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. Model requests do not invoke MCP automatically. After the success probes, the script pauses the disposable llama.cpp child and checks the Gateway returns HTTP 504 at its two-second request deadline, resumes it and verifies a fresh completion, then shuts it down and checks HTTP 503. The two failure responses contain no completion or usage, and the access logs carry status and duration without an output-token count. These are access-log checks, not OTLP trace linkage or a billing ledger. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
 
 ## Scope and next gates
 
