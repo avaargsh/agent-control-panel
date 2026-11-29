@@ -1,7 +1,7 @@
 # Disposable connectivity experiment only; no model or tool routes.
 services:
   agentgateway:
-    image: cr.agentgateway.dev/agentgateway:v1.7.0
+    image: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
     user: "${AGW_UID:?set AGW_UID}:${AGW_GID:?set AGW_GID}"
     ports:
       - "127.0.0.1:${AGW_PORT:-4000}:4000"
