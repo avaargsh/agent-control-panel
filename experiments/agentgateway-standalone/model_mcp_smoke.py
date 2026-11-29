@@ -1,4 +1,8 @@
 """Disposable loopback smoke; never accepts user data, credentials, or remote endpoints."""
+# Assertions are the acceptance checks, not optional diagnostics.
+if not __debug__:
+    raise SystemExit("Python optimization disables smoke assertions; run without -O or PYTHONOPTIMIZE.")
+
 import argparse
 import asyncio
 import json
