@@ -167,6 +167,48 @@ mcp:
                         chunks+=sum(bool(choice.get("delta",{}).get("content")) for choice in event["choices"])
                     assert done and chunks > 0 and calls==[]
                     print("SSE generated",chunks,"text chunks and completed")
+                # Ask for a constrained, synthetic envelope through the same
+                # route; validate the generated JSON independently of llama.cpp.
+                def unique_object(pairs):
+                    result={}
+                    for key,value in pairs:
+                        if key in result:
+                            raise ValueError(f"duplicate structured output field: {key}")
+                        result[key]=value
+                    return result
+
+                response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json={
+                    **payload, "max_tokens":64,
+                    "messages":[{"role":"user","content":"Return the readiness of the test fixture and set healthy to true."}],
+                    "response_format":{"type":"json_schema","json_schema":{
+                        "name":"fixture_readiness","strict":True,"schema":{
+                            "type":"object","additionalProperties":False,
+                            "properties":{"status":{"type":"string","enum":["ready"]},
+                                          "healthy":{"type":"boolean","const":True}},
+                            "required":["status","healthy"],
+                        },
+                    }},
+                })
+                response.raise_for_status()
+                structured=response.json()
+                choice=structured["choices"][0]
+                data=json.loads(choice["message"]["content"],object_pairs_hook=unique_object)
+                assert choice["finish_reason"]=="stop" and data=={"status":"ready","healthy":True}
+                assert type(data["healthy"]) is bool and structured["usage"]["completion_tokens"]>0
+                assert calls==[], "a structured response is not an authorization or tool call"
+                print("Structured output: real llama.cpp returned a complete JSON object within the requested schema.")
+                invalid=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json={
+                    **payload, "response_format":{"type":"json_schema","json_schema":{
+                        "name":"invalid_fixture","schema":{"type":"nonexistent-json-type"},
+                    }},
+                })
+                assert invalid.status_code==400, (invalid.status_code,invalid.text[:240])
+                if "json" in invalid.headers.get("content-type",""):
+                    invalid_body=invalid.json()
+                    assert not invalid_body.get("choices") and not invalid_body.get("usage"), invalid_body
+                assert calls==[]
+                print(f"Malformed structured-output schema: HTTP {invalid.status_code}, no completion or tool call.")
+
                 hc.headers.update(traceparent(tool_parent))
                 async with streamable_http_client(f"http://127.0.0.1:{port}/mcp",http_client=hc,terminate_on_close=False) as (rx,tx,_):
                     async with ClientSession(rx,tx) as client:
