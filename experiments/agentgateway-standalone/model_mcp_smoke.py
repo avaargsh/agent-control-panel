@@ -25,13 +25,12 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
-async def main(base, gateway_bin, model_bin, weights):
+async def main(base, gateway_bin, model_bin, weights, trace_id):
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
     with socket.socket() as s: s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
     with socket.socket() as s:
         s.bind(("127.0.0.1",0)); llm_port=s.getsockname()[1]
     app=Server("read-only-fixture"); calls=[]
-    trace_id=secrets.token_bytes(16)
     model_parent=secrets.token_bytes(8)
     tool_parent=secrets.token_bytes(8)
     spans=[]
@@ -205,6 +204,8 @@ mcp:
                 print("OTLP: model and MCP call exported under one trace with distinct parents;",
                       f"{input_tokens}/{output_tokens} model input/output tokens match response")
 
+                print(f"Verified exported trace_id={trace_id.hex()}")
+
                 model_route=f"http://127.0.0.1:{port}/v1/chat/completions"
 
                 def assert_no_completion(response):
@@ -274,12 +275,22 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", required=True, type=pathlib.Path)
     parser.add_argument("--llama-server", required=True, type=pathlib.Path)
     parser.add_argument("--weights", required=True, type=pathlib.Path)
+    parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
+    if args.trace_id is None:
+        trace_id=secrets.token_bytes(16)
+    else:
+        try:
+            trace_id=bytes.fromhex(args.trace_id)
+        except ValueError:
+            parser.error("trace ID must be 32 lowercase hex digits and nonzero")
+        if len(trace_id)!=16 or trace_id.hex()!=args.trace_id or not any(trace_id):
+            parser.error("trace ID must be 32 lowercase hex digits and nonzero")
     with tempfile.TemporaryDirectory(prefix="acp-gateway-") as target:
         base=pathlib.Path(target)
         try:
             asyncio.run(main(base,args.gateway.resolve(strict=True),
-                             args.llama_server.resolve(strict=True),args.weights.resolve(strict=True)))
+                             args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id))
         except Exception:
             for log in (base/"llama.log",base/"gateway-mcp.log"):
                 if log.is_file():

@@ -23,6 +23,17 @@ python model_mcp_smoke.py --gateway /path/to/agentgateway \
 
 Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. Model requests do not invoke MCP automatically. After the success probes, the script pauses the disposable llama.cpp child and checks the Gateway returns HTTP 504 at its two-second request deadline, resumes it and verifies a fresh completion, then shuts it down and checks HTTP 503. The two failure responses contain no completion or usage, and the access logs carry status and duration without an output-token count. Those error checks read access logs, not the billing ledger. A separate loopback OTLP/HTTP receiver verifies that one model completion and the explicit MCP call share the caller-supplied W3C trace ID while preserving distinct parent span IDs. The model span input and output token counts must match the response. The fixture does not connect an ACP Run, production collector or billing ledger. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
 
+### Optional recovered Runtime Run correlation
+
+On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:
+
+```sh
+ACP_CROSS_SERVICE=1 ACP_GATEWAY_TRACE_PROBE=1 \
+  go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
+```
+
+The test requires that the persisted ACP receipt, authenticated Runtime Inspect, and acceptance replay all identify the same Runtime Run. The test harness derives a diagnostic trace ID from that UUID and passes only the trace ID to the loopback Gateway probe; no database details or identity credentials are forwarded. This is cross-process test correlation, not the Runtime worker's production model/tool dispatch or an authorization mechanism.
+
 ## Scope and next gates
 
 - M1a: Docker startup, data-listener reachability, isolation configuration, restart, and cleanup. Require a successful Docker smoke on the exact commit.

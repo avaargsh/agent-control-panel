@@ -510,6 +510,10 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 		t.Fatalf("ACP persisted receipt: %+v %v", stored, err)
 	}
 
+	if os.Getenv("ACP_GATEWAY_TRACE_PROBE") == "1" {
+		probeGatewayTraceForRecoveredRun(t, ctx, stored.RunID, found.RunID, replay.RunID)
+	}
+
 	// Exercise the same ACP Run in the actual pinned Runtime Temporal
 	// dispatcher. Do this BEFORE the conflicting-binding negative control
 	// seeds a second Run. The external driver refuses to create or seed Runs.
