@@ -10,13 +10,14 @@ audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 
 SHA = 'a' * 40
+GITHUB_ACTIONS_APP_ID = 15368
 CONTEXTS = ('verify', 'actual-broker', 'local-repro', 'contracts', 'evidence')
 
 
 def valid():
     return ({'name':'main', 'protected':True, 'commit':{'sha':SHA}}, [
         {'type':'pull_request', 'parameters':{'required_review_thread_resolution':True}}, {'type':'non_fast_forward'}, {'type':'deletion'},
-        {'type':'required_status_checks', 'parameters':{'strict_required_status_checks_policy':True, 'required_status_checks':[{'context':x} for x in CONTEXTS]}},
+        {'type':'required_status_checks', 'parameters':{'strict_required_status_checks_policy':True, 'required_status_checks':[{'context':x, 'integration_id':GITHUB_ACTIONS_APP_ID} for x in CONTEXTS]}},
     ])
 
 
@@ -53,9 +54,23 @@ class AuditTests(unittest.TestCase):
         rules[-1]['parameters']['strict_required_status_checks_policy']=True
         rules[-1]['parameters']['required_status_checks'].append({'context':'verify'})
         self.assertTrue(audit.evaluate(branch,rules,SHA,CONTEXTS))
-        rules[-1]['parameters']['required_status_checks'] = [{'context':x} for x in CONTEXTS]
+        rules[-1]['parameters']['required_status_checks'] = [{'context':x, 'integration_id':GITHUB_ACTIONS_APP_ID} for x in CONTEXTS]
         rules.append({'type':'required_status_checks', 'parameters':{}})
         self.assertTrue(audit.evaluate(branch,rules,SHA,CONTEXTS))
+
+    def test_required_check_must_be_bound_to_github_actions(self):
+        for source in ({}, {'integration_id': None}, {'integration_id': 1},
+                       {'integration_id': '15368'}, {'integration_id': 15368.0},
+                       {'integration_id': True}):
+            for context in audit.DEFAULT_CONTEXTS:
+                with self.subTest(source=source, context=context):
+                    branch, rules = valid()
+                    checks = rules[-1]['parameters']['required_status_checks']
+                    check = next(item for item in checks if item['context'] == context)
+                    check.pop('integration_id')
+                    check.update(source)
+                    self.assertTrue(any('GitHub Actions' in error and context in error
+                                        for error in audit.evaluate(branch, rules, SHA)))
 
     def test_unresolved_review_threads_must_block_even_if_other_rules_match(self):
         branch, rules = valid()

@@ -15,6 +15,7 @@ import urllib.request
 SHA = re.compile(r'^[a-f0-9]{40}$')
 REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 DEFAULT_CONTEXTS = ('verify', 'contracts', 'evidence')
+GITHUB_ACTIONS_APP_ID = 15368
 MANDATORY_RULES = frozenset(('pull_request', 'non_fast_forward', 'deletion', 'required_status_checks'))
 
 
@@ -58,13 +59,20 @@ def evaluate(branch, effective_rules, expected_main, expected_contexts=DEFAULT_C
         return errors
     names = [x.get('context') if isinstance(x, dict) else None for x in required]
     if any(not isinstance(x, str) or not x for x in names) or len(names) != len(set(names)):
-        errors.append('invalid, duplicate, or ambiguous required job contexts')
+        return errors + ['invalid, duplicate, or ambiguous required job contexts']
     if not isinstance(expected_contexts, (tuple, list)) or not expected_contexts:
         errors.append('missing expected required job contexts')
     else:
-        missing = set(expected_contexts) - {x for x in names if isinstance(x, str)}
+        checks_by_context = dict(zip(names, required))
+        missing = set(expected_contexts) - checks_by_context.keys()
         if missing:
             errors.append('missing required job contexts: ' + ', '.join(sorted(missing)))
+        for context in expected_contexts:
+            if context in missing:
+                continue
+            source = checks_by_context[context].get('integration_id')
+            if type(source) is not int or source != GITHUB_ACTIONS_APP_ID:
+                errors.append('required job context must be bound to the GitHub Actions app: ' + context)
     return errors
 
 

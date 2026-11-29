@@ -8,7 +8,11 @@ selected effective-rule prerequisites were observed at a pinned main SHA.
 protection that requires pull requests, disallows force push/deletion, and
 requires strict status checks. Verify the actual **job** names, not workflow display names.
 For all main-targeted PRs, the existing unconditional jobs are `verify`,
-`contracts`, and `evidence`. The `actual-broker` and `local-repro` POC jobs
+`contracts`, and `evidence`. Select **GitHub Actions** as the expected
+source for these three checks (observed app ID `15368`), not **Any source**.
+The auditor blocks if one of these required contexts has no GitHub Actions
+source binding. The app binding alone does not identify the workflow file;
+keep job names unique across workflows. The `actual-broker` and `local-repro` POC jobs
 use `pull_request.paths` filters; **do not set them as global required
 checks**, since unrelated PRs would be blocked by skipped workflows.
 Require POC/security checks only after providing an always-reporting wrapper
