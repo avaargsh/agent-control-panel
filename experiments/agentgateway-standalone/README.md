@@ -4,13 +4,13 @@ The Compose experiment is startup-only: it adds no model or tool route, accepts 
 
 ## Run on an authorized local development host
 
-Use an authorized disposable Linux host with Docker Engine, Compose v2, Bash, curl and Python 3. Run as a non-root operator with an accessible local Unix Docker context and registry access. Do not use a remote daemon.
+Use an authorized disposable Linux host with Docker Engine, Compose v2, Bash, curl and Python 3. Run as a non-root operator with an accessible local Unix Docker context and registry access. Use a local rootful Linux Engine; a VM-based or rootless daemon may not provide the host-to-container route. Do not use a remote daemon.
 
 ```sh
 bash experiments/agentgateway-standalone/docker_smoke.sh
 ```
 
-The test starts a uniquely named Compose project and publishes an ephemeral loopback port. The startup fixture disables admin, metrics, and readiness listeners, so the probe requires the expected data-plane 404 rather than a management UI. It inspects the container and internal network, checks that the configuration remains intact across a restart, and removes only the disposable project. Configuration persistence does not establish SQLite persistence or a packet-level egress denial. The exact-head Hosted Docker job runs these same checks.
+The test starts a uniquely named Compose project and probes the container IP from the Linux Docker host without publishing a port. The startup fixture disables admin, metrics, and readiness listeners, so the probe requires the expected data-plane 404 rather than a management UI. It inspects the container and internal network, checks that the configuration remains intact across a restart, and removes only the disposable project. Configuration persistence does not establish SQLite persistence or a packet-level egress denial. The exact-head Hosted Docker job runs these same checks.
 
 ## Native model and read-only MCP smoke
 

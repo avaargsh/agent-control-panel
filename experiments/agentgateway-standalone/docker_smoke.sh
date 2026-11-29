@@ -28,25 +28,38 @@ trap cleanup EXIT
 cp -- "$source_dir/compose.yaml" "$work/compose.yaml"
 mkdir -m 700 "$work/state"
 install -m 600 -- "$source_dir/startup.yaml" "$work/state/config.yaml"
-export AGW_UID=$(id -u) AGW_GID=$(id -g) AGW_PORT=0
+# Avoid the image attempting to generate a key into the read-only mount.
+python3 - "$work/state/config.yaml" <<'PYKEY'
+import pathlib
+import secrets
+import sys
+
+config = pathlib.Path(sys.argv[1])
+key = secrets.token_hex(32)
+config.write_text(config.read_text().replace("config:\n", f"config:\n  session:\n    key: {key}\n", 1))
+PYKEY
+export AGW_UID=$(id -u) AGW_GID=$(id -g)
 before=$(sha256sum "$work/state/config.yaml")
 "${compose[@]}" config --quiet
 "${compose[@]}" up -d --pull always
 id=$("${compose[@]}" ps -q agentgateway)
-binding=$("${compose[@]}" port agentgateway 4000)
-[[ $binding =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
+discover_ip() {
+    docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$id"
+}
+binding=$(discover_ip)
+[[ $binding =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Internal IPv4 address missing' >&2; exit 1; }
 
 check_listener() {
     for _ in {1..30}; do
         local status
         status=$(curl --noproxy '*' --silent --max-time 2 -o "$work/response" -w '%{http_code}' \
-            "http://$binding/_acp_startup_probe") || true
+            "http://$binding:4000/_acp_startup_probe") || true
         if [[ $status == 404 ]] && grep -Fxq 'route not found' "$work/response"; then
             return 0
         fi
         sleep 1
     done
-    echo "Expected a running, route-free data listener at $binding" >&2
+    echo "Expected a running, route-free data listener at $binding:4000" >&2
     return 1
 }
 check_listener
@@ -65,24 +78,23 @@ network = json.loads((root / "network.json").read_text())[0]
 config = container["Config"]
 host = container["HostConfig"]
 actual_networks = container["NetworkSettings"]["Networks"]
-ports = container["NetworkSettings"]["Ports"]
+ports = container["NetworkSettings"]["Ports"] or {}
 assert container["State"]["Running"] and not host["Privileged"]
 assert config["User"] == f"{os.environ['AGW_UID']}:{os.environ['AGW_GID']}"
 assert "@sha256:" in config["Image"]
 assert "ALL" in host["CapDrop"] and "no-new-privileges:true" in host["SecurityOpt"]
 assert network["Internal"] is True and set(actual_networks) == {network["Name"]}
-assert set(ports) == {"4000/tcp"}
-assert len(ports["4000/tcp"]) == 1 and ports["4000/tcp"][0]["HostIp"] == "127.0.0.1"
+assert not host.get("PortBindings") and not any(ports.values()), "unexpected host port publication"
 mounts = container["Mounts"]
 assert len(mounts) == 1 and mounts[0]["Destination"] == "/config"
 assert mounts[0]["Type"] == "bind" and not mounts[0]["RW"]
 assert pathlib.Path(mounts[0]["Source"]) == (root / "state").resolve()
-print("Docker reports loopback-only port, one internal network, non-root user, dropped caps, and no-new-privileges.")
+print("Docker reports no published ports, one internal network, non-root user, dropped caps, and no-new-privileges.")
 PY
 
 "${compose[@]}" restart agentgateway
-binding=$("${compose[@]}" port agentgateway 4000)
-[[ $binding =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
+binding=$(discover_ip)
+[[ $binding =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Internal IPv4 address missing after restart' >&2; exit 1; }
 check_listener
 [[ $(sha256sum "$work/state/config.yaml") == "$before" ]]
 "${compose[@]}" down --timeout 10

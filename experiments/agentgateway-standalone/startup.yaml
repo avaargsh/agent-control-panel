@@ -1,4 +1,4 @@
-# Only the container's data listener. The host port is published on loopback.
+# Only the container's data listener. Compose does not publish a host port.
 # No model, MCP, admin, readiness, or metrics routes in this startup fixture.
 config:
   adminAddr: "off"
