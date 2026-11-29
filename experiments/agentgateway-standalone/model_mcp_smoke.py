@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import pathlib
+import secrets
 import signal
 import socket
 import subprocess
@@ -19,6 +20,10 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import Tool, TextContent
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
 
 async def main(base, gateway_bin, model_bin, weights):
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
@@ -26,6 +31,14 @@ async def main(base, gateway_bin, model_bin, weights):
     with socket.socket() as s:
         s.bind(("127.0.0.1",0)); llm_port=s.getsockname()[1]
     app=Server("read-only-fixture"); calls=[]
+    trace_id=secrets.token_bytes(16)
+    model_parent=secrets.token_bytes(8)
+    tool_parent=secrets.token_bytes(8)
+    spans=[]
+
+    def traceparent(parent):
+        return {"traceparent":f"00-{trace_id.hex()}-{parent.hex()}-01"}
+
     @app.list_tools()
     async def list_tools():
         return [Tool(name="fixture_status",description="Read a synthetic fixture status",inputSchema={"type":"object","additionalProperties":False,"properties":{}})]
@@ -36,7 +49,26 @@ async def main(base, gateway_bin, model_bin, weights):
         return [TextContent(type="text",text="isolated fixture ready")]
     sessions=StreamableHTTPSessionManager(app,json_response=True,stateless=True)
     async def asgi(scope,receive,send):
-        if scope["path"]=="/mcp": await sessions.handle_request(scope,receive,send)
+        if scope["path"]=="/mcp":
+            await sessions.handle_request(scope,receive,send)
+        elif scope["path"]=="/v1/traces" and scope["method"]=="POST":
+            payload=bytearray()
+            while True:
+                chunk=await receive()
+                if chunk["type"]=="http.disconnect":
+                    return
+                payload.extend(chunk.get("body",b""))
+                assert len(payload)<=2*1024*1024, "trace fixture request too large"
+                if not chunk.get("more_body"):
+                    break
+            request=ExportTraceServiceRequest.FromString(bytes(payload))
+            for resource in request.resource_spans:
+                for scope_spans in resource.scope_spans:
+                    spans.extend(sp for sp in scope_spans.spans if sp.trace_id==trace_id)
+            assert len(spans)<=128, "trace fixture retained too many spans"
+            await send({"type":"http.response.start","status":200,
+                        "headers":[(b"content-type",b"application/x-protobuf")]})
+            await send({"type":"http.response.body","body":ExportTraceServiceResponse().SerializeToString()})
         else:
             await send({"type":"http.response.start","status":404,"headers":[]})
             await send({"type":"http.response.body","body":b""})
@@ -46,6 +78,11 @@ async def main(base, gateway_bin, model_bin, weights):
   adminAddr: "off"
   statsAddr: "off"
   readinessAddr: "off"
+  tracing:
+    otlpProtocol: http
+    otlpEndpoint: http://127.0.0.1:{backend_port}
+    randomSampling: false
+    clientSampling: true
 gateways:
   default:
     port: {port}
@@ -106,7 +143,8 @@ mcp:
                     except OSError: await asyncio.sleep(.1)
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
                 payload={"model":"local-smollm2","messages":[{"role":"user","content":"Write a short greeting."}],"max_tokens":24,"temperature":0}
-                response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload)
+                response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload,
+                                       headers=traceparent(model_parent))
                 if response.status_code != 200: raise RuntimeError(f"model HTTP {response.status_code}: {response.text[:240]}")
                 completion=response.json()
                 message=completion["choices"][0]["message"]["content"]
@@ -130,6 +168,7 @@ mcp:
                         chunks+=sum(bool(choice.get("delta",{}).get("content")) for choice in event["choices"])
                     assert done and chunks > 0 and calls==[]
                     print("SSE generated",chunks,"text chunks and completed")
+                hc.headers.update(traceparent(tool_parent))
                 async with streamable_http_client(f"http://127.0.0.1:{port}/mcp",http_client=hc,terminate_on_close=False) as (rx,tx,_):
                     async with ClientSession(rx,tx) as client:
                         ver=(await client.initialize()).protocolVersion
@@ -139,6 +178,33 @@ mcp:
                         result=await client.call_tool(tools[0].name,arguments={})
                         assert not result.isError and result.content[0].text=="isolated fixture ready" and len(calls)==1
                         print("agentgateway 1.7.0 SDK negotiated",ver,"listed",tools[0].name,"and made exactly one read-only synthetic MCP call")
+                del hc.headers["traceparent"]
+
+                def attributes(span):
+                    return {a.key:a.value for a in span.attributes}
+
+                async with asyncio.timeout(12):
+                    while True:
+                        model_spans=[sp for sp in spans if sp.trace_id==trace_id
+                                     and sp.parent_span_id==model_parent
+                                     and attributes(sp).get("gen_ai.operation.name") is not None]
+                        call_spans=[sp for sp in spans if sp.trace_id==trace_id
+                                    and sp.parent_span_id==tool_parent
+                                    and "mcp.method.name" in attributes(sp)
+                                    and attributes(sp)["mcp.method.name"].string_value=="tools/call"]
+                        if model_spans and call_spans:
+                            break
+                        await asyncio.sleep(.1)
+                assert len(model_spans)==len(call_spans)==1
+                assert model_spans[0].span_id!=call_spans[0].span_id
+                model_attributes=attributes(model_spans[0])
+                input_tokens=model_attributes["gen_ai.usage.input_tokens"].int_value
+                output_tokens=model_attributes["gen_ai.usage.output_tokens"].int_value
+                assert input_tokens==completion["usage"]["prompt_tokens"]
+                assert output_tokens==completion["usage"]["completion_tokens"]
+                print("OTLP: model and MCP call exported under one trace with distinct parents;",
+                      f"{input_tokens}/{output_tokens} model input/output tokens match response")
+
                 model_route=f"http://127.0.0.1:{port}/v1/chat/completions"
 
                 def assert_no_completion(response):
