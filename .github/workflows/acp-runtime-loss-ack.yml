@@ -102,12 +102,12 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           repository: avaargsh/agent-runtime
-          ref: cf72013fe10e3f9271a9f44583364b669d91c93f
+          ref: 0427c39d14482ff52595f1d25e10af9b872f7901
           path: runtime-source
           persist-credentials: false
       - name: Verify exact Runtime source checkout
         working-directory: runtime-source
-        run: test "$(git rev-parse HEAD)" = 'cf72013fe10e3f9271a9f44583364b669d91c93f'
+        run: test "$(git rev-parse HEAD)" = '0427c39d14482ff52595f1d25e10af9b872f7901'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
           go-version: '1.27.4'
@@ -128,7 +128,7 @@ jobs:
       - name: Compile isolated read-only lifecycle fixture
         working-directory: runtime-source
         run: |
-          test "$(git rev-parse HEAD)" = 'cf72013fe10e3f9271a9f44583364b669d91c93f'
+          test "$(git rev-parse HEAD)" = '0427c39d14482ff52595f1d25e10af9b872f7901'
           test "$(git -C ../acp rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p cmd/acp-lifecycle-ci-fixture
           cp ../acp/internal/runtimeinspect/testdata/runtime_lifecycle_fixture.go cmd/acp-lifecycle-ci-fixture/main.go
