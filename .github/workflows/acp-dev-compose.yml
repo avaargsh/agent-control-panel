@@ -32,23 +32,12 @@ jobs:
           docker compose version
       - name: Check smoke port environment contract (offline)
         run: sh ./deploy/dev/test-verify-port.sh
+      - name: Check restart acceptance contract (offline)
+        run: sh ./deploy/dev/test-verify-restart.sh
       - name: Build, start, and verify the documented stack
         run: ./deploy/dev/verify.sh
       - name: Verify migration ledger survives stack restart
-        shell: bash
-        run: |
-          set -euo pipefail
-          ledger() {
-            ./deploy/dev/compose.sh exec -T db psql -XAt -v ON_ERROR_STOP=1 -U acp_dev -d acp_dev \
-              -c "SELECT count(*), max(version), md5(string_agg(checksum || applied_at::text, ',' ORDER BY version)) FROM schema_migrations;"
-          }
-          before=$(ledger)
-          test "${before%%|*}" -gt 0
-          ./deploy/dev/compose.sh down
-          ./deploy/dev/compose.sh up --wait --wait-timeout 120
-          test "$(ledger)" = "$before"
-          test "$(curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:18080/readyz)" = ready
-          echo ACP_COMPOSE_PERSISTENCE_PASS
+        run: sh ./deploy/dev/verify-restart.sh
       - name: Clean up only this checkout's stack
         if: always()
         shell: bash
