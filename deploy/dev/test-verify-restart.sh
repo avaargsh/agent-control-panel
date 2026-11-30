@@ -38,6 +38,7 @@ for arg do url=$arg; done
 port=$(cat "$TEST_STATE/port")
 test "$url" = "http://127.0.0.1:$port/readyz"
 printf '%s' "${TEST_READY:-ready}"
+exit "${TEST_READY_EXIT:-0}"
 STUB
 chmod +x "$tmp/compose.sh" "$tmp/bin/curl"
 PATH="$tmp/bin:$PATH"; export PATH
@@ -56,7 +57,7 @@ expect_failure() {
         exit 1
     fi
 }
-unset ACP_DEV_HTTP_PORT TEST_BEFORE TEST_AFTER TEST_READY
+unset ACP_DEV_HTTP_PORT TEST_BEFORE TEST_AFTER TEST_READY TEST_READY_EXIT
 reset
 sh "$tmp/verify-restart.sh" | grep -Fx ACP_COMPOSE_PERSISTENCE_PASS
 test "$(cat "$TEST_STATE/port")" = 18080
@@ -77,4 +78,10 @@ reset
 expect_failure env 'TEST_AFTER=2|2|changed' sh "$tmp/verify-restart.sh"
 reset
 expect_failure env TEST_READY=not-ready sh "$tmp/verify-restart.sh"
+reset
+multiline=$(printf '%s\n%s' '2|2|0123456789abcdef0123456789abcdef' 'unexpected row')
+expect_failure env TEST_BEFORE="$multiline" TEST_AFTER="$multiline" sh "$tmp/verify-restart.sh"
+test ! -e "$TEST_STATE/events"
+reset
+expect_failure env TEST_READY=ready TEST_READY_EXIT=18 sh "$tmp/verify-restart.sh"
 printf '%s\n' ACP_COMPOSE_RESTART_CONTRACT_PASS
