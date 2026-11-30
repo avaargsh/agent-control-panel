@@ -48,12 +48,34 @@ def run_worker(checkout, endpoint):
     for name in ("committed", "unknown"):
         if not re.search(rf"^\s*--- PASS: {TEST}/{name} \(", output, re.MULTILINE):
             raise RuntimeError(f"missing executed Worker PASS: {name}")
+    tokens = committed_receipt_tokens(output)
     print(output, end="" if output.endswith("\n") else "\n")
+    return tokens
 
 
-def model_records_complete(lines):
-    records = [line for line in lines if "http.path=/v1/chat/completions " in line]
-    return len(records) == 2 and all(
-        "http.status=200 " in line and re.search(r"gen_ai\.usage\.output_tokens=[1-9][0-9]*(?:\s|$)", line)
-        for line in records
+def committed_receipt_tokens(output):
+    counts = re.findall(
+        r"Replacement Worker reused one durable v20 model receipt \(([1-9][0-9]*) generated tokens\); business Run remains QUEUED\.",
+        output,
     )
+    if len(counts) != 1 or len(counts[0]) > 2 or not 1 <= int(counts[0]) <= 24:
+        raise RuntimeError("missing or invalid committed Runtime receipt token count")
+    return int(counts[0])
+
+
+def model_records_complete(lines, committed_tokens):
+    records = [line for line in lines if re.search(r"(?:^|\s)http\.path=/v1/chat/completions(?:\s|$)", line)]
+    if len(records) != 2 or not 1 <= committed_tokens <= 24:
+        return False
+    counts = []
+    for line in records:
+        statuses = re.findall(r"(?:^|\s)http\.status=(\S+)", line)
+        tokens = re.findall(r"(?:^|\s)gen_ai\.usage\.output_tokens=(\S+)", line)
+        if statuses != ["200"] or len(tokens) != 1 or not re.fullmatch(r"[1-9][0-9]?", tokens[0]):
+            return False
+        count = int(tokens[0])
+        if count > 24:
+            return False
+        counts.append(count)
+    # The committed scenario finishes before the UNKNOWN scenario starts.
+    return counts[0] == committed_tokens

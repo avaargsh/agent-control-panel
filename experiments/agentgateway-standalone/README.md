@@ -43,7 +43,10 @@ The opt-in stage runs the existing named real-model Worker regression before
 any diagnostic smoke traffic, checks both committed and UNKNOWN subtest PASS
 markers using the v21 persistent observation reservation and v20 immutable receipt,
 and independently requires exactly two successful completion access
-records with generated tokens and no MCP calls. The GGUF checksum and Runtime
+records with unique positive output-token fields within the 24-token limit and
+no MCP calls. The first access record must match the committed Runtime receipt's
+output token count (committed precedes UNKNOWN); the second has no persisted
+receipt to reconcile. The GGUF checksum and Runtime
 source pin are checked; binary provenance remains the operator's prerequisite.
 The ordinary Docker workflow runs only the offline orchestration tests and
 startup smoke, not this real-model stage. No production dispatch, terminal

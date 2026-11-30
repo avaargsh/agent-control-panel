@@ -146,15 +146,16 @@ mcp:
             if runtime_checkout is not None:
                 # Run before any smoke model requests, so the Gateway access
                 # records independently count only the two Worker scenarios.
-                await asyncio.to_thread(worker_recovery.run_worker, runtime_checkout,
-                                        f"http://127.0.0.1:{port}/v1/chat/completions")
+                committed_tokens = await asyncio.to_thread(
+                    worker_recovery.run_worker, runtime_checkout,
+                    f"http://127.0.0.1:{port}/v1/chat/completions")
                 async with asyncio.timeout(5):
                     while not worker_recovery.model_records_complete(
-                        (base/"gateway-mcp.log").read_text().splitlines()
+                        (base/"gateway-mcp.log").read_text().splitlines(), committed_tokens
                     ):
                         await asyncio.sleep(.1)
                 assert calls==[], "Worker model stage must not call MCP"
-                print("ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; no MCP calls")
+                print(f"ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; committed output tokens={committed_tokens}; no MCP calls")
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
                 payload={"model":"local-smollm2","messages":[{"role":"user","content":"Write a short greeting."}],"max_tokens":24,"temperature":0}
                 response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload,
