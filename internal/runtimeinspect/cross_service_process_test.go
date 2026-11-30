@@ -542,7 +542,6 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		t.Fatalf("ACP persisted receipt: %+v %v", stored, err)
 	}
 
-
 	// The normal recovery fixture can also exercise the exact candidate's
 	// read-only lifecycle handler in a separate loopback process. The
 	// deployed Runtime API and other optional suites remain unchanged.
