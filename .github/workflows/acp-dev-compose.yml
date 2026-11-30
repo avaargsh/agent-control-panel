@@ -30,6 +30,8 @@ jobs:
           printf 'ACP_COMPOSE_MERGE_SHA=%s\n' "$GITHUB_SHA"
           docker version --format 'Engine {{.Server.Version}}'
           docker compose version
+      - name: Check smoke port environment contract (offline)
+        run: sh ./deploy/dev/test-verify-port.sh
       - name: Build, start, and verify the documented stack
         run: ./deploy/dev/verify.sh
       - name: Verify migration ledger survives stack restart
