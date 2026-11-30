@@ -143,7 +143,7 @@ jobs:
           ACP_LIFECYCLE_FIXTURE_BIN: ${{ runner.temp }}/acp-runtime-lifecycle-fixture
         run: |
           set -o pipefail
-          go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart ./internal/runtimeinspect | tee "$RUNNER_TEMP/lifecycle-test.log"
+          go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect | tee "$RUNNER_TEMP/lifecycle-test.log"
           grep -F 'ACP_RUNTIME_LIFECYCLE_READ_PASS:' "$RUNNER_TEMP/lifecycle-test.log"
 
 # This gate proves two independent PG stores, real mTLS acceptance/Inspect,
