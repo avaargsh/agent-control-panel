@@ -84,7 +84,8 @@ test: require-go
 	go test -race -count=1 ./...
 
 build-operations: require-go
-	mkdir -p $(BIN_DIR)
+	@if [ -L "$(BIN_DIR)" ]; then printf '%s\n' "error: $(BIN_DIR)/ must not be a symbolic link" >&2; exit 1; fi
+	mkdir -p "$(BIN_DIR)"
 	go build -o $(BIN_DIR)/agent-control-panel ./cmd/agent-control-panel
 
 build: build-operations

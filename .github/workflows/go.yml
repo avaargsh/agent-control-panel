@@ -62,6 +62,20 @@ jobs:
       # Exercise the root Makefile. This does not replace the checks below.
       - name: Makefile lint and build
         run: make lint build
+      - name: Reject a linked Makefile output directory
+        run: |
+          make clean
+          outside="$(mktemp -d "$RUNNER_TEMP/make-output.XXXXXX")"
+          trap 'rm -f bin; rmdir "$outside"' EXIT
+          ln -s "$outside" bin
+          for target in build-operations build run; do
+            if timeout 10s make "$target" >"$RUNNER_TEMP/make-output.log" 2>&1; then
+              echo "make $target unexpectedly accepted a symbolic link" >&2
+              exit 1
+            fi
+            grep -F 'error: bin/ must not be a symbolic link' "$RUNNER_TEMP/make-output.log"
+          done
+          test -z "$(ls -A "$outside")"
       - name: Apply PostgreSQL schema
         env:
           PGPASSWORD: agent-ci
