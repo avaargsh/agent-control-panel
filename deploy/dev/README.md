@@ -27,6 +27,34 @@ volume. Use the wrapper for all Compose commands:
 ./deploy/dev/compose.sh down
 ```
 
+### Reproduce the restart acceptance check
+
+In a disposable checkout with the development stack running, use the same
+port for startup and restart. For example:
+
+```sh
+export ACP_DEV_HTTP_PORT=18081  # optional; the default is 18080
+./deploy/dev/verify.sh
+sh ./deploy/dev/verify-restart.sh
+```
+
+The restart check stops and starts this checkout's services without removing
+the database volume. It compares migration ledger count, version, and checksum
+fingerprint before and after restart and checks Operations readiness. Success
+prints `ACP_COMPOSE_PERSISTENCE_PASS`. A missing or empty ledger, changed
+ledger, or failed readiness check is a failure. Use only on the disposable
+local development stack; do not use it to restart a shared deployment.
+For independent-host evidence, record the checkout commit, Docker Engine and
+Compose versions, and both smoke and persistence results.
+
+The shell contract regression can run without Docker:
+
+```sh
+sh ./deploy/dev/test-verify-restart.sh
+```
+
+This offline regression does not replace the real Docker restart check.
+
 To intentionally delete this development database, add `--volumes` to the
 `down` command. Keep the private `deploy/dev/.secrets/` directory while
 keeping the volume: the stored project name selects that volume, and deleting
@@ -39,5 +67,5 @@ use immutable multi-platform image indexes. Update each digest together with
 its tag and version assertion, then rerun the smoke. Runtime/Temporal are not
 part of this slice. The HTTP readiness check covers the Operations process only. The path-filtered
 [development Compose workflow](../../.github/workflows/acp-dev-compose.yml)
-runs the documented command on a real Docker runner and verifies persistence
-after down/up plus checkout-scoped cleanup. It is not a production check.
+runs the documented smoke and restart commands on a real Docker runner and
+verifies checkout-scoped cleanup. It is not a production check.
