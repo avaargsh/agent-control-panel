@@ -23,6 +23,31 @@ python model_mcp_smoke.py --gateway /path/to/agentgateway \
 
 Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. The same model route also tests strict JSON structured output and a malformed schema (HTTP 400 with no completion or tool call). Structured output is validated independently of the model and is never treated as a tool authorization. Model requests do not invoke MCP automatically. After the success probes, the script pauses the disposable llama.cpp child and checks the Gateway returns HTTP 504 at its two-second request deadline, resumes it and verifies a fresh completion, then shuts it down and checks HTTP 503. The two failure responses contain no completion or usage, and the access logs carry status and duration without an output-token count. Those error checks read access logs, not the billing ledger. A separate loopback OTLP/HTTP receiver verifies that one model completion and the explicit MCP call share the caller-supplied W3C trace ID while preserving distinct parent span IDs. The model span input and output token counts must match the response. The fixture does not connect an ACP Run, production collector or billing ledger. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
 
+### Optional real Worker model receipt recovery
+
+On a disposable local development host only, prepare the documented pinned GGUF,
+trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
+`1dc451752a56ccc96231328ababd9bfaa8e93f2e`, and the isolated test database
+`agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
+The Temporal development server is started by the existing Runtime test;
+its existing pinned CLI download and Go dependency prerequisites must be available.
+Do not use a shared or production database.
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --runtime-checkout /path/to/clean/agent-runtime
+```
+
+The opt-in stage runs the existing named real-model Worker regression before
+any diagnostic smoke traffic, checks both committed and UNKNOWN subtest PASS
+markers, and independently requires exactly two successful completion access
+records with generated tokens and no MCP calls. The GGUF checksum and Runtime
+source pin are checked; binary provenance remains the operator's prerequisite.
+The ordinary Docker workflow runs only the offline orchestration tests and
+startup smoke, not this real-model stage. No production dispatch, terminal
+business status, general retry authorization or billing is established.
+
 ### Optional recovered Runtime Run correlation
 
 On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:

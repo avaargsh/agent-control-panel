@@ -14,6 +14,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import worker_recovery
 import httpx, uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -25,7 +26,9 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
-async def main(base, gateway_bin, model_bin, weights, trace_id):
+async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None):
+    if runtime_checkout is not None:
+        worker_recovery.verify_weights(weights)
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
     with socket.socket() as s: s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
     with socket.socket() as s:
@@ -140,6 +143,18 @@ mcp:
                         _,writer=await asyncio.open_connection("127.0.0.1",port)
                         writer.close();await writer.wait_closed();break
                     except OSError: await asyncio.sleep(.1)
+            if runtime_checkout is not None:
+                # Run before any smoke model requests, so the Gateway access
+                # records independently count only the two Worker scenarios.
+                await asyncio.to_thread(worker_recovery.run_worker, runtime_checkout,
+                                        f"http://127.0.0.1:{port}/v1/chat/completions")
+                async with asyncio.timeout(5):
+                    while not worker_recovery.model_records_complete(
+                        (base/"gateway-mcp.log").read_text().splitlines()
+                    ):
+                        await asyncio.sleep(.1)
+                assert calls==[], "Worker model stage must not call MCP"
+                print("ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; no MCP calls")
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
                 payload={"model":"local-smollm2","messages":[{"role":"user","content":"Write a short greeting."}],"max_tokens":24,"temperature":0}
                 response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload,
@@ -317,6 +332,7 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", required=True, type=pathlib.Path)
     parser.add_argument("--llama-server", required=True, type=pathlib.Path)
     parser.add_argument("--weights", required=True, type=pathlib.Path)
+    parser.add_argument("--runtime-checkout", type=pathlib.Path, help="Opt-in clean pinned Runtime checkout; disposable loopback PostgreSQL required")
     parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
     if args.trace_id is None:
@@ -332,7 +348,8 @@ if __name__ == "__main__":
         base=pathlib.Path(target)
         try:
             asyncio.run(main(base,args.gateway.resolve(strict=True),
-                             args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id))
+                             args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id,
+                             args.runtime_checkout.resolve(strict=True) if args.runtime_checkout else None))
         except Exception:
             for log in (base/"llama.log",base/"gateway-mcp.log"):
                 if log.is_file():
