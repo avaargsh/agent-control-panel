@@ -12,10 +12,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +42,40 @@ func TestDisposableIssueGoalLostACK(t *testing.T) {
 	testCrossServiceLostACK(t, true)
 }
 
+// This Hosted lane uses a persisted synthetic ACP input and a counted
+// local HTTP response, not live GoalSubmit, IdP or real inference.
+func TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture(t *testing.T) {
+	if os.Getenv("ACP_SAME_RUN_MODEL_FIXTURE") != "1" {
+		t.Skip("requires fresh dedicated databases and pinned Runtime binaries")
+	}
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL") != "" || os.Getenv("ACP_GOLDEN_PATH") == "1" {
+		t.Fatal("synthetic model lane must not reuse another model or Golden Path")
+	}
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"local-smollm2","choices":[{"finish_reason":"stop","message":{"content":"Hello!"}}],"usage":{"completion_tokens":3}}`)
+	}))
+	defer model.Close()
+	t.Setenv("ACP_DISPOSABLE_ISSUE_MODEL_URL", model.URL+"/v1/chat/completions")
+	testCrossServiceLostACKMode(t, true, true)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("expected one independent model HTTP request, got %d", n)
+	}
+	t.Log("ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate")
+}
+
 func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
+	t.Helper()
+	testCrossServiceLostACKMode(t, issueGoal, false)
+}
+
+func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 	t.Helper()
 	if os.Getenv("ACP_CROSS_SERVICE") != "1" {
 		if issueGoal {
@@ -70,7 +105,14 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		if golden {
 			t.Fatal("public Issue recovery must not enable workflow execution")
 		}
-		requireDisposableIssueRecovery(t, acpDSN, runtimeDSN)
+		if syntheticModel {
+			requireDisposableIssueDatabases(t, acpDSN, runtimeDSN)
+			if modelEndpoint == "" {
+				t.Fatal("synthetic model lane requires its local fixture")
+			}
+		} else {
+			requireDisposableIssueRecovery(t, acpDSN, runtimeDSN)
+		}
 	}
 	timeout := 90 * time.Second
 	if issueGoal && os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN") != "" {
@@ -148,6 +190,11 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		}
 	}
 	input := []byte(`{ "message": "replay", "number": 9007199254740993 }`)
+	if syntheticModel {
+		// Exact Runtime disposable input shape, no source read or source
+		// authorization assertion. The fixture uses only the fixed greeting.
+		input = []byte(`{"kind":"github.issue.fix.v1","issue_url":"https://github.com/avaargsh/tmp/issues/1","issue_snapshot_digest":"sha256:1dbe66a090f87fe6e19af59c00956346b6bfeed8907c31cfe58eb6196addfaad","target_branch":"main","experiment_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","integration_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","acceptance_rules_digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333","budget":{"max_tokens":1000,"max_runtime_seconds":600,"max_sandbox_seconds":300}}`)
+	}
 	var releaseArtifact []byte
 	if golden {
 		input = []byte(`{"objective":"sre_incident_triage","service":"payments","signal":"latency"}`)
@@ -157,7 +204,7 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if issueGoal {
+	if issueGoal && !syntheticModel {
 		intent, input = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
 	} else if golden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
@@ -666,6 +713,12 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 				after, err := repo.Get(ctx, intent.TenantID, intent.ID)
 				if err != nil || after != stored {
 					t.Fatalf("model recovery changed ACP intent: %+v (%v)", after, err)
+				}
+				if syntheticModel {
+					var tokens int
+					if err := runtimePool.QueryRow(ctx, "SELECT output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&tokens); err != nil || tokens != 3 {
+						t.Fatalf("synthetic receipt tokens: %d (%v)", tokens, err)
+					}
 				}
 				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
 			}

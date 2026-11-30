@@ -26,7 +26,7 @@ import (
 
 // Require fresh, dedicated loopback databases; the test provisions owner-side
 // fixtures and sends no GitHub mutation or real task to any external service.
-func requireDisposableIssueRecovery(t *testing.T, acpDSN, runtimeDSN string) {
+func requireDisposableIssueDatabases(t *testing.T, acpDSN, runtimeDSN string) {
 	t.Helper()
 	for _, spec := range []struct{ dsn, database string }{
 		{acpDSN, "/acp72_disposable"}, {runtimeDSN, "/runtime72_disposable"},
@@ -37,6 +37,11 @@ func requireDisposableIssueRecovery(t *testing.T, acpDSN, runtimeDSN string) {
 			t.Fatal("Issue recovery requires named disposable loopback PostgreSQL databases")
 		}
 	}
+}
+
+func requireDisposableIssueRecovery(t *testing.T, acpDSN, runtimeDSN string) {
+	t.Helper()
+	requireDisposableIssueDatabases(t, acpDSN, runtimeDSN)
 	u, err := url.Parse(os.Getenv("ACP_REAL_IDP_ISSUER"))
 	if err != nil || u.Scheme != "https" || u.Hostname() != "127.0.0.1" ||
 		u.Port() == "" || u.Path != "/realms/acp-ci" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
