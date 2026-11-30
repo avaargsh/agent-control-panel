@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,22 @@ func TestTraceReadPreflightLiveCatalog(t *testing.T) {
 	deny(a, "tenant-b", "project-shared")
 	deny(b, "tenant-a", "project-shared")
 	deny(a, "tenant-a", "project-other")
+	deny(a, "tenant-a", "missing-project")
+	for _, stmt := range []string{
+		"UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'",
+		"UPDATE admission_projects SET enabled=false WHERE tenant_id='tenant-a' AND project_id='project-shared'",
+		"UPDATE admission_principals SET enabled=false WHERE tenant_id='tenant-a'",
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+		deny(a, "tenant-a", "project-shared")
+		allow(b, "tenant-b")
+		if _, err := pool.Exec(ctx, strings.Replace(stmt, "enabled=false", "enabled=true", 1)); err != nil {
+			t.Fatal(err)
+		}
+		allow(a, "tenant-a")
+	}
 	for _, scope := range []string{RunIntentCreateScope, TraceReadScope + ":extra", "", TraceReadScope + " "} {
 		id := a
 		id.Scope = scope

@@ -164,7 +164,33 @@ jobs:
             exit 1
           fi
           test -n "$PGTEST_DSN"
-          go test -race -count=1 -v -run '^TestTraceReadPreflightLiveCatalog$' ./internal/admission | tee source-trace-read.log
+          go test -race -count=1 -v -run '^TestTraceReadPreflight(LiveCatalog|Boundary) ./internal/admission | tee source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightLiveCatalog (' source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightBoundary (' source-trace-read.log
+          if grep -F -- '--- SKIP: TestTraceReadPreflightLiveCatalog' source-trace-read.log; then
+            echo 'source HEAD trace-read catalog test was skipped' >&2
+            exit 1
+          fi
+          go test -race -count=1 ./cmd/acp-authority-api
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestAuthorityCutoverPostgres(DrainPrimitive|GenerationCAS|StoreContract|Migration|LedgerACL)$' ./cmd/acp-authority-api | tee cutover-probes.log
+          for probe in TestAuthorityCutoverPostgresDrainPrimitive TestAuthorityCutoverPostgresGenerationCAS TestAuthorityCutoverPostgresStoreContract TestAuthorityCutoverPostgresMigration TestAuthorityCutoverPostgresLedgerACL; do
+            grep -F -- "--- PASS: $probe (" cutover-probes.log
+            if grep -F -- "--- SKIP: $probe" cutover-probes.log; then
+              echo "Required cutover probe skipped: $probe" >&2
+              exit 1
+            fi
+          done
+          go test -race -count=1 -v -run '^TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS$' ./internal/authorityhttp | tee guard-cancel.log
+          for probe in capability protected_workspace; do
+            grep -F -- "--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS/$probe (" guard-cancel.log
+          done
+          grep -F -- '--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS (' guard-cancel.log
+          if grep -F -- '--- SKIP: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS' guard-cancel.log; then
+            echo 'Guard cancellation regression skipped' >&2
+            exit 1
+          fi
+ ./internal/admission | tee source-trace-read.log
           grep -F -- '--- PASS: TestTraceReadPreflightLiveCatalog (' source-trace-read.log
           if grep -F -- '--- SKIP: TestTraceReadPreflightLiveCatalog' source-trace-read.log; then
             echo 'source HEAD trace-read catalog test was skipped' >&2
