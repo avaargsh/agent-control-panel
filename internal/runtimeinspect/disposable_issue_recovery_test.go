@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/avaargsh/agent-control-panel/internal/admission"
@@ -175,4 +177,46 @@ func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool
 	}
 	t.Log("live GitHub Issue + HTTPS Keycloak GoalSubmit: created, replayed same receipt, denied revoked membership")
 	return intent, persisted
+}
+
+// Model execution is opt-in and restricted to the existing disposable
+// Issue driver. The historical identity-only path remains the default.
+func disposableIssueDriver(binary, cli, endpoint string) (string, error) {
+	if endpoint == "" {
+		return "TestExternalIssueAdmissionTemporalRecovery", nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" ||
+		u.User != nil || u.Opaque != "" || u.RawPath != "" || u.Path != "/v1/chat/completions" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !filepath.IsAbs(binary) || !filepath.IsAbs(cli) {
+		return "", fmt.Errorf("model driver requires absolute fixture binaries and the exact loopback Gateway route")
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 || endpoint != fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", port) {
+		return "", fmt.Errorf("model driver requires a canonical loopback port")
+	}
+	return "TestExternalIssueModelWorkerRecovery", nil
+}
+
+func TestDisposableIssueDriverSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, binary, cli, endpoint, want string
+	}{
+		{"identity only", "", "", "", "TestExternalIssueAdmissionTemporalRecovery"},
+		{"model", "/tmp/runtime.test", "/tmp/temporal", "http://127.0.0.1:12345/v1/chat/completions", "TestExternalIssueModelWorkerRecovery"},
+		{"missing binary", "", "/tmp/temporal", "http://127.0.0.1:12345/v1/chat/completions", ""},
+		{"relative cli", "/tmp/runtime.test", "temporal", "http://127.0.0.1:12345/v1/chat/completions", ""},
+		{"remote", "/tmp/runtime.test", "/tmp/temporal", "http://example.org:12345/v1/chat/completions", ""},
+		{"credentials", "/tmp/runtime.test", "/tmp/temporal", "http://user@127.0.0.1:12345/v1/chat/completions", ""},
+		{"query", "/tmp/runtime.test", "/tmp/temporal", "http://127.0.0.1:12345/v1/chat/completions?x=1", ""},
+		{"wrong route", "/tmp/runtime.test", "/tmp/temporal", "http://127.0.0.1:12345/v1/models", ""},
+		{"invalid port", "/tmp/runtime.test", "/tmp/temporal", "http://127.0.0.1:65536/v1/chat/completions", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := disposableIssueDriver(tc.binary, tc.cli, tc.endpoint)
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Fatalf("driver=%q err=%v, want %q", got, err, tc.want)
+			}
+		})
+	}
 }

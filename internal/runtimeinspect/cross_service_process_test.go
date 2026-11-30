@@ -31,7 +31,8 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 }
 
 // TestDisposableIssueGoalLostACK opts into real public Issue reads and a
-// disposable issuer/catalog, but runs only Runtime admission/reconciliation.
+// disposable issuer/catalog. Admission/reconciliation is the default; an
+// explicitly configured isolated driver may additionally exercise fixed inference.
 func TestDisposableIssueGoalLostACK(t *testing.T) {
 	if os.Getenv("ACP_DISPOSABLE_ISSUE_RECOVERY") != "1" {
 		t.Skip("requires separate disposable ACP and Runtime databases and an isolated live issuer")
@@ -52,6 +53,19 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		t.Fatal("two independent databases and pinned Runtime executable are required")
 	}
 	golden := os.Getenv("ACP_GOLDEN_PATH") == "1"
+	modelEndpoint := os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL")
+	issueDriver := "TestExternalIssueAdmissionTemporalRecovery"
+	if modelEndpoint != "" {
+		if !issueGoal || golden {
+			t.Fatal("model recovery requires the isolated Issue fixture")
+		}
+		var err error
+		issueDriver, err = disposableIssueDriver(os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN"),
+			os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI"), modelEndpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if issueGoal {
 		if golden {
 			t.Fatal("public Issue recovery must not enable workflow execution")
@@ -620,17 +634,42 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 			t.Fatalf("disposable Runtime database has unexpected runs/start-requests/principal snapshots: %v (%v)", counts, err)
 		}
 		if binary := os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN"); binary != "" {
-			driver := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^TestExternalIssueAdmissionTemporalRecovery$")
+			driver := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^"+issueDriver+"$")
 			driver.Env = append(goldenPathChildEnvironment(),
 				"RUNTIME_EXTERNAL_ISSUE_TEST=1", "RUNTIME_ISSUE_DATABASE_URL="+runtimeDSN,
 				"RUNTIME_ISSUE_TENANT="+intent.TenantID, "RUNTIME_ISSUE_INTENT="+intent.ID,
 				"RUNTIME_ISSUE_DIGEST="+intent.RequestDigest, "RUNTIME_ISSUE_RUN="+runID,
 				"RUNTIME_ISSUE_TEMPORAL_CLI="+os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI"))
+			if modelEndpoint != "" {
+				driver.Env = append(driver.Env, "RUNTIME_EXTERNAL_ISSUE_MODEL_TEST=1", "RUNTIME_CODING_MODEL_URL="+modelEndpoint)
+			}
 			output, err := driver.CombinedOutput()
-			if err != nil || !bytes.Contains(output, []byte("--- PASS: TestExternalIssueAdmissionTemporalRecovery")) {
+			if err != nil || !bytes.Contains(output, []byte("--- PASS: "+issueDriver+" (")) {
 				t.Fatalf("external Issue Temporal probe failed: %v\n%s", err, output)
 			}
-			t.Logf("same-Run identity-only Temporal probe:\n%s", output)
+			if modelEndpoint != "" {
+				marker := "EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run " + runID + "; one request and receipt; business state unchanged"
+				if bytes.Count(output, []byte(marker)) != 1 ||
+					!bytes.Contains(output, []byte("RUNTIME_MODEL_OBSERVATION_RECOVERY_PASS: RECORDED")) {
+					t.Fatal("missing same-Run model recovery evidence")
+				}
+				var requests, receipts, effects int
+				var status string
+				err := runtimePool.QueryRow(ctx, `SELECT status,
+					(SELECT count(*) FROM runtime_coding_model_requests),
+					(SELECT count(*) FROM runtime_coding_model_receipts),
+					(SELECT count(*) FROM runtime_execution_outbox)
+					FROM runs WHERE run_id=$1::uuid`, runID).Scan(&status, &requests, &receipts, &effects)
+				if err != nil || status != "QUEUED" || requests != 1 || receipts != 1 || effects != 0 || assertOne() != runID {
+					t.Fatalf("same-Run model evidence changed identity or business state: %s/%d/%d/%d (%v)", status, requests, receipts, effects, err)
+				}
+				after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+				if err != nil || after != stored {
+					t.Fatalf("model recovery changed ACP intent: %+v (%v)", after, err)
+				}
+				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
+			}
+			t.Logf("same-Run disposable Temporal probe:\n%s", output)
 			return
 		}
 		t.Logf("Issue-derived RunIntent %s recovered as the only Runtime Run %s; one start request, no workflow or tool ran", intent.ID, runID)
