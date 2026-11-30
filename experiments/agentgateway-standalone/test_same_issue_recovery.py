@@ -52,6 +52,22 @@ class SameIssueRecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'exit 1'):
                 self.run_stage()
 
+    def test_failed_child_reports_controlled_stage_only(self):
+        for diagnostic, stage_name in (
+            ('disposable public Issue identity unavailable: private-data', 'PUBLIC_ISSUE'),
+            ('actual issuer token creation failed: 401 private-data', 'ISSUER_TOKEN'),
+            ('real identity admission binding failed: private-data', 'ISSUER_IDENTITY'),
+            ('GoalSubmit HTTP 403, want 201 private-data', 'GOAL_SUBMIT'),
+            ('external Issue Temporal probe failed: private-data', 'RUNTIME_RECOVERY'),
+            ('unrecognized private-data', 'UNCLASSIFIED'),
+        ):
+            output = '    disposable_issue_recovery_test.go:42: ' + diagnostic
+            with self.subTest(stage=stage_name), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, output, 'secret-stderr')):
+                with self.assertRaisesRegex(RuntimeError, f'stage={stage_name}') as err:
+                    self.run_stage()
+                self.assertNotIn('private-data', str(err.exception))
+                self.assertNotIn('secret-stderr', str(err.exception))
+
     def test_one_gateway_record(self):
         good = 'http.path=/v1/chat/completions http.status=200 gen_ai.usage.output_tokens=19 duration=0.1'
         self.assertTrue(stage.single_model_record([good], 19))

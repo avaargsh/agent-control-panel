@@ -12,6 +12,26 @@ REQUIRED_ENV = (*BINARY_ENV, 'ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL',
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
 
+def failure_stage(output):
+    # Only classify known Go test diagnostics. Never emit child text, source
+    # bodies, URLs, credentials or unrecognized error strings.
+    prefixes = (
+        ('disposable public Issue identity unavailable', 'PUBLIC_ISSUE'),
+        ('actual issuer token endpoint unavailable', 'ISSUER_TOKEN'),
+        ('actual issuer token creation failed', 'ISSUER_TOKEN'),
+        ('real identity admission binding failed', 'ISSUER_IDENTITY'),
+        ('GoalSubmit HTTP', 'GOAL_SUBMIT'),
+        ('external Issue Temporal probe failed', 'RUNTIME_RECOVERY'),
+    )
+    for line in output.splitlines():
+        match = re.match(r'^\s*[a-zA-Z0-9_]+_test\.go:[0-9]+: (.*)$', line)
+        if match:
+            for prefix, stage in prefixes:
+                if match.group(1).startswith(prefix):
+                    return stage
+    return 'UNCLASSIFIED'
+
+
 def run_same_issue(binary, endpoint, source_env):
     if not binary.is_absolute() or any(not source_env.get(key) for key in REQUIRED_ENV):
         raise ValueError('same-Run stage requires the preprovisioned disposable fixture')
@@ -39,7 +59,7 @@ def run_same_issue(binary, endpoint, source_env):
     result = subprocess.run([str(binary), '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'],
                             env=env, capture_output=True, text=True, timeout=220)
     if result.returncode != 0:
-        raise RuntimeError(f'same-Run fixture failed (exit {result.returncode})')
+        raise RuntimeError(f'same-Run fixture failed (exit {result.returncode}; stage={failure_stage(result.stdout)})')
     output = result.stdout
     if not re.search(r'^--- PASS: TestDisposableIssueGoalLostACK \(', output, re.MULTILINE):
         raise RuntimeError('missing executed ACP Issue test PASS')
