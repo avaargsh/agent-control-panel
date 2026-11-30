@@ -5,7 +5,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-RUNTIME_SHA = "1695f349454336699b6c5a1de2ffbc775ac4afae"
+RUNTIME_SHA = "7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3"
 MODEL_SHA256 = "ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747"
 TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:5432/agent_runtime_test?sslmode=disable"
 TEST = "TestCodingWorkerRecordsFixedModelReceipt"

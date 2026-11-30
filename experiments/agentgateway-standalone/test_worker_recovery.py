@@ -27,9 +27,9 @@ class WorkerRecoveryTest(unittest.TestCase):
                     stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
                 self.assertEqual(run.call_count, len(responses))
 
-    def test_v21_pin_rejects_previous_v20_checkout(self):
-        self.assertEqual(stage.RUNTIME_SHA, '1695f349454336699b6c5a1de2ffbc775ac4afae')
-        with patch.object(stage.subprocess, 'run', return_value=self.completed('1dc451752a56ccc96231328ababd9bfaa8e93f2e')) as run:
+    def test_v21_pin_rejects_previous_checkout(self):
+        self.assertEqual(stage.RUNTIME_SHA, '7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3')
+        with patch.object(stage.subprocess, 'run', return_value=self.completed('1695f349454336699b6c5a1de2ffbc775ac4afae')) as run:
             with self.assertRaisesRegex(RuntimeError, 'verified source pin'):
                 stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
             self.assertEqual(run.call_count, 1)

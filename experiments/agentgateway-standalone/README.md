@@ -27,7 +27,7 @@ Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agen
 
 On a disposable local development host only, prepare the documented pinned GGUF,
 trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
-`1695f349454336699b6c5a1de2ffbc775ac4afae`, and the isolated test database
+`7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3`, and the isolated test database
 `agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
 The Temporal development server is started by the existing Runtime test;
 its existing pinned CLI download and Go dependency prerequisites must be available.
@@ -48,8 +48,15 @@ no MCP calls. The first access record must match the committed Runtime receipt's
 output token count (committed precedes UNKNOWN); the second has no persisted
 receipt to reconcile. The GGUF checksum and Runtime
 source pin are checked; binary provenance remains the operator's prerequisite.
-The ordinary Docker workflow runs only the offline orchestration tests and
-startup smoke, not this real-model stage. No production dispatch, terminal
+The same Hosted workflow now has a separate native-worker-recovery job on
+Ubuntu 24.04 with a disposable loopback PostgreSQL 17 service. It checks out the
+exact Runtime candidate, downloads the pinned public Gateway and CPU llama.cpp
+release assets and GGUF revision, verifies SHA-256 before executing them, and
+installs the documented Python dependencies in a dedicated virtual environment.
+The job requires the real Worker acceptance marker including bounded committed
+output tokens; Docker startup and offline tests remain separate. Release asset
+hashes are not signatures, and the Python transitive dependencies and PostgreSQL
+image tag are not fully digest-locked. No production dispatch, terminal
 business status, general retry authorization or billing is established.
 
 ### Optional recovered Runtime Run correlation
