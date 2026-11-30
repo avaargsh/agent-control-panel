@@ -159,3 +159,16 @@ after its Attempt/Turn transaction commits. It requires the next Worker
 to reuse the same execution, Attempt and Turn. It registers only the
 identity probe, never the business workflow; the business Run remains
 QUEUED with no Decision checkpoint and no model or tool authorization.
+
+### Opt-in lifecycle observation
+
+ACP #180 and Runtime #113 add a separate read-only development adapter. Its
+response binds the accepted Run and Workflow IDs and reports one of `QUEUED`,
+`RUNNING`, `SUCCEEDED`, `FAILED` or `CANCELLED`. These are Runtime observations,
+not ACP RunIntent transitions. A terminal observation does not establish
+artifact validity, independent verification, release authority or resource
+release. The adapter must not re-admit a Run, change its status or publish a
+business result. Current caller authorization remains required before any
+product route is enabled. Actual business terminal transitions and end-to-end
+result verification require separate acceptance; fixture responses do not
+prove that business work completed.

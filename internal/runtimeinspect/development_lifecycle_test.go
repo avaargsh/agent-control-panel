@@ -32,7 +32,10 @@ func TestDevelopmentLifecycleReader(t *testing.T) {
 		want       string
 		wantErr    error
 	}{
+		{"queued", strings.Replace(good, "RUNNING", "QUEUED", 1), "QUEUED", nil},
 		{"running", good, "RUNNING", nil},
+		{"succeeded", strings.Replace(good, "RUNNING", "SUCCEEDED", 1), "SUCCEEDED", nil},
+		{"failed", strings.Replace(good, "RUNNING", "FAILED", 1), "FAILED", nil},
 		{"cancelled", strings.Replace(good, "RUNNING", "CANCELLED", 1), "CANCELLED", nil},
 		{"unknown status", strings.Replace(good, "RUNNING", "UNKNOWN", 1), "", ErrInvalidResponse},
 		{"wrong run", strings.ReplaceAll(good, testRunID, "00000000-0000-4000-8000-000000000999"), "", ErrInvalidResponse},
@@ -71,6 +74,9 @@ func TestDevelopmentLifecycleReader(t *testing.T) {
 			got, err := reader.Read(context.Background(), scope)
 			if !errors.Is(err, tc.wantErr) || string(got.RunStatus) != tc.want || calls.Load() != 1 {
 				t.Fatalf("lifecycle read: %+v (%v), calls=%d", got, err, calls.Load())
+			}
+			if tc.wantErr == nil && (got.Status != Found || got.RunID != intent.RunID || got.WorkflowID != intent.WorkflowID) {
+				t.Fatalf("lifecycle observation changed accepted identity: %+v", got)
 			}
 			if tc.wantErr != nil && got != (LifecycleInspection{}) {
 				t.Fatalf("partial evidence on failure: %+v", got)
