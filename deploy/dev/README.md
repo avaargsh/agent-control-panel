@@ -33,10 +33,16 @@ keeping the volume: the stored project name selects that volume, and deleting
 the password file does not rotate an initialized database password.
 
 The database role is the isolated development bootstrap owner, not a production
-service role. The [Go builder](https://hub.docker.com/layers/library/golang/1-bookworm/)
-and [PostgreSQL image](https://hub.docker.com/layers/library/postgres/16.16-bookworm/images/sha256-d755a91aff87574a57060f86ecc0d55f83ccb51ceec6ec6f904c1210d018d998)
-use immutable multi-platform image indexes. Update each digest together with
-its tag and version assertion, then rerun the smoke. Runtime/Temporal are not
+service role. The development stack uses immutable image index references.
+The exact references are defined in [Dockerfile](Dockerfile) and
+[compose.yaml](compose.yaml), respectively:
+
+- Go builder: `golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34`
+- PostgreSQL: `postgres:16.16-bookworm@sha256:1cc14a4b410cff12cedfc872f94682860aa9ce4482723df399f738f9d5caa0e9`
+
+When updating an image, synchronize the tag, digest, documented reference and
+version assertion, then rerun the smoke. A multi-platform image reference does
+not by itself establish acceptance on every supported architecture. Runtime/Temporal are not
 part of this slice. The HTTP readiness check covers the Operations process only. The path-filtered
 [development Compose workflow](../../.github/workflows/acp-dev-compose.yml)
 runs the documented command on a real Docker runner and verifies persistence
