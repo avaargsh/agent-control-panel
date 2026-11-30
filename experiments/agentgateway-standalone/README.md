@@ -1,0 +1,45 @@
+# Agentgateway standalone experiment (M1a)
+
+The Compose experiment is startup-only: it adds no model or tool route, accepts no production credentials, and enables no protected effect. The separate native-process smoke below verifies a local model and read-only MCP through a single loopback Gateway. Upstream candidate: [v1.7.0 release](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0); [Standalone Docker guide](https://agentgateway.dev/docs/standalone/latest/documentation/setup/install/docker/). Compose pins the registry OCI index digest for Linux amd64 and arm64. Verify provenance and review advisories before broader deployment; a matching digest is not a signature or a runtime isolation check.
+
+## Run on an authorized local development host
+
+Use an authorized disposable Linux host with Docker Engine, Compose v2, Bash, curl and Python 3. Run as a non-root operator with an accessible local Unix Docker context and registry access. Use a local rootful Linux Engine; a VM-based or rootless daemon may not provide the host-to-container route. Do not use a remote daemon.
+
+```sh
+bash experiments/agentgateway-standalone/docker_smoke.sh
+```
+
+The test starts a uniquely named Compose project and probes the container IP from the Linux Docker host without publishing a port. The startup fixture disables admin, metrics, and readiness listeners, so the probe requires the expected data-plane 404 rather than a management UI. It inspects the container and internal network, checks that the configuration remains intact across a restart, and removes only the disposable project. Configuration persistence does not establish SQLite persistence or a packet-level egress denial. The exact-head Hosted Docker job runs these same checks.
+
+## Native model and read-only MCP smoke
+
+On Linux, use Python 3.12+ with `mcp==1.29.0`, `uvicorn==0.52.1`, `httpx==0.28.1` and `opentelemetry-proto==1.39.0` in a dedicated virtual environment. Supply absolute paths to trusted local binaries and GGUF weights; this script does not download assets or use API keys:
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf
+```
+
+Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. The same model route also tests strict JSON structured output and a malformed schema (HTTP 400 with no completion or tool call). Structured output is validated independently of the model and is never treated as a tool authorization. Model requests do not invoke MCP automatically. After the success probes, the script pauses the disposable llama.cpp child and checks the Gateway returns HTTP 504 at its two-second request deadline, resumes it and verifies a fresh completion, then shuts it down and checks HTTP 503. The two failure responses contain no completion or usage, and the access logs carry status and duration without an output-token count. Those error checks read access logs, not the billing ledger. A separate loopback OTLP/HTTP receiver verifies that one model completion and the explicit MCP call share the caller-supplied W3C trace ID while preserving distinct parent span IDs. The model span input and output token counts must match the response. The fixture does not connect an ACP Run, production collector or billing ledger. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
+
+### Optional recovered Runtime Run correlation
+
+On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:
+
+```sh
+ACP_CROSS_SERVICE=1 ACP_GATEWAY_TRACE_PROBE=1 \
+  go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
+```
+
+The test requires that the persisted ACP receipt, authenticated Runtime Inspect, and acceptance replay all identify the same Runtime Run. The test harness derives a diagnostic trace ID from that UUID and passes only the trace ID to the loopback Gateway probe; no database details or identity credentials are forwarded. This is cross-process test correlation, not the Runtime worker's production model/tool dispatch or an authorization mechanism.
+
+## Scope and next gates
+
+- M1a: Docker startup, data-listener reachability, isolation configuration, restart, and cleanup. Require a successful Docker smoke on the exact commit.
+- M1b: native loopback model plus synthetic read-only MCP passed; container networking and production service integration are separate gates.
+- M1c: tenant identity, OIDC, authorized routes, denial and revocation cases, trace and usage correlation. No production identity or permits in this experiment.
+
+ACP remains the RunIntent authority; Runtime owns execution state and EngageGuard owns protected effects. Gateway transport success is not authorization or business completion.
+
+Static YAML parsing and configuration assertions are not Docker Compose schema validation or deployment evidence.

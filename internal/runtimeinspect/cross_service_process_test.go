@@ -542,6 +542,10 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		t.Fatalf("ACP persisted receipt: %+v %v", stored, err)
 	}
 
+	if os.Getenv("ACP_GATEWAY_TRACE_PROBE") == "1" {
+		probeGatewayTraceForRecoveredRun(t, ctx, stored.RunID, found.RunID, replay.RunID)
+	}
+
 	// The normal recovery fixture can also exercise the exact candidate's
 	// read-only lifecycle handler in a separate loopback process. The
 	// deployed Runtime API and other optional suites remain unchanged.

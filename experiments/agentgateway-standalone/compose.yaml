@@ -1,0 +1,22 @@
+# Disposable connectivity experiment only; no model or tool routes.
+services:
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    command: ["-f", "/config/config.yaml"]
+    user: "${AGW_UID:?set AGW_UID}:${AGW_GID:?set AGW_GID}"
+    volumes:
+      - type: bind
+        source: ./state
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - isolated
+networks:
+  isolated:
+    internal: true

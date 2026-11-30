@@ -1,0 +1,29 @@
+name: Agentgateway standalone Docker acceptance (non-production)
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/agentgateway-standalone/**'
+      - '.github/workflows/agentgateway-standalone-docker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Verify native smoke assertion safety
+        run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_smoke_assertions.py -v
+      - name: Start, verify, restart, and remove isolated Compose project
+        run: bash experiments/agentgateway-standalone/docker_smoke.sh
