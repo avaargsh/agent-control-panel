@@ -27,7 +27,7 @@ Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agen
 
 On a disposable local development host only, prepare the documented pinned GGUF,
 trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
-`1dc451752a56ccc96231328ababd9bfaa8e93f2e`, and the isolated test database
+`1695f349454336699b6c5a1de2ffbc775ac4afae`, and the isolated test database
 `agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
 The Temporal development server is started by the existing Runtime test;
 its existing pinned CLI download and Go dependency prerequisites must be available.
@@ -41,7 +41,8 @@ python model_mcp_smoke.py --gateway /path/to/agentgateway \
 
 The opt-in stage runs the existing named real-model Worker regression before
 any diagnostic smoke traffic, checks both committed and UNKNOWN subtest PASS
-markers, and independently requires exactly two successful completion access
+markers using the v21 persistent observation reservation and v20 immutable receipt,
+and independently requires exactly two successful completion access
 records with generated tokens and no MCP calls. The GGUF checksum and Runtime
 source pin are checked; binary provenance remains the operator's prerequisite.
 The ordinary Docker workflow runs only the offline orchestration tests and
