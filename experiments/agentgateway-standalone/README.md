@@ -59,6 +59,38 @@ hashes are not signatures, and the Python transitive dependencies and PostgreSQL
 image tag are not fully digest-locked. No production dispatch, terminal
 business status, general retry authorization or billing is established.
 
+### Optional same-ACP-Run model recovery
+
+On an authorized disposable host, provision the two fresh named loopback
+PostgreSQL databases `acp72_disposable` and `runtime72_disposable` and the
+isolated HTTPS Keycloak realm `acp-ci` used by the existing Issue fixture.
+Build the ACP runtimeinspect test binary from this candidate, and the Runtime
+API and postgres test binary from the verified Runtime candidate
+`8a29e622e5d37605be6ac2759209d6fd0cfbb14a`. Supply the existing fixture
+environment variables ACP_DATABASE_URL, ACP_RUNTIME_DATABASE_URL,
+ACP_RUNTIME_API_BIN, ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN,
+ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI, ACP_REAL_IDP_ISSUER, ACP_REAL_IDP_CA,
+ACP_REAL_RUNNER_SECRET and ACP_REAL_IDP_SECRET; binaries and CA paths must
+be absolute. Use only disposable fixture secrets. This mode does not build
+or verify binary provenance itself. The public test Issue must still exist
+and satisfy its pinned identity/baseline checks.
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --acp-issue-test-bin /path/to/acp-runtimeinspect.test
+```
+
+This mode is mutually exclusive with --runtime-checkout. It runs the named
+ACP Issue recovery test before diagnostic model requests, verifies matching
+ACP and Runtime Run IDs and the committed receipt count, and independently
+requires one successful Gateway completion record with matching output tokens
+and no MCP calls. The helper forwards only explicit fixture variables to the
+ACP test process and never prints raw child output. The standalone Docker
+workflow executes offline parser/orchestration tests, not this same-Run
+live stage. Missing prerequisites are NOT_RUN, not acceptance. No production
+authorization, Issue coding execution, terminal business write or billing.
+
 ### Optional recovered Runtime Run correlation
 
 On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:

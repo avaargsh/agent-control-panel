@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import worker_recovery
+import same_issue_recovery
 import httpx, uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -26,8 +27,10 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
-async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None):
-    if runtime_checkout is not None:
+async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None, acp_issue_test_bin=None):
+    if runtime_checkout is not None and acp_issue_test_bin is not None:
+        raise ValueError("choose exactly one Worker fixture mode")
+    if runtime_checkout is not None or acp_issue_test_bin is not None:
         worker_recovery.verify_weights(weights)
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
     with socket.socket() as s: s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
@@ -156,6 +159,19 @@ mcp:
                         await asyncio.sleep(.1)
                 assert calls==[], "Worker model stage must not call MCP"
                 print(f"ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; committed output tokens={committed_tokens}; no MCP calls")
+            if acp_issue_test_bin is not None:
+                # Before diagnostic model traffic, use the existing ACP Issue
+                # admission and its Runtime driver while this Gateway is live.
+                run_id, committed_tokens = await asyncio.to_thread(
+                    same_issue_recovery.run_same_issue, acp_issue_test_bin,
+                    f"http://127.0.0.1:{port}/v1/chat/completions", os.environ)
+                async with asyncio.timeout(5):
+                    while not same_issue_recovery.single_model_record(
+                        (base/"gateway-mcp.log").read_text().splitlines(), committed_tokens
+                    ):
+                        await asyncio.sleep(.1)
+                assert calls==[], "same-Run model stage must not call MCP"
+                print(f"ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {run_id}; one model request; committed output tokens={committed_tokens}; no MCP calls")
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
                 payload={"model":"local-smollm2","messages":[{"role":"user","content":"Write a short greeting."}],"max_tokens":24,"temperature":0}
                 response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload,
@@ -333,7 +349,9 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", required=True, type=pathlib.Path)
     parser.add_argument("--llama-server", required=True, type=pathlib.Path)
     parser.add_argument("--weights", required=True, type=pathlib.Path)
-    parser.add_argument("--runtime-checkout", type=pathlib.Path, help="Opt-in clean pinned Runtime checkout; disposable loopback PostgreSQL required")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--runtime-checkout", type=pathlib.Path, help="Opt-in clean pinned Runtime checkout; disposable loopback PostgreSQL required")
+    modes.add_argument("--acp-issue-test-bin", type=pathlib.Path, help="Opt-in prebuilt ACP Issue fixture; requires dedicated loopback databases and issuer")
     parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
     if args.trace_id is None:
@@ -350,7 +368,8 @@ if __name__ == "__main__":
         try:
             asyncio.run(main(base,args.gateway.resolve(strict=True),
                              args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id,
-                             args.runtime_checkout.resolve(strict=True) if args.runtime_checkout else None))
+                             args.runtime_checkout.resolve(strict=True) if args.runtime_checkout else None,
+                             args.acp_issue_test_bin.resolve(strict=True) if args.acp_issue_test_bin else None))
         except Exception:
             for log in (base/"llama.log",base/"gateway-mcp.log"):
                 if log.is_file():

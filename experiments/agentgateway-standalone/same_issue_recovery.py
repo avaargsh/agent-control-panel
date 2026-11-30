@@ -1,0 +1,62 @@
+"""Opt-in same-admission model recovery on a preprovisioned disposable host."""
+import pathlib
+import re
+import subprocess
+from urllib.parse import urlsplit
+
+BINARY_ENV = ('ACP_RUNTIME_API_BIN', 'ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN',
+              'ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI')
+REQUIRED_ENV = (*BINARY_ENV, 'ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL',
+                'ACP_REAL_IDP_ISSUER', 'ACP_REAL_IDP_CA', 'ACP_REAL_RUNNER_SECRET',
+                'ACP_REAL_IDP_SECRET')
+UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+
+def run_same_issue(binary, endpoint, source_env):
+    if not binary.is_absolute() or any(not source_env.get(key) for key in REQUIRED_ENV):
+        raise ValueError('same-Run stage requires the preprovisioned disposable fixture')
+    if any(not pathlib.Path(source_env[key]).is_absolute() for key in (*BINARY_ENV, 'ACP_REAL_IDP_CA')):
+        raise ValueError('same-Run fixture paths must be absolute')
+    for key, name in (('ACP_DATABASE_URL', 'acp72_disposable'),
+                      ('ACP_RUNTIME_DATABASE_URL', 'runtime72_disposable')):
+        url = urlsplit(source_env[key])
+        if (url.scheme != 'postgres' or url.hostname != '127.0.0.1' or not url.port
+                or url.path != '/' + name or url.query != 'sslmode=disable' or url.fragment):
+            raise ValueError('same-Run stage requires dedicated loopback databases')
+    issuer = urlsplit(source_env['ACP_REAL_IDP_ISSUER'])
+    if (issuer.scheme != 'https' or issuer.hostname != '127.0.0.1' or not issuer.port
+            or issuer.path != '/realms/acp-ci' or issuer.username is not None
+            or issuer.query or issuer.fragment):
+        raise ValueError('same-Run stage requires the isolated loopback issuer')
+    route = urlsplit(endpoint)
+    if (route.scheme != 'http' or route.hostname != '127.0.0.1' or not route.port
+            or endpoint != f'http://127.0.0.1:{route.port}/v1/chat/completions'):
+        raise ValueError('same-Run stage requires the exact loopback Gateway route')
+    env = {key: source_env[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG', *REQUIRED_ENV)
+           if key in source_env}
+    env.update(ACP_CROSS_SERVICE='1', ACP_DISPOSABLE_ISSUE_RECOVERY='1', ACP_REAL_IDP='1',
+               ACP_DISPOSABLE_ISSUE_MODEL_URL=endpoint)
+    result = subprocess.run([str(binary), '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'],
+                            env=env, capture_output=True, text=True, timeout=220)
+    if result.returncode != 0:
+        raise RuntimeError(f'same-Run fixture failed (exit {result.returncode})')
+    output = result.stdout
+    if not re.search(r'^--- PASS: TestDisposableIssueGoalLostACK \(', output, re.MULTILINE):
+        raise RuntimeError('missing executed ACP Issue test PASS')
+    acp = re.findall(rf'\bACP_SAME_RUN_MODEL_RECOVERY_PASS: ({UUID})\s*$', output, re.MULTILINE)
+    runtime = re.findall(rf'\bEXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run ({UUID}); one request and receipt; business state unchanged\s*$', output, re.MULTILINE)
+    if len(acp) != 1 or runtime != acp:
+        raise RuntimeError('missing or conflicting same-Run identities')
+    counts = re.findall(r'Replacement Worker reused one durable v20 model receipt \(([1-9][0-9]?) generated tokens\); business Run remains QUEUED\.', output)
+    if len(counts) != 1 or not 1 <= int(counts[0]) <= 24:
+        raise RuntimeError('missing or invalid committed receipt token count')
+    return acp[0], int(counts[0])
+
+
+def single_model_record(lines, committed_tokens):
+    records = [line for line in lines if re.search(r'(?:^|\s)http\.path=/v1/chat/completions(?:\s|$)', line)]
+    if len(records) != 1 or not 1 <= committed_tokens <= 24:
+        return False
+    statuses = re.findall(r'(?:^|\s)http\.status=(\S+)', records[0])
+    counts = re.findall(r'(?:^|\s)gen_ai\.usage\.output_tokens=(\S+)', records[0])
+    return statuses == ['200'] and counts == [str(committed_tokens)]

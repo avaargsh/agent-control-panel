@@ -27,6 +27,8 @@ jobs:
         run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_smoke_assertions.py -v
       - name: Verify opt-in Worker stage offline
         run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_worker_recovery.py -v
+      - name: Verify opt-in same-Run stage offline
+        run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_same_issue_recovery.py -v
       - name: Start, verify, restart, and remove isolated Compose project
         run: bash experiments/agentgateway-standalone/docker_smoke.sh
 
