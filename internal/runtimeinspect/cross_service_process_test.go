@@ -542,6 +542,74 @@ func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
 		t.Fatalf("ACP persisted receipt: %+v %v", stored, err)
 	}
 
+
+	// The normal recovery fixture can also exercise the exact candidate's
+	// read-only lifecycle handler in a separate loopback process. The
+	// deployed Runtime API and other optional suites remain unchanged.
+	if os.Getenv("ACP_LIFECYCLE_FIXTURE_BIN") != "" {
+		if issueGoal || golden {
+			t.Fatal("lifecycle fixture is restricted to the disposable CI recovery lane")
+		}
+		lifecycleListener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lifecycleAddr := lifecycleListener.Addr().String()
+		_ = lifecycleListener.Close()
+		lifecycle := exec.CommandContext(ctx, os.Getenv("ACP_LIFECYCLE_FIXTURE_BIN"))
+		lifecycle.Env = append(goldenPathChildEnvironment(),
+			"ACP_LIFECYCLE_FIXTURE=1",
+			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_TLS_CERT="+certFile,
+			"RUNTIME_TLS_KEY="+keyFile,
+			"RUNTIME_CLIENT_CA="+caFile,
+			"RUNTIME_ACP_LISTEN_ADDR="+lifecycleAddr,
+			"RUNTIME_LIFECYCLE_TENANT="+intent.TenantID)
+		if err := lifecycle.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = lifecycle.Process.Kill()
+			_ = lifecycle.Wait()
+		}()
+		client, err := NewClient("https://"+lifecycleAddr, "spiffe://example.org/runtime", roots, acpCert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := NewDevelopmentLifecycleReader(client, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := InspectRequest{TenantID: intent.TenantID, RunIntentID: intent.ID, RequestDigest: intent.RequestDigest}
+		readStatus := func(want RunStatus) {
+			t.Helper()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				got, err := reader.Read(ctx, scope)
+				if err == nil {
+					if got.RunStatus != want || got.RunID != runID || got.WorkflowID != accepted.WorkflowID {
+						t.Fatalf("lifecycle snapshot differs from recovered Run: %+v", got)
+					}
+					return
+				}
+				if !errors.Is(err, ErrUnavailable) || time.Now().After(deadline) || ctx.Err() != nil {
+					t.Fatalf("real lifecycle read failed: %v", err)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		readStatus("QUEUED")
+		var durableStatus string
+		if err := runtimePool.QueryRow(ctx, "SELECT status FROM runs WHERE run_id=$1::uuid", runID).Scan(&durableStatus); err != nil || durableStatus != "QUEUED" {
+			t.Fatalf("independent persisted Run status: %q (%v)", durableStatus, err)
+		}
+		after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+		if err != nil || after != stored || assertOne() != runID {
+			t.Fatalf("lifecycle read changed recovered Run or ACP intent: %+v (%v)", after, err)
+		}
+		t.Log("ACP_RUNTIME_LIFECYCLE_READ_PASS: same recovered Run, persisted QUEUED, no additional admission")
+	}
+
 	if issueGoal {
 		var counts [3]int
 		err := runtimePool.QueryRow(ctx, `SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM runtime_outbox WHERE event_type='RUN_START_REQUESTED'), (SELECT count(*) FROM runtime_run_principal_snapshots)`).Scan(&counts[0], &counts[1], &counts[2])
