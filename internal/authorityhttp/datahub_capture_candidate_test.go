@@ -30,7 +30,7 @@ func TestDataHubCaptureCandidateRemainsUnpublished(t *testing.T) {
 	resource := "datahub-source." + strings.Repeat("a", 64)
 	c := ReleaseConfig{
 		SchemaVersion: "acp.release-publication.v1",
-		TenantID: a.TenantID, ProjectID: a.ProjectID, AgentID: a.AgentID,
+		TenantID:      a.TenantID, ProjectID: a.ProjectID, AgentID: a.AgentID,
 		AgentReleaseID: a.AgentReleaseID, PolicyRevision: a.PolicyRevision,
 		CatalogVersion: "1.0.0", IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
 		Services: []string{resource},
