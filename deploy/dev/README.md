@@ -20,7 +20,12 @@ database credentials or route to the internal database network. Choose another
 port with `ACP_DEV_HTTP_PORT=18081 ./deploy/dev/verify.sh`. Each checkout
 gets its own persistent Compose project name in the private `.secrets/`
 directory so a second checkout cannot take over the first one's services or
-volume. Use the wrapper for all Compose commands:
+volume. The wrapper explicitly selects this checkout's Compose file and project
+directory (without an implicit `.env` file), and discards inherited Compose
+file/profile/project selectors. Set `ACP_DEV_HTTP_PORT` in the shell instead
+of `.env`. These defaults prevent accidental environment interference; this
+is not a security boundary against a caller supplying arbitrary Compose flags.
+Use the wrapper for all Compose commands:
 
 ```sh
 ./deploy/dev/compose.sh ps

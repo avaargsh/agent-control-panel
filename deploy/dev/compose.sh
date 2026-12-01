@@ -21,4 +21,8 @@ printf '%s\n' "$ACP_DEV_PROJECT_NAME" | grep -Eq '^acp-dev-[a-f0-9]{16}$' || {
     exit 1
 }
 export ACP_DEV_PROJECT_NAME
-exec docker --host "$endpoint" compose -p "$ACP_DEV_PROJECT_NAME" "$@"
+# Do not inherit another project's Compose file, profiles or implicit .env.
+# ACP_DEV_HTTP_PORT remains an explicit shell environment setting.
+unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES COMPOSE_PROJECT_NAME
+exec docker --host "$endpoint" compose -p "$ACP_DEV_PROJECT_NAME" \
+    --file "$PWD/compose.yaml" --project-directory "$PWD" --env-file /dev/null "$@"
