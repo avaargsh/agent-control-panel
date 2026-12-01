@@ -59,6 +59,29 @@ jobs:
           go mod verify
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+      # Exercise the root Makefile. This does not replace the checks below.
+      - name: Makefile lint and build
+        run: |
+          set -euo pipefail
+          make lint build
+          for command in agent-control-panel acp-authority-api acp-goal-api acp-goal acp-evidence-verify acp-postfault-verify acp-devctl; do
+            test -x "bin/$command"
+          done
+          test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
+      - name: Reject a linked Makefile output directory
+        run: |
+          make clean
+          outside="$(mktemp -d "$RUNNER_TEMP/make-output.XXXXXX")"
+          trap 'rm -f bin; rmdir "$outside"' EXIT
+          ln -s "$outside" bin
+          for target in build-operations build run; do
+            if timeout 10s make "$target" >"$RUNNER_TEMP/make-output.log" 2>&1; then
+              echo "make $target unexpectedly accepted a symbolic link" >&2
+              exit 1
+            fi
+            grep -F 'error: bin/ must not be a symbolic link' "$RUNNER_TEMP/make-output.log"
+          done
+          test -z "$(ls -A "$outside")"
       - name: Apply PostgreSQL schema
         env:
           PGPASSWORD: agent-ci
@@ -161,6 +184,20 @@ jobs:
           grep -F -- '--- PASS: TestAuthorityDatabaseRoleFailClosed' source-head-role.log
           if grep -F -- '--- SKIP: TestAuthorityDatabaseRoleFailClosed' source-head-role.log; then
             echo 'source HEAD real PostgreSQL role security test was skipped' >&2
+            exit 1
+          fi
+          # Unratified trace-read policy must never compile into the normal service.
+          go list -f '{{range .GoFiles}}{{println .}}{{end}}' ./internal/admission > source-admission-gofiles.log
+          if grep -E '^trace_read_.*\.go$' source-admission-gofiles.log; then
+            echo 'unratified trace-read policy in ordinary build' >&2
+            exit 1
+          fi
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestTraceReadPreflight(LiveCatalog|Boundary)$' ./internal/admission | tee source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightLiveCatalog (' source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightBoundary (' source-trace-read.log
+          if grep -E -- '--- SKIP: TestTraceReadPreflight(LiveCatalog|Boundary)' source-trace-read.log; then
+            echo 'source HEAD trace-read catalog test was skipped' >&2
             exit 1
           fi
           go test -race -count=1 ./cmd/acp-authority-api

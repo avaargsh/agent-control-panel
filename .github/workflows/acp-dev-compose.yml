@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.dockerignore'
+      - 'Makefile'
       - '.github/workflows/acp-dev-compose.yml'
       - 'deploy/dev/**'
       - 'cmd/acp-devctl/**'
@@ -48,7 +49,9 @@ jobs:
           COMPOSE_ENV_FILES: unrelated-project-does-not-exist.env
           COMPOSE_PROFILES: unrelated-project
           COMPOSE_PROJECT_NAME: unrelated-project
-        run: ./deploy/dev/verify.sh
+        run: make dev-up
+      - name: Show checkout-local stack status through Make
+        run: make dev-status
       - name: Independently inspect actual host port isolation
         env:
           COMPOSE_FILE: unrelated-project-does-not-exist.yaml
@@ -72,6 +75,8 @@ jobs:
           COMPOSE_PROFILES: unrelated-project
           COMPOSE_PROJECT_NAME: unrelated-project
         run: sh ./deploy/dev/verify-restart.sh
+      - name: Stop development stack while retaining its volume
+        run: make dev-down
       - name: Clean up only this checkout's stack
         if: always()
         env:
