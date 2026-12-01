@@ -68,6 +68,19 @@ class SameIssueRecoveryTest(unittest.TestCase):
                 self.assertNotIn('private-data', str(err.exception))
                 self.assertNotIn('secret-stderr', str(err.exception))
 
+    def test_public_issue_failure_reports_bounded_category_and_status(self):
+        prefix = "    disposable_issue_recovery_test.go:79: disposable public Issue identity unavailable: "
+        cause = "GitHub Issue source unavailable: issue "
+        for suffix, expected in (
+            ("http_status HTTP 429 rate_remaining=0 retry_after_seconds=10", "PUBLIC_ISSUE_HTTP_STATUS_429"),
+            ("invalid_body HTTP 200", "PUBLIC_ISSUE_INVALID_BODY_200"),
+            ("transport", "PUBLIC_ISSUE_TRANSPORT"),
+            ("http_status HTTP 403 unexpected-private-data", "PUBLIC_ISSUE"),
+            ("http_status HTTP 999", "PUBLIC_ISSUE"),
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(stage.failure_stage(prefix + cause + suffix), expected)
+
     def test_one_gateway_record(self):
         good = 'http.path=/v1/chat/completions http.status=200 gen_ai.usage.output_tokens=19 duration=0.1'
         self.assertTrue(stage.single_model_record([good], 19))

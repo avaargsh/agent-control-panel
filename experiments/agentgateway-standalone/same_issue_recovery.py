@@ -26,8 +26,19 @@ def failure_stage(output):
     for line in output.splitlines():
         match = re.match(r'^\s*[a-zA-Z0-9_]+_test\.go:[0-9]+: (.*)$', line)
         if match:
+            diagnostic = match.group(1)
+            issue_prefix = ('disposable public Issue identity unavailable: '
+                            'GitHub Issue source unavailable: issue ')
+            if diagnostic == issue_prefix + 'transport':
+                return 'PUBLIC_ISSUE_TRANSPORT'
+            issue = re.fullmatch(re.escape(issue_prefix) +
+                                 r'(http_status|invalid_media|invalid_body) HTTP ([1-5][0-9]{2})'
+                                 r'(?: rate_remaining=[0-9]{1,10})?(?: retry_after_seconds=[0-9]{1,5})?',
+                                 diagnostic)
+            if issue:
+                return f'PUBLIC_ISSUE_{issue.group(1).upper()}_{issue.group(2)}'
             for prefix, stage in prefixes:
-                if match.group(1).startswith(prefix):
+                if diagnostic.startswith(prefix):
                     return stage
     return 'UNCLASSIFIED'
 
