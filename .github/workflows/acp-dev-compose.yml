@@ -52,6 +52,18 @@ jobs:
         run: make dev-up
       - name: Show checkout-local stack status through Make
         run: make dev-status
+      - name: Check actual read-only Operations page
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="http://127.0.0.1:$ACP_DEV_HTTP_PORT/operations"
+          curl --noproxy '*' --fail --silent --show-error --max-time 5 "$url" > "$RUNNER_TEMP/acp-operations.html"
+          grep -Fq '<title>ACP Operations</title>' "$RUNNER_TEMP/acp-operations.html"
+          grep -Fq '<strong>Ready</strong>' "$RUNNER_TEMP/acp-operations.html"
+          grep -Fq 'No task admission or execution' "$RUNNER_TEMP/acp-operations.html"
+          status=$(curl --noproxy '*' --silent --show-error --max-time 5 -X POST -o /dev/null -w '%{http_code}' "$url")
+          test "$status" = 405
+          echo ACP_COMPOSE_OPERATIONS_HTTP_PASS
       - name: Independently inspect actual host port isolation
         env:
           COMPOSE_FILE: unrelated-project-does-not-exist.yaml
