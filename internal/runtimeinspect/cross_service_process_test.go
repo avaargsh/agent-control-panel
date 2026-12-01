@@ -714,12 +714,20 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 				if err != nil || after != stored {
 					t.Fatalf("model recovery changed ACP intent: %+v (%v)", after, err)
 				}
-				if syntheticModel {
-					var tokens int
-					if err := runtimePool.QueryRow(ctx, "SELECT output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&tokens); err != nil || tokens != 3 {
-						t.Fatalf("synthetic receipt tokens: %d (%v)", tokens, err)
-					}
+				var digest string
+				var tokens int
+				if err := runtimePool.QueryRow(ctx, `SELECT m.output_sha256, m.output_tokens
+					FROM runtime_coding_model_receipts m
+					JOIN runtime_coding_checkpoints c USING (run_id)
+					WHERE m.run_id=$1::uuid AND c.tenant_id=$2
+					  AND c.run_intent_id=$3::uuid AND c.request_digest=$4`,
+					runID, intent.TenantID, intent.ID, intent.RequestDigest).Scan(&digest, &tokens); err != nil {
+					t.Fatal("independent same-Run receipt read failed")
 				}
+				if err := verifySameRunReceiptEvidence(output, digest, tokens, syntheticModel); err != nil {
+					t.Fatal(err)
+				}
+				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
 				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
 			}
 			t.Logf("same-Run disposable Temporal probe:\n%s", output)
