@@ -681,6 +681,15 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 			t.Fatalf("disposable Runtime database has unexpected runs/start-requests/principal snapshots: %v (%v)", counts, err)
 		}
 		if binary := os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN"); binary != "" {
+			// A durable model observation is not permission to execute a
+			// subsequent business tool. Verify current catalog binding on
+			// the live-issuer lane only, never on synthetic admission.
+			liveModel := modelEndpoint != "" && !syntheticModel
+			ref := runpg.ExecutionAuthorityRef{TenantID: intent.TenantID, RunIntentID: intent.ID,
+				RequestDigest: intent.RequestDigest, RunID: runID}
+			if liveModel {
+				requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+			}
 			driver := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^"+issueDriver+"$")
 			driver.Env = append(goldenPathChildEnvironment(),
 				"RUNTIME_EXTERNAL_ISSUE_TEST=1", "RUNTIME_ISSUE_DATABASE_URL="+runtimeDSN,
@@ -728,6 +737,42 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 					t.Fatal(err)
 				}
 				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
+				if liveModel {
+					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+					// Revoke the original client in the disposable catalog.
+					// The existing receipt must never act as a substitute
+					// for the current authorization lookup.
+					tag, err := pool.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id=$1 AND project_id=$2 AND principal_id=$3 AND client_id='acp-ci-runner' AND enabled", intent.TenantID, intent.ProjectID, intent.PrincipalID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("disposable post-model membership revocation failed: %v", err)
+					}
+					if _, err := repo.GetExecutionAuthority(ctx, ref); !errors.Is(err, runpg.ErrCatalogDenied) {
+						t.Fatalf("revoked catalog allowed same-Run continuation: %v", err)
+					}
+					var observedDigest string
+					var observedTokens int
+					if err := runtimePool.QueryRow(ctx, "SELECT output_sha256, output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&observedDigest, &observedTokens); err != nil || observedDigest != digest || observedTokens != tokens {
+						t.Fatalf("catalog revocation changed historical model evidence: %v", err)
+					}
+					tag, err = pool.Exec(ctx, "UPDATE admission_memberships SET enabled=true WHERE tenant_id=$1 AND project_id=$2 AND principal_id=$3 AND client_id='acp-ci-runner' AND NOT enabled", intent.TenantID, intent.ProjectID, intent.PrincipalID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("disposable post-model membership restoration failed: %v", err)
+					}
+					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+					after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+					if err != nil || after != stored || assertOne() != runID {
+						t.Fatalf("catalog recheck changed recovered admission: %v", err)
+					}
+					assertACPOutbox(intent.TenantID, intent.ID,
+						"1:agent.run-intent.created",
+						"2:agent.run-intent.dispatching",
+						"3:agent.run-intent.unknown",
+						"4:agent.run-intent.reconciling",
+						"5:agent.run-intent.unknown",
+						"6:agent.run-intent.reconciling",
+						"7:agent.run-intent.accepted")
+					t.Log("ACP_SAME_RUN_POST_MODEL_CATALOG_PASS: original client revoked and restored; historical evidence unchanged")
+				}
 				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
 			}
 			t.Logf("same-Run disposable Temporal probe:\n%s", output)
@@ -1143,4 +1188,26 @@ func goldenPathChildEnvironment() []string {
 		}
 	}
 	return env
+}
+
+// requireSameIssueExecutionCatalog tests the existing repository observation.
+// It does not issue a permit, perform MCP calls or authorize production egress.
+func requireSameIssueExecutionCatalog(t *testing.T, ctx context.Context, repo *runpg.Repository, ref runpg.ExecutionAuthorityRef, intent runintent.Intent) {
+	t.Helper()
+	authority, err := repo.GetExecutionAuthority(ctx, ref)
+	if err != nil || authority.Ref != ref || authority.Snapshot != intent.PrincipalSnapshot ||
+		authority.PrincipalID != intent.PrincipalID || authority.AgentID != intent.AgentID ||
+		authority.ReleaseID != intent.ReleaseID || authority.SessionID != intent.SessionID {
+		t.Fatalf("same-Run current catalog binding differs from admitted identity: %v", err)
+	}
+	wrong := ref
+	wrong.TenantID += "-other"
+	if _, err := repo.GetExecutionAuthority(ctx, wrong); !errors.Is(err, runpg.ErrCatalogDenied) {
+		t.Fatalf("cross-tenant catalog observation was not denied: %v", err)
+	}
+	wrong = ref
+	wrong.RunID = "00000000-0000-4000-8000-000000000001"
+	if _, err := repo.GetExecutionAuthority(ctx, wrong); !errors.Is(err, runpg.ErrCatalogDenied) {
+		t.Fatalf("wrong Run catalog observation was not denied: %v", err)
+	}
 }
