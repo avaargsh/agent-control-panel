@@ -733,7 +733,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 					runID, intent.TenantID, intent.ID, intent.RequestDigest).Scan(&digest, &tokens); err != nil {
 					t.Fatal("independent same-Run receipt read failed")
 				}
-				if err := verifySameRunReceiptEvidence(output, digest, tokens, syntheticModel); err != nil {
+				if err := verifySameRunReceiptEvidence(output, runID, digest, tokens, syntheticModel); err != nil {
 					t.Fatal(err)
 				}
 				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
