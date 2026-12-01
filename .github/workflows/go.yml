@@ -63,17 +63,63 @@ jobs:
       - name: Makefile lint and build
         run: |
           set -euo pipefail
-          make lint build
+          make lint
+          CGO_ENABLED=0 make build
           for command in agent-control-panel acp-authority-api acp-goal-api acp-goal acp-evidence-verify acp-postfault-verify acp-devctl; do
             test -x "bin/$command"
           done
           test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
-      - name: Verify documented offline Goal CLI using built executable
+      - name: Verify the extracted offline preview using built executables
         shell: bash
+        env:
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          revision="$(git rev-parse --verify HEAD)"
+          test "$revision" = "$EXPECTED_BUILD_SHA"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$SOURCE_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(go env GOOS)/$(go env GOARCH)" = linux/amd64
           demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
-          trap 'rm -rf -- "$demo"' EXIT
+          service_pid=
+          cleanup() {
+            if [[ -n "$service_pid" ]]; then
+              kill -KILL "$service_pid" 2>/dev/null || true
+              wait "$service_pid" 2>/dev/null || true
+            fi
+            rm -rf -- "$demo"
+          }
+          trap cleanup EXIT
+          root="acp-offline-preview-$revision-linux-amd64"
+          output="$RUNNER_TEMP/acp-offline-preview"
+          mkdir "$output"
+          payload="$demo/$root"
+          mkdir -p "$payload/bin" "$payload/docs/examples"
+          # Deliberate allowlist: no authority/dispatch service, credentials,
+          # database dump, migrations, source tree, or test log in this preview.
+          for command in agent-control-panel acp-goal; do
+            test -f "bin/$command" && test ! -L "bin/$command"
+            metadata="$(go version -m "bin/$command")"
+            grep -F "vcs.revision=$revision" <<<"$metadata"
+            grep -F 'vcs.modified=false' <<<"$metadata"
+            grep -F 'CGO_ENABLED=0' <<<"$metadata"
+            install -m 0755 "bin/$command" "$payload/bin/$command"
+          done
+          install -m 0644 docs/examples/issue-goal.example.json "$payload/docs/examples/issue-goal.example.json"
+          install -m 0644 docs/operations/OFFLINE-PREVIEW.md "$payload/README.md"
+          printf 'tested_commit=%s\nsource_head=%s\ntree=%s\nplatform=linux/amd64\nproduction=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA" "$(git rev-parse HEAD^{tree})" > "$payload/BUILD-INFO.txt"
+          (cd "$payload"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar -C "$demo" -czf "$output/$root.tar.gz" "$root"
+          (cd "$output"; sha256sum "$root.tar.gz" > "$root.tar.gz.sha256"; sha256sum -c "$root.tar.gz.sha256")
+          mkdir "$demo/unpacked"
+          tar -C "$demo/unpacked" -xzf "$output/$root.tar.gz"
+          cd "$demo/unpacked/$root"
+          sha256sum -c SHA256SUMS
+          test "$(find . -type f | wc -l)" -eq 6
+          test "$(find bin -type f | wc -l)" -eq 2
+          grep -Fx "tested_commit=$revision" BUILD-INFO.txt
+          env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel -version | grep -Fx "commit: $revision"
           manifest=docs/examples/issue-goal.example.json
           env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
           env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"
@@ -97,6 +143,37 @@ jobs:
           fi
           test ! -s "$demo/rejected.json"
           echo ACP_OFFLINE_GOAL_DEMO_PASS
+          env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 ./bin/agent-control-panel > "$demo/operations.log" 2>&1 &
+          service_pid=$!
+          addr=
+          for ((attempt=0; attempt<100; attempt++)); do
+            addr="$(sed -nE 's/.*control plane listening.* addr=(127\.0\.0\.1:[1-9][0-9]*).*/\1/p' "$demo/operations.log")"
+            [[ -z "$addr" ]] || break
+            kill -0 "$service_pid" 2>/dev/null || { cat "$demo/operations.log" >&2; exit 1; }
+            sleep 0.1
+          done
+          [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
+          base="http://$addr"
+          http=(curl --noproxy '*' --silent --show-error --max-time 3)
+          [[ "$("${http[@]}" --fail "$base/livez")" == ok ]]
+          [[ "$("${http[@]}" --fail "$base/readyz")" == ready ]]
+          "${http[@]}" --fail "$base/api/v1/meta" | jq -e '. == {"service":"agent-control-panel","api_version":"v1"}' >/dev/null
+          "${http[@]}" --fail "$base/operations" > "$demo/operations.html"
+          grep -F 'No task admission or execution' "$demo/operations.html"
+          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/operations")" == 405 ]]
+          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/run-intents")" == 404 ]]
+          kill -TERM "$service_pid"
+          for ((attempt=0; attempt<200; attempt++)); do
+            kill -0 "$service_pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 "$service_pid" 2>/dev/null; then
+            echo 'installed Operations did not exit after SIGTERM' >&2
+            exit 1
+          fi
+          wait "$service_pid"
+          service_pid=
+          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' "$revision" "$SOURCE_HEAD_SHA"
       - name: Reject a linked Makefile output directory
         run: |
           make clean
@@ -248,3 +325,14 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store verified offline preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-offline-preview-${{ github.sha }}-linux-amd64
+          path: |
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

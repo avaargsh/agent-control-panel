@@ -39,6 +39,13 @@ existing migrations, and keeps the database volume on normal shutdown. It is not
 an Agent task execution installation. See the [Compose guide](deploy/dev/README.md)
 for prerequisites, persistence verification and deliberate volume removal.
 
+### Try the prebuilt offline preview (Linux AMD64)
+
+The Go and PostgreSQL validation workflow retains a short-lived, checksummed
+candidate archive after acceptance. Use the [offline preview guide](docs/operations/OFFLINE-PREVIEW.md)
+to run the installed Operations page and prepare a synthetic Goal without
+Go, Docker, a database or credentials. It is not an execution installation.
+
 ### Build and run the local operations service
 
 Prerequisites: Git, curl, and the Go version declared by [`go.mod`](go.mod) (prefer the patched version pinned in [CI](.github/workflows/go.yml)). These commands use a POSIX shell on Linux or macOS. The initial build may need network access to download Go modules. The local operations service does not need PostgreSQL, Runtime, Guard, or credentials.
