@@ -111,3 +111,15 @@ The test requires that the persisted ACP receipt, authenticated Runtime Inspect,
 ACP remains the RunIntent authority; Runtime owns execution state and EngageGuard owns protected effects. Gateway transport success is not authorization or business completion.
 
 Static YAML parsing and configuration assertions are not Docker Compose schema validation or deployment evidence.
+
+### Data Agent offline catalog protocol gate
+
+The independent stdio protocol test pins Data Agent `303398a63454a110b53015c2d171cf57cfcd5785` and invokes its
+existing `scripts/finance_mcp.py` subprocess, not a new adapter. It checks
+initialization, tool discovery, the exact no-argument finance_catalog binding,
+120 unique bilingual templates, structured/text equality and false authority
+flags; an unexpected tenant argument must be denied. The Hosted job checks out
+both exact sources and requires an executed test PASS. No credentials, SQL,
+enterprise datasets or model/tool dispatch authority are supplied. This is an
+adapter compatibility gate only, not the same-Run authorized MCP acceptance,
+Gateway SDK/HTTP integration, a sandbox confinement proof or business execution.

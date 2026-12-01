@@ -222,3 +222,30 @@ jobs:
           python3 experiments/agentgateway-standalone/prepare_same_issue_issuer.py issuer-fixture/scripts/test-real-oidc-admission.sh "$RUNNER_TEMP/same-issue-issuer.sh"
           bash -n "$RUNNER_TEMP/same-issue-issuer.sh"
           bash "$RUNNER_TEMP/same-issue-issuer.sh"
+
+  data-agent-catalog-protocol:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/data-agent
+          ref: 303398a63454a110b53015c2d171cf57cfcd5785
+          path: data-agent-fixture
+          persist-credentials: false
+      - name: Read-only offline Data Agent catalog protocol
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          ACP_DATA_AGENT_CATALOG_ROOT: ${{ github.workspace }}/data-agent-fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C data-agent-fixture rev-parse HEAD)" = '303398a63454a110b53015c2d171cf57cfcd5785'
+          python3 -m unittest discover -s experiments/agentgateway-standalone -p test_data_agent_catalog.py -v 2>&1 | tee "$RUNNER_TEMP/data-agent-catalog.log"
+          grep -Fq 'test_live_catalog (test_data_agent_catalog.DataAgentCatalogTests.test_live_catalog) ... ok' "$RUNNER_TEMP/data-agent-catalog.log"
+          grep -Fxq 'ACP_DATA_AGENT_CATALOG_PROTOCOL_PASS: 120 offline templates; no authority or SQL' "$RUNNER_TEMP/data-agent-catalog.log"
+          test -z "$(git -C data-agent-fixture status --porcelain --untracked-files=all)"
