@@ -1,0 +1,132 @@
+# Agentgateway standalone experiment (M1a)
+
+The Compose experiment is startup-only: it adds no model or tool route, accepts no production credentials, and enables no protected effect. The separate native-process smoke below verifies a local model and read-only MCP through a single loopback Gateway. Upstream candidate: [v1.7.0 release](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0); [Standalone Docker guide](https://agentgateway.dev/docs/standalone/latest/documentation/setup/install/docker/). Compose pins the registry OCI index digest for Linux amd64 and arm64. Verify provenance and review advisories before broader deployment; a matching digest is not a signature or a runtime isolation check.
+
+## Run on an authorized local development host
+
+Use an authorized disposable Linux host with Docker Engine, Compose v2, Bash, curl and Python 3. Run as a non-root operator with an accessible local Unix Docker context and registry access. Use a local rootful Linux Engine; a VM-based or rootless daemon may not provide the host-to-container route. Do not use a remote daemon.
+
+```sh
+bash experiments/agentgateway-standalone/docker_smoke.sh
+```
+
+The test starts a uniquely named Compose project and probes the container IP from the Linux Docker host without publishing a port. The startup fixture disables admin, metrics, and readiness listeners, so the probe requires the expected data-plane 404 rather than a management UI. It inspects the container and internal network, checks that the configuration remains intact across a restart, and removes only the disposable project. Configuration persistence does not establish SQLite persistence or a packet-level egress denial. The exact-head Hosted Docker job runs these same checks.
+
+## Native model and read-only MCP smoke
+
+On Linux, use Python 3.12+ with `mcp==1.29.0`, `uvicorn==0.52.1`, `httpx==0.28.1` and `opentelemetry-proto==1.39.0` in a dedicated virtual environment. Supply absolute paths to trusted local binaries and GGUF weights; this script does not download assets or use API keys:
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf
+```
+
+Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agentgateway/releases/tag/v1.7.0), [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/tree/9e6855bc4be717fca1ef21360a1db4b29d5c559a) (GGUF SHA-256 `ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747`). Uses synthetic prompts, CPU-only inference, loopback listeners and a disposable config directory. Checks a generated completion, SSE content and termination, and exactly one read-only synthetic MCP call via the same Gateway. The same model route also tests strict JSON structured output and a malformed schema (HTTP 400 with no completion or tool call). Structured output is validated independently of the model and is never treated as a tool authorization. Model requests do not invoke MCP automatically. After the success probes, the script pauses the disposable llama.cpp child and checks the Gateway returns HTTP 504 at its two-second request deadline, resumes it and verifies a fresh completion, then shuts it down and checks HTTP 503. The two failure responses contain no completion or usage, and the access logs carry status and duration without an output-token count. Those error checks read access logs, not the billing ledger. A separate loopback OTLP/HTTP receiver verifies that one model completion and the explicit MCP call share the caller-supplied W3C trace ID while preserving distinct parent span IDs. The model span input and output token counts must match the response. The fixture does not connect an ACP Run, production collector or billing ledger. This is transport evidence, not model quality, enterprise authentication, Guard authorization, Docker isolation or production readiness.
+
+### Optional real Worker model receipt recovery
+
+On a disposable local development host only, prepare the documented pinned GGUF,
+trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
+`7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3`, and the isolated test database
+`agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
+The Temporal development server is started by the existing Runtime test;
+its existing pinned CLI download and Go dependency prerequisites must be available.
+Do not use a shared or production database.
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --runtime-checkout /path/to/clean/agent-runtime
+```
+
+The opt-in stage runs the existing named real-model Worker regression before
+any diagnostic smoke traffic, checks both committed and UNKNOWN subtest PASS
+markers using the v21 persistent observation reservation and v20 immutable receipt,
+and independently requires exactly two successful completion access
+records with unique positive output-token fields within the 24-token limit and
+no MCP calls. The first access record must match the committed Runtime receipt's
+output token count (committed precedes UNKNOWN); the second has no persisted
+receipt to reconcile. The GGUF checksum and Runtime
+source pin are checked; binary provenance remains the operator's prerequisite.
+The same Hosted workflow now has a separate native-worker-recovery job on
+Ubuntu 24.04 with a disposable loopback PostgreSQL 17 service. It checks out the
+exact Runtime candidate, downloads the pinned public Gateway and CPU llama.cpp
+release assets and GGUF revision, verifies SHA-256 before executing them, and
+installs the documented Python dependencies in a dedicated virtual environment.
+The job requires the real Worker acceptance marker including bounded committed
+output tokens; Docker startup and offline tests remain separate. Release asset
+hashes are not signatures, and the Python transitive dependencies and PostgreSQL
+image tag are not fully digest-locked. No production dispatch, terminal
+business status, general retry authorization or billing is established.
+
+### Optional same-ACP-Run model recovery
+
+On an authorized disposable host, provision the two fresh named loopback
+PostgreSQL databases `acp72_disposable` and `runtime72_disposable` and the
+isolated HTTPS Keycloak realm `acp-ci` used by the existing Issue fixture.
+Build the ACP runtimeinspect test binary from this candidate, and the Runtime
+API and postgres test binary from the verified Runtime candidate
+`8a29e622e5d37605be6ac2759209d6fd0cfbb14a`. Supply the existing fixture
+environment variables ACP_DATABASE_URL, ACP_RUNTIME_DATABASE_URL,
+ACP_RUNTIME_API_BIN, ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN,
+ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI, ACP_REAL_IDP_ISSUER, ACP_REAL_IDP_CA,
+ACP_REAL_RUNNER_SECRET and ACP_REAL_IDP_SECRET; binaries and CA paths must
+be absolute. Use only disposable fixture secrets. This mode does not build
+or verify binary provenance itself. The public test Issue must still exist
+and satisfy its pinned identity/baseline checks.
+
+```sh
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --acp-issue-test-bin /path/to/acp-runtimeinspect.test
+```
+
+This mode is mutually exclusive with --runtime-checkout. It runs the named
+ACP Issue recovery test before diagnostic model requests, verifies matching
+ACP and Runtime Run IDs and the committed receipt count, and independently
+requires one successful Gateway completion record with matching output tokens
+and no MCP calls. The helper forwards only explicit fixture variables to the
+ACP test process and never prints raw child output. The standalone Docker
+workflow executes offline parser/orchestration tests, not this same-Run
+live stage. Missing prerequisites are NOT_RUN, not acceptance. No production
+authorization, Issue coding execution, terminal business write or billing.
+
+### Optional recovered Runtime Run correlation
+
+On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:
+
+```sh
+ACP_CROSS_SERVICE=1 ACP_GATEWAY_TRACE_PROBE=1 \
+  go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
+```
+
+The test requires that the persisted ACP receipt, authenticated Runtime Inspect, and acceptance replay all identify the same Runtime Run. The test harness derives a diagnostic trace ID from that UUID and passes only the trace ID to the loopback Gateway probe; no database details or identity credentials are forwarded. This is cross-process test correlation, not the Runtime worker's production model/tool dispatch or an authorization mechanism.
+
+## Scope and next gates
+
+- M1a: Docker startup, data-listener reachability, isolation configuration, restart, and cleanup. Require a successful Docker smoke on the exact commit.
+- M1b: native loopback model plus synthetic read-only MCP passed; container networking and production service integration are separate gates.
+- M1c: tenant identity, OIDC, authorized routes, denial and revocation cases, trace and usage correlation. No production identity or permits in this experiment.
+
+ACP remains the RunIntent authority; Runtime owns execution state and EngageGuard owns protected effects. Gateway transport success is not authorization or business completion.
+
+Static YAML parsing and configuration assertions are not Docker Compose schema validation or deployment evidence.
+
+### Data Agent offline catalog protocol gate
+
+The independent stdio protocol test pins Data Agent `303398a63454a110b53015c2d171cf57cfcd5785` and invokes its
+existing `scripts/finance_mcp.py` subprocess, not a new adapter. It checks
+initialization, tool discovery, the exact no-argument finance_catalog binding,
+120 unique bilingual templates, structured/text equality and false authority
+flags; an unexpected tenant argument must be denied. The public Hosted job runs
+only the named offline validator test. The actual provider protocol test belongs
+in provider-owned CI with access to both pinned sources; it must verify both
+source identities and the verifier blob and require an executed, non-skipped
+live catalog PASS. The public job's EXTERNAL_GATE notice is not evidence that
+the private provider ran, nor does it satisfy the interoperability acceptance
+gate. Recheck that separate evidence whenever either fixture or verifier bytes
+change. Never copy private sources or grant public pull requests provider
+credentials. No credentials, SQL,
+enterprise datasets or model/tool dispatch authority are supplied. This is an
+adapter compatibility gate only, not the same-Run authorized MCP acceptance,
+Gateway SDK/HTTP integration, a sandbox confinement proof or business execution.

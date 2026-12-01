@@ -12,10 +12,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +29,58 @@ import (
 // The pinned workflow builds the real agent-runtime API executable. This
 // is not evidence of Temporal execution or initiating-principal AuthZ.
 func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.T) {
+	testCrossServiceLostACK(t, false)
+}
+
+// TestDisposableIssueGoalLostACK opts into real public Issue reads and a
+// disposable issuer/catalog. Admission/reconciliation is the default; an
+// explicitly configured isolated driver may additionally exercise fixed inference.
+func TestDisposableIssueGoalLostACK(t *testing.T) {
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_RECOVERY") != "1" {
+		t.Skip("requires separate disposable ACP and Runtime databases and an isolated live issuer")
+	}
+	testCrossServiceLostACK(t, true)
+}
+
+// This Hosted lane uses a persisted synthetic ACP input and a counted
+// local HTTP response, not live GoalSubmit, IdP or real inference.
+func TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture(t *testing.T) {
+	if os.Getenv("ACP_SAME_RUN_MODEL_FIXTURE") != "1" {
+		t.Skip("requires fresh dedicated databases and pinned Runtime binaries")
+	}
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL") != "" || os.Getenv("ACP_GOLDEN_PATH") == "1" {
+		t.Fatal("synthetic model lane must not reuse another model or Golden Path")
+	}
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"local-smollm2","choices":[{"finish_reason":"stop","message":{"content":"Hello!"}}],"usage":{"completion_tokens":3}}`)
+	}))
+	defer model.Close()
+	t.Setenv("ACP_DISPOSABLE_ISSUE_MODEL_URL", model.URL+"/v1/chat/completions")
+	testCrossServiceLostACKMode(t, true, true)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("expected one independent model HTTP request, got %d", n)
+	}
+	t.Log("ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate")
+}
+
+func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
+	t.Helper()
+	testCrossServiceLostACKMode(t, issueGoal, false)
+}
+
+func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
+	t.Helper()
 	if os.Getenv("ACP_CROSS_SERVICE") != "1" {
+		if issueGoal {
+			t.Fatal("Issue recovery also requires ACP_CROSS_SERVICE=1")
+		}
 		t.Skip("only the two-service mTLS/PostgreSQL job enables this test")
 	}
 	acpDSN, runtimeDSN, binary := os.Getenv("ACP_DATABASE_URL"), os.Getenv("ACP_RUNTIME_DATABASE_URL"), os.Getenv("ACP_RUNTIME_API_BIN")
@@ -35,7 +88,36 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 		t.Fatal("two independent databases and pinned Runtime executable are required")
 	}
 	golden := os.Getenv("ACP_GOLDEN_PATH") == "1"
+	modelEndpoint := os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL")
+	issueDriver := "TestExternalIssueAdmissionTemporalRecovery"
+	if modelEndpoint != "" {
+		if !issueGoal || golden {
+			t.Fatal("model recovery requires the isolated Issue fixture")
+		}
+		var err error
+		issueDriver, err = disposableIssueDriver(os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN"),
+			os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI"), modelEndpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if issueGoal {
+		if golden {
+			t.Fatal("public Issue recovery must not enable workflow execution")
+		}
+		if syntheticModel {
+			requireDisposableIssueDatabases(t, acpDSN, runtimeDSN)
+			if modelEndpoint == "" {
+				t.Fatal("synthetic model lane requires its local fixture")
+			}
+		} else {
+			requireDisposableIssueRecovery(t, acpDSN, runtimeDSN)
+		}
+	}
 	timeout := 90 * time.Second
+	if issueGoal && os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN") != "" {
+		timeout = 3 * time.Minute
+	}
 	if golden {
 		timeout = 8 * time.Minute
 		if os.Getenv("ACP_RUNTIME_TEMPORAL_TEST_BIN") == "" {
@@ -44,6 +126,10 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if issueGoal {
+		requireEmptyIssueRecoveryDatabase(t, ctx, acpDSN, "acp72_disposable")
+		requireEmptyIssueRecoveryDatabase(t, ctx, runtimeDSN, "runtime72_disposable")
+	}
 	pool, err := pgxpool.New(ctx, acpDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +190,11 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 		}
 	}
 	input := []byte(`{ "message": "replay", "number": 9007199254740993 }`)
+	if syntheticModel {
+		// Exact Runtime disposable input shape, no source read or source
+		// authorization assertion. The fixture uses only the fixed greeting.
+		input = []byte(`{"kind":"github.issue.fix.v1","issue_url":"https://github.com/avaargsh/tmp/issues/1","issue_snapshot_digest":"sha256:1dbe66a090f87fe6e19af59c00956346b6bfeed8907c31cfe58eb6196addfaad","target_branch":"main","experiment_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","integration_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","acceptance_rules_digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333","budget":{"max_tokens":1000,"max_runtime_seconds":600,"max_sandbox_seconds":300}}`)
+	}
 	var releaseArtifact []byte
 	if golden {
 		input = []byte(`{"objective":"sre_incident_triage","service":"payments","signal":"latency"}`)
@@ -113,7 +204,9 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if golden {
+	if issueGoal && !syntheticModel {
+		intent, input = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
+	} else if golden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
 	} else {
 		created, inserted, err := repo.CreateWithInput(ctx, intent, event(1, 1, "agent.run-intent.created"), input)
@@ -508,6 +601,185 @@ func TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart(t *testing.
 	stored, err := repo.Get(ctx, intent.TenantID, intent.ID)
 	if err != nil || stored.Status != runintent.Accepted || stored.RunID != runID {
 		t.Fatalf("ACP persisted receipt: %+v %v", stored, err)
+	}
+
+	if os.Getenv("ACP_GATEWAY_TRACE_PROBE") == "1" {
+		probeGatewayTraceForRecoveredRun(t, ctx, stored.RunID, found.RunID, replay.RunID)
+	}
+
+	// The normal recovery fixture can also exercise the exact candidate's
+	// read-only lifecycle handler in a separate loopback process. The
+	// deployed Runtime API and other optional suites remain unchanged.
+	if os.Getenv("ACP_LIFECYCLE_FIXTURE_BIN") != "" {
+		if issueGoal || golden {
+			t.Fatal("lifecycle fixture is restricted to the disposable CI recovery lane")
+		}
+		lifecycleListener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lifecycleAddr := lifecycleListener.Addr().String()
+		_ = lifecycleListener.Close()
+		lifecycle := exec.CommandContext(ctx, os.Getenv("ACP_LIFECYCLE_FIXTURE_BIN"))
+		lifecycle.Env = append(goldenPathChildEnvironment(),
+			"ACP_LIFECYCLE_FIXTURE=1",
+			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_TLS_CERT="+certFile,
+			"RUNTIME_TLS_KEY="+keyFile,
+			"RUNTIME_CLIENT_CA="+caFile,
+			"RUNTIME_ACP_LISTEN_ADDR="+lifecycleAddr,
+			"RUNTIME_LIFECYCLE_TENANT="+intent.TenantID)
+		if err := lifecycle.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = lifecycle.Process.Kill()
+			_ = lifecycle.Wait()
+		}()
+		client, err := NewClient("https://"+lifecycleAddr, "spiffe://example.org/runtime", roots, acpCert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := NewDevelopmentLifecycleReader(client, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := InspectRequest{TenantID: intent.TenantID, RunIntentID: intent.ID, RequestDigest: intent.RequestDigest}
+		readStatus := func(want RunStatus) {
+			t.Helper()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				got, err := reader.Read(ctx, scope)
+				if err == nil {
+					if got.RunStatus != want || got.RunID != runID || got.WorkflowID != accepted.WorkflowID {
+						t.Fatalf("lifecycle snapshot differs from recovered Run: %+v", got)
+					}
+					return
+				}
+				if !errors.Is(err, ErrUnavailable) || time.Now().After(deadline) || ctx.Err() != nil {
+					t.Fatalf("real lifecycle read failed: %v", err)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		readStatus("QUEUED")
+		var durableStatus string
+		if err := runtimePool.QueryRow(ctx, "SELECT status FROM runs WHERE run_id=$1::uuid", runID).Scan(&durableStatus); err != nil || durableStatus != "QUEUED" {
+			t.Fatalf("independent persisted Run status: %q (%v)", durableStatus, err)
+		}
+		after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+		if err != nil || after != stored || assertOne() != runID {
+			t.Fatalf("lifecycle read changed recovered Run or ACP intent: %+v (%v)", after, err)
+		}
+		t.Log("ACP_RUNTIME_LIFECYCLE_READ_PASS: same recovered Run, persisted QUEUED, no additional admission")
+	}
+
+	if issueGoal {
+		var counts [3]int
+		err := runtimePool.QueryRow(ctx, `SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM runtime_outbox WHERE event_type='RUN_START_REQUESTED'), (SELECT count(*) FROM runtime_run_principal_snapshots)`).Scan(&counts[0], &counts[1], &counts[2])
+		if err != nil || counts != [3]int{1, 1, 1} {
+			t.Fatalf("disposable Runtime database has unexpected runs/start-requests/principal snapshots: %v (%v)", counts, err)
+		}
+		if binary := os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN"); binary != "" {
+			// A durable model observation is not permission to execute a
+			// subsequent business tool. Verify current catalog binding on
+			// the live-issuer lane only, never on synthetic admission.
+			liveModel := modelEndpoint != "" && !syntheticModel
+			ref := runpg.ExecutionAuthorityRef{TenantID: intent.TenantID, RunIntentID: intent.ID,
+				RequestDigest: intent.RequestDigest, RunID: runID}
+			if liveModel {
+				requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+			}
+			driver := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^"+issueDriver+"$")
+			driver.Env = append(goldenPathChildEnvironment(),
+				"RUNTIME_EXTERNAL_ISSUE_TEST=1", "RUNTIME_ISSUE_DATABASE_URL="+runtimeDSN,
+				"RUNTIME_ISSUE_TENANT="+intent.TenantID, "RUNTIME_ISSUE_INTENT="+intent.ID,
+				"RUNTIME_ISSUE_DIGEST="+intent.RequestDigest, "RUNTIME_ISSUE_RUN="+runID,
+				"RUNTIME_ISSUE_TEMPORAL_CLI="+os.Getenv("ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI"))
+			if modelEndpoint != "" {
+				driver.Env = append(driver.Env, "RUNTIME_EXTERNAL_ISSUE_MODEL_TEST=1", "RUNTIME_CODING_MODEL_URL="+modelEndpoint)
+			}
+			output, err := driver.CombinedOutput()
+			if err != nil || !bytes.Contains(output, []byte("--- PASS: "+issueDriver+" (")) {
+				t.Fatalf("external Issue Temporal probe failed: %v\n%s", err, output)
+			}
+			if modelEndpoint != "" {
+				marker := "EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run " + runID + "; one request and receipt; business state unchanged"
+				if bytes.Count(output, []byte(marker)) != 1 ||
+					!bytes.Contains(output, []byte("RUNTIME_MODEL_OBSERVATION_RECOVERY_PASS: RECORDED")) {
+					t.Fatal("missing same-Run model recovery evidence")
+				}
+				var requests, receipts, effects int
+				var status string
+				err := runtimePool.QueryRow(ctx, `SELECT status,
+					(SELECT count(*) FROM runtime_coding_model_requests),
+					(SELECT count(*) FROM runtime_coding_model_receipts),
+					(SELECT count(*) FROM runtime_execution_outbox)
+					FROM runs WHERE run_id=$1::uuid`, runID).Scan(&status, &requests, &receipts, &effects)
+				if err != nil || status != "QUEUED" || requests != 1 || receipts != 1 || effects != 0 || assertOne() != runID {
+					t.Fatalf("same-Run model evidence changed identity or business state: %s/%d/%d/%d (%v)", status, requests, receipts, effects, err)
+				}
+				after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+				if err != nil || after != stored {
+					t.Fatalf("model recovery changed ACP intent: %+v (%v)", after, err)
+				}
+				var digest string
+				var tokens int
+				if err := runtimePool.QueryRow(ctx, `SELECT m.output_sha256, m.output_tokens
+					FROM runtime_coding_model_receipts m
+					JOIN runtime_coding_checkpoints c USING (run_id)
+					WHERE m.run_id=$1::uuid AND c.tenant_id=$2
+					  AND c.run_intent_id=$3::uuid AND c.request_digest=$4`,
+					runID, intent.TenantID, intent.ID, intent.RequestDigest).Scan(&digest, &tokens); err != nil {
+					t.Fatal("independent same-Run receipt read failed")
+				}
+				if err := verifySameRunReceiptEvidence(output, digest, tokens, syntheticModel); err != nil {
+					t.Fatal(err)
+				}
+				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
+				if liveModel {
+					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+					// Revoke the original client in the disposable catalog.
+					// The existing receipt must never act as a substitute
+					// for the current authorization lookup.
+					tag, err := pool.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id=$1 AND project_id=$2 AND principal_id=$3 AND client_id='acp-ci-runner' AND enabled", intent.TenantID, intent.ProjectID, intent.PrincipalID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("disposable post-model membership revocation failed: %v", err)
+					}
+					if _, err := repo.GetExecutionAuthority(ctx, ref); !errors.Is(err, runpg.ErrCatalogDenied) {
+						t.Fatalf("revoked catalog allowed same-Run continuation: %v", err)
+					}
+					var observedDigest string
+					var observedTokens int
+					if err := runtimePool.QueryRow(ctx, "SELECT output_sha256, output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&observedDigest, &observedTokens); err != nil || observedDigest != digest || observedTokens != tokens {
+						t.Fatalf("catalog revocation changed historical model evidence: %v", err)
+					}
+					tag, err = pool.Exec(ctx, "UPDATE admission_memberships SET enabled=true WHERE tenant_id=$1 AND project_id=$2 AND principal_id=$3 AND client_id='acp-ci-runner' AND NOT enabled", intent.TenantID, intent.ProjectID, intent.PrincipalID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("disposable post-model membership restoration failed: %v", err)
+					}
+					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+					after, err := repo.Get(ctx, intent.TenantID, intent.ID)
+					if err != nil || after != stored || assertOne() != runID {
+						t.Fatalf("catalog recheck changed recovered admission: %v", err)
+					}
+					assertACPOutbox(intent.TenantID, intent.ID,
+						"1:agent.run-intent.created",
+						"2:agent.run-intent.dispatching",
+						"3:agent.run-intent.unknown",
+						"4:agent.run-intent.reconciling",
+						"5:agent.run-intent.unknown",
+						"6:agent.run-intent.reconciling",
+						"7:agent.run-intent.accepted")
+					t.Log("ACP_SAME_RUN_POST_MODEL_CATALOG_PASS: original client revoked and restored; historical evidence unchanged")
+				}
+				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
+			}
+			t.Logf("same-Run disposable Temporal probe:\n%s", output)
+			return
+		}
+		t.Logf("Issue-derived RunIntent %s recovered as the only Runtime Run %s; one start request, no workflow or tool ran", intent.ID, runID)
+		return
 	}
 
 	// Exercise the same ACP Run in the actual pinned Runtime Temporal
@@ -916,4 +1188,26 @@ func goldenPathChildEnvironment() []string {
 		}
 	}
 	return env
+}
+
+// requireSameIssueExecutionCatalog tests the existing repository observation.
+// It does not issue a permit, perform MCP calls or authorize production egress.
+func requireSameIssueExecutionCatalog(t *testing.T, ctx context.Context, repo *runpg.Repository, ref runpg.ExecutionAuthorityRef, intent runintent.Intent) {
+	t.Helper()
+	authority, err := repo.GetExecutionAuthority(ctx, ref)
+	if err != nil || authority.Ref != ref || authority.Snapshot != intent.PrincipalSnapshot ||
+		authority.PrincipalID != intent.PrincipalID || authority.AgentID != intent.AgentID ||
+		authority.ReleaseID != intent.ReleaseID || authority.SessionID != intent.SessionID {
+		t.Fatalf("same-Run current catalog binding differs from admitted identity: %v", err)
+	}
+	wrong := ref
+	wrong.TenantID += "-other"
+	if _, err := repo.GetExecutionAuthority(ctx, wrong); !errors.Is(err, runpg.ErrCatalogDenied) {
+		t.Fatalf("cross-tenant catalog observation was not denied: %v", err)
+	}
+	wrong = ref
+	wrong.RunID = "00000000-0000-4000-8000-000000000001"
+	if _, err := repo.GetExecutionAuthority(ctx, wrong); !errors.Is(err, runpg.ErrCatalogDenied) {
+		t.Fatalf("wrong Run catalog observation was not denied: %v", err)
+	}
 }

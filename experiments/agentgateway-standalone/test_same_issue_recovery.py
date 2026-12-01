@@ -1,0 +1,75 @@
+import pathlib
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import same_issue_recovery as stage
+
+
+class SameIssueRecoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.env = {key: 'fixture' for key in stage.REQUIRED_ENV}
+        for key in stage.BINARY_ENV:
+            self.env[key] = '/tmp/' + key
+        self.env.update(ACP_DATABASE_URL='postgres://postgres:fixture@127.0.0.1:5432/acp72_disposable?sslmode=disable',
+                        ACP_RUNTIME_DATABASE_URL='postgres://postgres:fixture@127.0.0.1:5432/runtime72_disposable?sslmode=disable',
+                        ACP_REAL_IDP_ISSUER='https://127.0.0.1:8443/realms/acp-ci',
+                        ACP_REAL_IDP_CA='/tmp/fixture-ca.pem', UNRELATED_SECRET='never-forward')
+        self.run_id = '12345678-1234-4234-8234-123456789abc'
+        self.output = (f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
+                       f'    EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run {self.run_id}; one request and receipt; business state unchanged\n'
+                       '    Replacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
+                       '--- PASS: TestDisposableIssueGoalLostACK (1.00s)\n')
+
+    def run_stage(self):
+        return stage.run_same_issue(pathlib.Path('/tmp/acp.test'), 'http://127.0.0.1:12345/v1/chat/completions', self.env)
+
+    def test_success_and_minimal_environment(self):
+        with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, self.output, '')) as run:
+            self.assertEqual(self.run_stage(), (self.run_id, 19))
+        self.assertEqual(run.call_args.args[0], ['/tmp/acp.test', '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'])
+        self.assertNotIn('UNRELATED_SECRET', run.call_args.kwargs['env'])
+        self.assertEqual(run.call_args.kwargs['env']['ACP_DISPOSABLE_ISSUE_MODEL_URL'], 'http://127.0.0.1:12345/v1/chat/completions')
+
+    def test_incomplete_or_conflicting_evidence(self):
+        for output in (self.output.replace('--- PASS:', '--- SKIP:'), self.output.replace('same Run '+self.run_id, 'same Run '+ '0'*36), self.output+self.output, self.output.replace('(19 ', '(25 ')):
+            with self.subTest(output=output), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                with self.assertRaises(RuntimeError):
+                    self.run_stage()
+
+    def test_missing_or_nonlocal_fixture_denied(self):
+        for key, value in (('ACP_RUNTIME_DATABASE_URL', 'postgres://localhost:5432/runtime72_disposable'), ('ACP_REAL_IDP_ISSUER', 'https://example.org:8443/realms/acp-ci'), ('ACP_RUNTIME_API_BIN', 'relative'), ('ACP_REAL_RUNNER_SECRET', '')):
+            original = self.env[key]
+            self.env[key] = value
+            with self.subTest(key=key), patch.object(stage.subprocess, 'run') as run:
+                with self.assertRaises(ValueError):
+                    self.run_stage()
+                run.assert_not_called()
+            self.env[key] = original
+
+    def test_failed_child_does_not_claim_success(self):
+        with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, self.output, 'fixture secret')):
+            with self.assertRaisesRegex(RuntimeError, 'exit 1'):
+                self.run_stage()
+
+    def test_failed_child_reports_controlled_stage_only(self):
+        for diagnostic, stage_name in (
+            ('disposable public Issue identity unavailable: private-data', 'PUBLIC_ISSUE'),
+            ('actual issuer token creation failed: 401 private-data', 'ISSUER_TOKEN'),
+            ('real identity admission binding failed: private-data', 'ISSUER_IDENTITY'),
+            ('GoalSubmit HTTP 403, want 201 private-data', 'GOAL_SUBMIT'),
+            ('external Issue Temporal probe failed: private-data', 'RUNTIME_RECOVERY'),
+            ('unrecognized private-data', 'UNCLASSIFIED'),
+        ):
+            output = '    disposable_issue_recovery_test.go:42: ' + diagnostic
+            with self.subTest(stage=stage_name), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, output, 'secret-stderr')):
+                with self.assertRaisesRegex(RuntimeError, f'stage={stage_name}') as err:
+                    self.run_stage()
+                self.assertNotIn('private-data', str(err.exception))
+                self.assertNotIn('secret-stderr', str(err.exception))
+
+    def test_one_gateway_record(self):
+        good = 'http.path=/v1/chat/completions http.status=200 gen_ai.usage.output_tokens=19 duration=0.1'
+        self.assertTrue(stage.single_model_record([good], 19))
+        for lines in ([], [good, good], [good.replace('19', '18')], [good.replace('200', '503')], [good+' gen_ai.usage.output_tokens=19']):
+            self.assertFalse(stage.single_model_record(lines, 19))
