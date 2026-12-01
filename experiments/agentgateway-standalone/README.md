@@ -118,8 +118,15 @@ The independent stdio protocol test pins Data Agent `303398a63454a110b53015c2d17
 existing `scripts/finance_mcp.py` subprocess, not a new adapter. It checks
 initialization, tool discovery, the exact no-argument finance_catalog binding,
 120 unique bilingual templates, structured/text equality and false authority
-flags; an unexpected tenant argument must be denied. The Hosted job checks out
-both exact sources and requires an executed test PASS. No credentials, SQL,
+flags; an unexpected tenant argument must be denied. The public Hosted job runs
+only the named offline validator test. The actual provider protocol test belongs
+in provider-owned CI with access to both pinned sources; it must verify both
+source identities and the verifier blob and require an executed, non-skipped
+live catalog PASS. The public job's EXTERNAL_GATE notice is not evidence that
+the private provider ran, nor does it satisfy the interoperability acceptance
+gate. Recheck that separate evidence whenever either fixture or verifier bytes
+change. Never copy private sources or grant public pull requests provider
+credentials. No credentials, SQL,
 enterprise datasets or model/tool dispatch authority are supplied. This is an
 adapter compatibility gate only, not the same-Run authorized MCP acceptance,
 Gateway SDK/HTTP integration, a sandbox confinement proof or business execution.
