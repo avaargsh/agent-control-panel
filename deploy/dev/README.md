@@ -78,5 +78,7 @@ version assertion, then rerun the smoke. A multi-platform image reference does
 not by itself establish acceptance on every supported architecture. Runtime/Temporal are not
 part of this slice. The HTTP readiness check covers the Operations process only. The path-filtered
 [development Compose workflow](../../.github/workflows/acp-dev-compose.yml)
-runs the documented smoke and restart commands on a real Docker runner and
-verifies checkout-scoped cleanup. It is not a production check.
+runs the documented smoke and restart commands on real Docker runners for
+ports 18080 and 18081, with conflicting inherited Compose selectors. It also
+checks the actual Operations host binding and absence of published database
+ports, then verifies checkout-scoped cleanup. It is not a production check.

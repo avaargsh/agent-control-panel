@@ -20,6 +20,12 @@ jobs:
   dev-compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        http-port: ['18080', '18081']
+    env:
+      ACP_DEV_HTTP_PORT: ${{ matrix.http-port }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -37,11 +43,42 @@ jobs:
       - name: Check restart acceptance contract (offline)
         run: sh ./deploy/dev/test-verify-restart.sh
       - name: Build, start, and verify the documented stack
+        env:
+          COMPOSE_FILE: unrelated-project-does-not-exist.yaml
+          COMPOSE_ENV_FILES: unrelated-project-does-not-exist.env
+          COMPOSE_PROFILES: unrelated-project
+          COMPOSE_PROJECT_NAME: unrelated-project
         run: ./deploy/dev/verify.sh
+      - name: Independently inspect actual host port isolation
+        env:
+          COMPOSE_FILE: unrelated-project-does-not-exist.yaml
+          COMPOSE_ENV_FILES: unrelated-project-does-not-exist.env
+          COMPOSE_PROFILES: unrelated-project
+          COMPOSE_PROJECT_NAME: unrelated-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          published=$(./deploy/dev/compose.sh port ops 8080)
+          test "$published" = "127.0.0.1:$ACP_DEV_HTTP_PORT"
+          db=$(./deploy/dev/compose.sh ps -q db)
+          test -n "$db"
+          docker inspect --format '{{json .NetworkSettings.Ports}}' "$db" |
+            python3 -c 'import json,sys; p=json.load(sys.stdin); assert isinstance(p,dict) and all(v is None or v == [] for v in p.values())'
+          printf 'ACP_COMPOSE_HOST_BINDINGS_PASS: loopback port=%s; no published database port\n' "$ACP_DEV_HTTP_PORT"
       - name: Verify migration ledger survives stack restart
+        env:
+          COMPOSE_FILE: unrelated-project-does-not-exist.yaml
+          COMPOSE_ENV_FILES: unrelated-project-does-not-exist.env
+          COMPOSE_PROFILES: unrelated-project
+          COMPOSE_PROJECT_NAME: unrelated-project
         run: sh ./deploy/dev/verify-restart.sh
       - name: Clean up only this checkout's stack
         if: always()
+        env:
+          COMPOSE_FILE: unrelated-project-does-not-exist.yaml
+          COMPOSE_ENV_FILES: unrelated-project-does-not-exist.env
+          COMPOSE_PROFILES: unrelated-project
+          COMPOSE_PROJECT_NAME: unrelated-project
         shell: bash
         run: |
           set -euo pipefail
@@ -52,7 +89,10 @@ jobs:
           project=$(cat "$project_file")
           ./deploy/dev/compose.sh down --volumes
           label="label=com.docker.compose.project=$project"
-          test -z "$(docker ps --all --quiet --filter "$label")"
-          test -z "$(docker network ls --quiet --filter "$label")"
-          test -z "$(docker volume ls --quiet --filter "$label")"
+          containers=$(docker ps --all --quiet --filter "$label")
+          networks=$(docker network ls --quiet --filter "$label")
+          volumes=$(docker volume ls --quiet --filter "$label")
+          test -z "$containers"
+          test -z "$networks"
+          test -z "$volumes"
           echo ACP_COMPOSE_CLEANUP_PASS
