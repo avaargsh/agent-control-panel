@@ -64,25 +64,39 @@ func TestTraceReadPreflightLiveCatalog(t *testing.T) {
 		}
 	}
 	repo := runpg.New(pool)
-	a := Identity{Issuer: testIssuer, Subject: "tenant-a-subject", ClientID: "trace-client", Scope: TraceReadScope, ExpiresAt: time.Now().Add(time.Hour)}
+	a := Identity{Issuer: testIssuer, Subject: "tenant-a-subject", ClientID: "trace-client", Scope: traceReadScopeCandidate, ExpiresAt: time.Now().Add(time.Hour)}
 	b := a
 	b.Subject = "tenant-b-subject"
 	allow := func(id Identity, tenant string) {
 		t.Helper()
-		got, err := CheckTraceReadPreflight(ctx, repo, id, tenant, "project-shared")
-		if err != nil || got.TenantID != tenant || got.ProjectID != "project-shared" || got.PrincipalID != "principal-shared" || got.PolicyRevision != "rev-1" {
+		got, err := checkTraceReadPreflightCandidate(ctx, repo, id, tenant, "project-shared")
+		if err != nil || got.TenantID != tenant || got.ProjectID != "project-shared" || got.PrincipalID != "principal-shared" || got.PolicyRevision != "rev-1" || got.Role != "VIEWER" {
 			t.Fatalf("expected current scoped candidate: %+v %v", got, err)
 		}
 	}
 	deny := func(id Identity, tenant, project string) {
 		t.Helper()
-		got, err := CheckTraceReadPreflight(ctx, repo, id, tenant, project)
-		if err == nil || got != (runpg.TraceReadCandidate{}) {
+		got, err := checkTraceReadPreflightCandidate(ctx, repo, id, tenant, project)
+		if err == nil || got != (runpg.ProjectMembershipSnapshot{}) {
 			t.Fatalf("unexpected preflight success: %+v", got)
 		}
 	}
 	allow(a, "tenant-a")
 	allow(b, "tenant-b")
+	// The production catalog projection intentionally returns either stored
+	// role as data. The unratified test-only policy is not a service grant.
+	for _, tc := range []struct{ project, role string }{
+		{"project-shared", "VIEWER"},
+		{"project-other", "RUNNER"},
+	} {
+		got, err := repo.ResolveProjectMembership(ctx, "tenant-a", tc.project, runpg.CatalogClaims{
+			Issuer: a.Issuer, Subject: a.Subject, ClientID: a.ClientID, ExpiresAt: a.ExpiresAt,
+		})
+		if err != nil || got.TenantID != "tenant-a" || got.ProjectID != tc.project || got.Role != tc.role ||
+			got.PrincipalID != "principal-shared" || got.PolicyRevision != "rev-1" {
+			t.Fatalf("membership fact mismatch: %+v %v", got, err)
+		}
+	}
 	deny(a, "tenant-b", "project-shared")
 	deny(b, "tenant-a", "project-shared")
 	deny(a, "tenant-a", "project-other")
@@ -102,7 +116,7 @@ func TestTraceReadPreflightLiveCatalog(t *testing.T) {
 		}
 		allow(a, "tenant-a")
 	}
-	for _, scope := range []string{RunIntentCreateScope, TraceReadScope + ":extra", "", TraceReadScope + " "} {
+	for _, scope := range []string{RunIntentCreateScope, traceReadScopeCandidate + ":extra", "", traceReadScopeCandidate + " "} {
 		id := a
 		id.Scope = scope
 		deny(id, "tenant-a", "project-shared")
@@ -123,7 +137,7 @@ func TestTraceReadPreflightLiveCatalog(t *testing.T) {
 		t.Fatalf("preflight changed business state: %d %d %v", intents, events, err)
 	}
 	pool.Close()
-	if got, err := CheckTraceReadPreflight(ctx, repo, b, "tenant-b", "project-shared"); !errors.Is(err, ErrPolicyUnavailable) || got != (runpg.TraceReadCandidate{}) {
+	if got, err := checkTraceReadPreflightCandidate(ctx, repo, b, "tenant-b", "project-shared"); !errors.Is(err, ErrPolicyUnavailable) || got != (runpg.ProjectMembershipSnapshot{}) {
 		t.Fatalf("closed authority did not fail closed: %+v %v", got, err)
 	}
 }

@@ -163,6 +163,12 @@ jobs:
             echo 'source HEAD real PostgreSQL role security test was skipped' >&2
             exit 1
           fi
+          # Unratified trace-read policy must never compile into the normal service.
+          go list -f '{{range .GoFiles}}{{println .}}{{end}}' ./internal/admission > source-admission-gofiles.log
+          if grep -E '^trace_read_.*\.go$' source-admission-gofiles.log; then
+            echo 'unratified trace-read policy in ordinary build' >&2
+            exit 1
+          fi
           test -n "$PGTEST_DSN"
           go test -race -count=1 -v -run '^TestTraceReadPreflight(LiveCatalog|Boundary)$' ./internal/admission | tee source-trace-read.log
           grep -F -- '--- PASS: TestTraceReadPreflightLiveCatalog (' source-trace-read.log

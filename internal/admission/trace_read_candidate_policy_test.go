@@ -9,22 +9,21 @@ import (
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 )
 
-// TraceReadScope is a proposed separate OAuth scope for the internal
-// trace-read preflight. No existing admission scope implies trace access.
-// This candidate is not wired to a public endpoint or a backend reader.
-const TraceReadScope = "acp:trace:read"
+// Candidate policy intentionally compiled only in tests. The role and
+// scope mapping is not ratified and cannot grant access in a normal binary.
+const traceReadScopeCandidate = "acp:trace:read"
 
 type traceReadCatalog interface {
-	ResolveTraceReadCandidate(context.Context, string, string, runpg.CatalogClaims) (runpg.TraceReadCandidate, error)
+	ResolveProjectMembership(context.Context, string, string, runpg.CatalogClaims) (runpg.ProjectMembershipSnapshot, error)
 }
 
-// CheckTraceReadPreflight checks current project membership of an already
+// checkTraceReadPreflightCandidate checks current project membership of an already
 // authenticated identity. Its result is NOT a trace-read grant, service
 // credential, signed evidence reference or reusable authorization decision.
 // A caller must obtain fresh authenticated identity, independently bind the
 // requested trace reference, and enforce read authorization at query time.
-func CheckTraceReadPreflight(ctx context.Context, catalog traceReadCatalog, id Identity, tenant, project string) (runpg.TraceReadCandidate, error) {
-	var empty runpg.TraceReadCandidate
+func checkTraceReadPreflightCandidate(ctx context.Context, catalog traceReadCatalog, id Identity, tenant, project string) (runpg.ProjectMembershipSnapshot, error) {
+	var empty runpg.ProjectMembershipSnapshot
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -40,14 +39,14 @@ func CheckTraceReadPreflight(ctx context.Context, catalog traceReadCatalog, id I
 	}
 	hasScope := false
 	for _, scope := range strings.Split(id.Scope, " ") {
-		if scope == TraceReadScope {
+		if scope == traceReadScopeCandidate {
 			hasScope = true
 		}
 	}
 	if !hasScope {
 		return empty, ErrPolicyDenied
 	}
-	got, err := catalog.ResolveTraceReadCandidate(ctx, tenant, project, runpg.CatalogClaims{
+	got, err := catalog.ResolveProjectMembership(ctx, tenant, project, runpg.CatalogClaims{
 		Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, ExpiresAt: id.ExpiresAt,
 	})
 	if errors.Is(err, runpg.ErrCatalogDenied) {
@@ -65,6 +64,11 @@ func CheckTraceReadPreflight(ctx context.Context, catalog traceReadCatalog, id I
 	if got.TenantID != tenant || got.ProjectID != project ||
 		!validPolicyID(got.PrincipalID) || !validPolicyID(got.PolicyRevision) {
 		return empty, ErrPolicyUnavailable
+	}
+	// This proposed mapping is an experiment only. Membership is a fact,
+	// not implicit permission; do not copy this rule into a serving path.
+	if got.Role != "VIEWER" {
+		return empty, ErrPolicyDenied
 	}
 	return got, nil
 }
