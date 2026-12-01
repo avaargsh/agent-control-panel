@@ -68,6 +68,35 @@ jobs:
             test -x "bin/$command"
           done
           test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
+      - name: Verify documented offline Goal CLI using built executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
+          trap 'rm -rf -- "$demo"' EXIT
+          manifest=docs/examples/issue-goal.example.json
+          env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
+          env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"
+          cmp "$demo/proposal.json" "$demo/stdin.json"
+          python3 - "$manifest" "$demo/proposal.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          manifest, proposal = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert set(proposal) == {"schema", "target", "idempotency_key", "request_digest", "execution_input_base64"}
+          assert proposal["schema"] == "acp.issue-goal-submission/v1"
+          assert proposal["target"] == manifest["target"]
+          assert proposal["idempotency_key"] == manifest["idempotency_key"]
+          assert isinstance(proposal["request_digest"], str) and proposal["request_digest"]
+          expected = {k: v for k, v in manifest.items() if k not in {"schema_version", "target", "idempotency_key"}}
+          expected["kind"] = "github.issue.fix.v1"
+          assert json.loads(base64.b64decode(proposal["execution_input_base64"], validate=True)) == expected
+          PY
+          if printf '%s\n' '{}' | env -i PATH="$PATH" ./bin/acp-goal prepare --file - > "$demo/rejected.json" 2> "$demo/rejected.err"; then
+            echo 'invalid offline manifest was accepted' >&2
+            exit 1
+          fi
+          test ! -s "$demo/rejected.json"
+          echo ACP_OFFLINE_GOAL_DEMO_PASS
       - name: Reject a linked Makefile output directory
         run: |
           make clean
