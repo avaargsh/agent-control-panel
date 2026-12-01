@@ -15,7 +15,11 @@ The script creates a local random database password on first use, builds the
 Go 1.27.4 binaries, waits for PostgreSQL, applies the existing checksum-ledger
 migrations with the one-shot migration container, and exposes Operations on
 `127.0.0.1:18080` after migrations succeed. It checks the HTTP endpoints
-and reruns migrations to check idempotency. The Operations container has no
+and reruns migrations to check idempotency.
+Open `http://127.0.0.1:18080/operations` (or your selected port) to view
+live Operations process readiness and links to the existing health and metadata
+endpoints. The read-only page does not imply database, Runtime or Gateway
+health, and offers no task execution or configuration writes. The Operations container has no
 database credentials or route to the internal database network. Choose another
 port with `ACP_DEV_HTTP_PORT=18081 ./deploy/dev/verify.sh`. Each checkout
 gets its own persistent Compose project name in the private `.secrets/`
