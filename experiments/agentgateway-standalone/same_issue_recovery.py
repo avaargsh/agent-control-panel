@@ -1,7 +1,9 @@
 """Opt-in same-admission model recovery on a preprovisioned disposable host."""
+import hashlib
 import pathlib
 import re
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
 BINARY_ENV = ('ACP_RUNTIME_API_BIN', 'ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN',
@@ -10,6 +12,37 @@ REQUIRED_ENV = (*BINARY_ENV, 'ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL',
                 'ACP_REAL_IDP_ISSUER', 'ACP_REAL_IDP_CA', 'ACP_REAL_RUNNER_SECRET',
                 'ACP_REAL_IDP_SECRET')
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+
+def diagnostic_trace_id(run_id):
+    """Same domain-separated diagnostic trace as the existing Go probe."""
+    if not isinstance(run_id, str) or re.fullmatch(UUID, run_id) is None:
+        raise ValueError('invalid recovered Runtime Run identity')
+    trace_id = hashlib.sha256(b'acp-gateway-trace-probe/v1\x00' + run_id.encode('ascii')).digest()[:16]
+    if not any(trace_id):
+        raise ValueError('invalid diagnostic trace identity')
+    return trace_id
+
+
+def verify_gateway_recovery_log(lines):
+    """Require the actual recovery and diagnostic MCP markers to bind one Run."""
+    model_prefix = 'ACP_SAME_RUN_GATEWAY_RECOVERY_PASS:'
+    mcp_prefix = 'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS:'
+    model = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(model_prefix)]
+    mcp = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(mcp_prefix)]
+    if len(model) != 1 or len(mcp) != 1 or model[0][0] >= mcp[0][0]:
+        raise ValueError('missing, duplicate or out-of-order same-Run Gateway evidence')
+    recovered = re.fullmatch(
+        rf'{model_prefix} ({UUID}); one model request; committed output tokens=([1-9]|1[0-9]|2[0-4]); no MCP calls',
+        model[0][1])
+    correlated = re.fullmatch(
+        rf'{mcp_prefix} run_id=({UUID}) trace_id=([0-9a-f]{{32}}) calls=1 scope=synthetic-read-only runtime_dispatch=false',
+        mcp[0][1])
+    if (recovered is None or correlated is None
+            or correlated[1] != recovered[1]
+            or correlated[2] != diagnostic_trace_id(recovered[1]).hex()):
+        raise ValueError('same-Run Gateway evidence is malformed or mismatched')
+    return recovered[1], correlated[2]
 
 
 def failure_stage(output):
@@ -91,3 +124,12 @@ def single_model_record(lines, committed_tokens):
     statuses = re.findall(r'(?:^|\s)http\.status=(\S+)', records[0])
     counts = re.findall(r'(?:^|\s)gen_ai\.usage\.output_tokens=(\S+)', records[0])
     return statuses == ['200'] and counts == [str(committed_tokens)]
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        raise SystemExit('usage: same_issue_recovery.py <same-issue-log>')
+    try:
+        run_id, trace_id = verify_gateway_recovery_log(pathlib.Path(sys.argv[1]).read_text().splitlines())
+    except (OSError, ValueError):
+        raise SystemExit('same-Run Gateway model/MCP evidence rejected')
+    print(f'ACP_SAME_RUN_GATEWAY_MCP_TRACE_LOG_PASS: run_id={run_id} trace_id={trace_id}')

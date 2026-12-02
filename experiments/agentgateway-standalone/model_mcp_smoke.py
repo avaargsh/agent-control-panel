@@ -30,6 +30,8 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
 async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None, acp_issue_test_bin=None):
     if runtime_checkout is not None and acp_issue_test_bin is not None:
         raise ValueError("choose exactly one Worker fixture mode")
+    if (acp_issue_test_bin is not None) != (trace_id is None):
+        raise ValueError("same-Run mode derives its own diagnostic trace; other modes require a trace ID")
     if runtime_checkout is not None or acp_issue_test_bin is not None:
         worker_recovery.verify_weights(weights)
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
@@ -40,6 +42,7 @@ async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout
     model_parent=secrets.token_bytes(8)
     tool_parent=secrets.token_bytes(8)
     spans=[]
+    run_id=None
 
     def traceparent(parent):
         return {"traceparent":f"00-{trace_id.hex()}-{parent.hex()}-01"}
@@ -172,6 +175,12 @@ mcp:
                         await asyncio.sleep(.1)
                 assert calls==[], "same-Run model stage must not call MCP"
                 print(f"ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {run_id}; one model request; committed output tokens={committed_tokens}; no MCP calls")
+                # Only after the recovered Run and independent model record
+                # agree, derive the existing diagnostic trace for the next
+                # model + explicit synthetic read-only MCP probes. The Worker
+                # itself did not call MCP and receives no tool authority.
+                trace_id=same_issue_recovery.diagnostic_trace_id(run_id)
+                spans.clear()
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
                 payload={"model":"local-smollm2","messages":[{"role":"user","content":"Write a short greeting."}],"max_tokens":24,"temperature":0}
                 response=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json=payload,
@@ -279,6 +288,9 @@ mcp:
                       f"{input_tokens}/{output_tokens} model input/output tokens match response")
 
                 print(f"Verified exported trace_id={trace_id.hex()}")
+                if run_id is not None:
+                    assert calls==["fixture_status"], "same-Run diagnostic must make exactly one synthetic MCP call"
+                    print(f"ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={run_id} trace_id={trace_id.hex()} calls=1 scope=synthetic-read-only runtime_dispatch=false")
 
                 model_route=f"http://127.0.0.1:{port}/v1/chat/completions"
 
@@ -354,7 +366,11 @@ if __name__ == "__main__":
     modes.add_argument("--acp-issue-test-bin", type=pathlib.Path, help="Opt-in prebuilt ACP Issue fixture; requires dedicated loopback databases and issuer")
     parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
-    if args.trace_id is None:
+    if args.acp_issue_test_bin is not None:
+        if args.trace_id is not None:
+            parser.error("same-Run mode derives its diagnostic trace from the recovered Run; omit --trace-id")
+        trace_id=None
+    elif args.trace_id is None:
         trace_id=secrets.token_bytes(16)
     else:
         try:

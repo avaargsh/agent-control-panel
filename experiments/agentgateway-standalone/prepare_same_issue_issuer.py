@@ -12,7 +12,7 @@ lab="$RUNNER_TEMP/acp-native-worker"
   --gateway "$lab/agentgateway" --llama-server "$(cat "$lab/llama-server.path")" \
   --weights "$lab/model.gguf" --acp-issue-test-bin "$RUNNER_TEMP/same-issue-acp.test" \
   | tee "$lab/same-issue.log"
-grep -Eq '^ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}; one model request; committed output tokens=([1-9]|1[0-9]|2[0-4]); no MCP calls$' "$lab/same-issue.log"
+"$lab/venv/bin/python" experiments/agentgateway-standalone/same_issue_recovery.py "$lab/same-issue.log"
 '''
 
 

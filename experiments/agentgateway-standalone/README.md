@@ -66,7 +66,7 @@ PostgreSQL databases `acp72_disposable` and `runtime72_disposable` and the
 isolated HTTPS Keycloak realm `acp-ci` used by the existing Issue fixture.
 Build the ACP runtimeinspect test binary from this candidate, and the Runtime
 API and postgres test binary from the verified Runtime candidate
-`8a29e622e5d37605be6ac2759209d6fd0cfbb14a`. Supply the existing fixture
+`91bac8d1ce66ab253107e36a5e07a78a679be29f`. Supply the existing fixture
 environment variables ACP_DATABASE_URL, ACP_RUNTIME_DATABASE_URL,
 ACP_RUNTIME_API_BIN, ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN,
 ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI, ACP_REAL_IDP_ISSUER, ACP_REAL_IDP_CA,
@@ -85,11 +85,19 @@ This mode is mutually exclusive with --runtime-checkout. It runs the named
 ACP Issue recovery test before diagnostic model requests, verifies matching
 ACP and Runtime Run IDs and the committed receipt count, and independently
 requires one successful Gateway completion record with matching output tokens
-and no MCP calls. The helper forwards only explicit fixture variables to the
-ACP test process and never prints raw child output. The standalone Docker
-workflow executes offline parser/orchestration tests, not this same-Run
-live stage. Missing prerequisites are NOT_RUN, not acceptance. No production
-authorization, Issue coding execution, terminal business write or billing.
+and no MCP calls **during the Runtime model stage**. Only after that recovery
+passes, the subsequent diagnostic model and one explicit synthetic read-only
+MCP call use the domain-separated trace ID derived from the verified Run UUID
+(the same framing as the existing Go trace probe). The collectors verify two
+separate parents with the same trace, and the log gate independently requires
+both recovery and MCP trace markers to identify that same Run, with exactly
+one diagnostic tool call. The same-Run mode derives the trace automatically;
+do not supply `--trace-id`. This correlation is not Runtime tool dispatch.
+The helper forwards only explicit fixture variables to the ACP test process
+and never prints raw child output. The dedicated `same-run-live-model` job
+runs this opt-in live stage; Docker smoke and offline parser tests remain
+separate. Missing prerequisites are NOT_RUN, not acceptance. No business MCP,
+production authorization, Issue coding execution, terminal business write or billing.
 
 ### Optional recovered Runtime Run correlation
 

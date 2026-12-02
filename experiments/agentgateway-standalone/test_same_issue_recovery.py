@@ -86,3 +86,36 @@ class SameIssueRecoveryTest(unittest.TestCase):
         self.assertTrue(stage.single_model_record([good], 19))
         for lines in ([], [good, good], [good.replace('19', '18')], [good.replace('200', '503')], [good+' gen_ai.usage.output_tokens=19']):
             self.assertFalse(stage.single_model_record(lines, 19))
+
+    def test_diagnostic_trace_matches_go_probe_domain(self):
+        # Fixed vector from the existing Go helper's SHA-256 framing.
+        self.assertEqual(stage.diagnostic_trace_id(self.run_id).hex(), '0ce53b0334da1906325ddd985832af50')
+        for bad in ('', self.run_id.upper(), self.run_id+'\n', 'not-a-run', None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                stage.diagnostic_trace_id(bad)
+
+    def test_recovered_run_mcp_trace_log_gate(self):
+        trace_id = stage.diagnostic_trace_id(self.run_id).hex()
+        model = (f'ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {self.run_id}; one model request; '
+                 'committed output tokens=19; no MCP calls')
+        mcp = (f'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={self.run_id} trace_id={trace_id} '
+               'calls=1 scope=synthetic-read-only runtime_dispatch=false')
+        self.assertEqual(stage.verify_gateway_recovery_log(['unrelated', model, mcp]), (self.run_id, trace_id))
+        other = '12345678-1234-4234-8234-123456789abd'
+        for name, lines in (
+            ('missing-model', [mcp]),
+            ('missing-mcp', [model]),
+            ('duplicate-model', [model, model, mcp]),
+            ('duplicate-mcp', [model, mcp, mcp]),
+            ('malformed-duplicate', [model, mcp, '  ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: malformed']),
+            ('out-of-order', [mcp, model]),
+            ('wrong-run', [model, mcp.replace(self.run_id, other)]),
+            ('wrong-trace', [model, mcp.replace(trace_id, 'f'*32)]),
+            ('wrong-call-count', [model, mcp.replace('calls=1', 'calls=2')]),
+            ('wrong-scope', [model, mcp.replace('synthetic-read-only', 'business')]),
+            ('runtime-dispatch', [model, mcp.replace('runtime_dispatch=false', 'runtime_dispatch=true')]),
+            ('bad-token-count', [model.replace('tokens=19', 'tokens=25'), mcp]),
+            ('unrecognized-suffix', [model, mcp+' extra']),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                stage.verify_gateway_recovery_log(lines)
