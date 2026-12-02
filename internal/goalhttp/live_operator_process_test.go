@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/url"
@@ -45,17 +46,80 @@ type liveGoalProcessInput struct {
 	Pool            *pgxpool.Pool
 }
 
+// Observe process completion without consuming the only Wait result. Both the
+// readiness loop and teardown may observe an early exit. Only one goroutine
+// calls Wait; closing done publishes err to every observer.
+type goalProcessExit struct {
+	done chan struct{}
+	err  error
+}
+
+func watchGoalProcess(command *exec.Cmd) *goalProcessExit {
+	exit := &goalProcessExit{done: make(chan struct{})}
+	go func() {
+		exit.err = command.Wait()
+		close(exit.done)
+	}()
+	return exit
+}
+
+func (exit *goalProcessExit) shutdown(command *exec.Cmd, timeout time.Duration) error {
+	select {
+	case <-exit.done:
+		return exit.err
+	default:
+	}
+	_ = command.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exit.done:
+		return exit.err
+	case <-time.After(timeout):
+	}
+	_ = command.Process.Kill()
+	select {
+	case <-exit.done:
+		return errors.New("Goal API process did not terminate within shutdown window")
+	case <-time.After(timeout):
+		return errors.New("Goal API process was not reaped after forced termination")
+	}
+}
+
+func TestGoalProcessEarlyExitRemainsObservableDuringCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", "exit 23")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exit := watchGoalProcess(command)
+	select {
+	case <-exit.done:
+	case <-ctx.Done():
+		t.Fatal("test subprocess did not exit")
+	}
+	// Readiness consumes no unique event; cleanup can still reap the same
+	// already-exited process instead of waiting forever on an empty channel.
+	var early *exec.ExitError
+	if !errors.As(exit.err, &early) || early.ExitCode() != 23 {
+		t.Fatalf("unexpected early exit: %v", exit.err)
+	}
+	var cleaned *exec.ExitError
+	if err := exit.shutdown(command, time.Second); !errors.As(err, &cleaned) || cleaned.ExitCode() != 23 {
+		t.Fatalf("cleanup lost the original process exit: %v", err)
+	}
+}
+
 func runLiveGoalProcessCLI(t *testing.T, ctx context.Context, in liveGoalProcessInput) {
 	t.Helper()
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("ACP_REAL_GOAL_E2E") != "1" {
 		t.Fatal("operator process acceptance requires the disposable GitHub CI live-provider job")
 	}
 	apiBin, cliBin := os.Getenv("ACP_REAL_GOAL_API_BIN"), os.Getenv("ACP_REAL_GOAL_CLI_BIN")
-	if apiBin == "" || cliBin == "" {
-		t.Fatal("operator acceptance requires independently built Goal API and CLI binaries")
+	if !filepath.IsAbs(apiBin) || !filepath.IsAbs(cliBin) || apiBin == cliBin {
+		t.Fatal("operator acceptance requires distinct absolute Goal API and CLI binary paths")
 	}
 	for _, path := range []string{apiBin, cliBin} {
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			t.Fatal("operator acceptance binary unavailable or not executable")
 		}
 	}
@@ -133,68 +197,47 @@ func runLiveGoalProcessCLI(t *testing.T, ctx context.Context, in liveGoalProcess
 		t.Fatal("disposable Goal API TLS CA unusable")
 	}
 
-	// Do not propagate live GitHub/Keycloak tokens as environment variables
-	// to either child process. Each receives only its own private file path.
-	childEnv := make([]string, 0, len(os.Environ()))
-	for _, variable := range os.Environ() {
-		key, _, _ := strings.Cut(variable, "=")
-		switch key {
-		case "ACP_REAL_GITHUB_READ_TOKEN", "GITHUB_TOKEN", "GH_TOKEN",
-			"ACP_REAL_IDP_SECRET", "ACP_REAL_RUNNER_SECRET":
-			continue
-		}
-		childEnv = append(childEnv, variable)
-	}
+	// Installed executables must work away from the source checkout and
+	// receive only their explicit configuration, never the runner's
+	// database DSN, CI credentials, proxy settings or inherited ACP flags.
 	command := exec.CommandContext(ctx, apiBin)
+	command.Dir = t.TempDir()
 	var apiStdout, apiStderr bytes.Buffer
 	command.Stdout = &apiStdout
 	command.Stderr = &apiStderr
-	command.Env = append(childEnv,
+	command.Env = []string{
 		"ACP_GOAL_ENV=test",
 		"ACP_GOAL_ALLOW_UNPROTECTED_TEST_BRANCH=true",
-		"ACP_GOAL_GITHUB_READ_TOKEN_FILE="+githubReadFile,
-		"ACP_GOAL_LISTEN_ADDR="+address,
-		"ACP_GOAL_TLS_CERT_FILE="+certFile,
-		"ACP_GOAL_TLS_KEY_FILE="+keyFile,
-		"ACP_GOAL_PG_DSN_FILE="+dsnFile,
-		"ACP_GOAL_OAUTH_CA_FILE="+in.IssuerCA,
-		"ACP_GOAL_OAUTH_ENDPOINT="+in.Issuer+"/protocol/openid-connect/token/introspect",
-		"ACP_GOAL_OAUTH_ISSUER="+in.Issuer,
+		"ACP_GOAL_GITHUB_READ_TOKEN_FILE=" + githubReadFile,
+		"ACP_GOAL_LISTEN_ADDR=" + address,
+		"ACP_GOAL_TLS_CERT_FILE=" + certFile,
+		"ACP_GOAL_TLS_KEY_FILE=" + keyFile,
+		"ACP_GOAL_PG_DSN_FILE=" + dsnFile,
+		"ACP_GOAL_OAUTH_CA_FILE=" + in.IssuerCA,
+		"ACP_GOAL_OAUTH_ENDPOINT=" + in.Issuer + "/protocol/openid-connect/token/introspect",
+		"ACP_GOAL_OAUTH_ISSUER=" + in.Issuer,
 		"ACP_GOAL_OAUTH_AUDIENCE=acp-control-plane",
 		"ACP_GOAL_OAUTH_CLIENT_ID=acp-control-plane",
-		"ACP_GOAL_OAUTH_CLIENT_SECRET_FILE="+secretFile,
-		"ACP_GOAL_TENANT_ID="+in.Manifest.Target.TenantID,
-		"ACP_GOAL_PROJECT_ID="+in.Manifest.Target.ProjectID,
-		"ACP_GOAL_AGENT_ID="+in.Manifest.Target.AgentID,
-		"ACP_GOAL_RELEASE_ID="+in.Manifest.Target.ReleaseID,
-		"ACP_GOAL_SESSION_ID="+in.Manifest.Target.SessionID,
+		"ACP_GOAL_OAUTH_CLIENT_SECRET_FILE=" + secretFile,
+		"ACP_GOAL_TENANT_ID=" + in.Manifest.Target.TenantID,
+		"ACP_GOAL_PROJECT_ID=" + in.Manifest.Target.ProjectID,
+		"ACP_GOAL_AGENT_ID=" + in.Manifest.Target.AgentID,
+		"ACP_GOAL_RELEASE_ID=" + in.Manifest.Target.ReleaseID,
+		"ACP_GOAL_SESSION_ID=" + in.Manifest.Target.SessionID,
 		"ACP_GOAL_GITHUB_REPOSITORY=avaargsh/agent-control-panel",
-		"ACP_GOAL_TARGET_BRANCH="+in.Manifest.TargetBranch,
-		"ACP_GOAL_RULES_DIGEST="+in.Manifest.AcceptanceRulesDigest,
-		"ACP_GOAL_MAX_TOKENS="+strconv.FormatInt(in.Manifest.Budget.MaxTokens, 10),
-		"ACP_GOAL_MAX_RUNTIME_SECONDS="+strconv.FormatInt(in.Manifest.Budget.MaxRuntimeSeconds, 10),
-		"ACP_GOAL_MAX_SANDBOX_SECONDS="+strconv.FormatInt(in.Manifest.Budget.MaxSandboxSeconds, 10),
-	)
+		"ACP_GOAL_TARGET_BRANCH=" + in.Manifest.TargetBranch,
+		"ACP_GOAL_RULES_DIGEST=" + in.Manifest.AcceptanceRulesDigest,
+		"ACP_GOAL_MAX_TOKENS=" + strconv.FormatInt(in.Manifest.Budget.MaxTokens, 10),
+		"ACP_GOAL_MAX_RUNTIME_SECONDS=" + strconv.FormatInt(in.Manifest.Budget.MaxRuntimeSeconds, 10),
+		"ACP_GOAL_MAX_SANDBOX_SECONDS=" + strconv.FormatInt(in.Manifest.Budget.MaxSandboxSeconds, 10),
+	}
 	if err := command.Start(); err != nil {
 		t.Fatalf("Goal API subprocess did not start: %v", err)
 	}
-	processExit := make(chan error, 1)
-	go func() { processExit <- command.Wait() }()
+	processExit := watchGoalProcess(command)
 	defer func() {
-		if command.Process != nil {
-			_ = command.Process.Signal(syscall.SIGTERM)
-		}
-		select {
-		case err := <-processExit:
-			if err != nil && ctx.Err() == nil {
-				t.Errorf("Goal API process did not shut down cleanly: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			if command.Process != nil {
-				_ = command.Process.Kill()
-			}
-			<-processExit
-			t.Error("Goal API process did not terminate within shutdown window")
+		if err := processExit.shutdown(command, 5*time.Second); err != nil && ctx.Err() == nil {
+			t.Errorf("Goal API process did not shut down cleanly: %v", err)
 		}
 	}()
 	readyDeadline := time.NewTimer(10 * time.Second)
@@ -211,8 +254,8 @@ func runLiveGoalProcessCLI(t *testing.T, ctx context.Context, in liveGoalProcess
 			break
 		}
 		select {
-		case finished := <-processExit:
-			t.Fatalf("Goal API binary failed readiness before any request: %v", finished)
+		case <-processExit.done:
+			t.Fatalf("Goal API binary failed readiness before any request: %v", processExit.err)
 		case <-readyDeadline.C:
 			t.Fatal("Goal API binary never passed authenticated loopback TLS readiness")
 		case <-ctx.Done():
@@ -228,7 +271,8 @@ func runLiveGoalProcessCLI(t *testing.T, ctx context.Context, in liveGoalProcess
 		defer cancel()
 		cli := exec.CommandContext(cliCtx, cliBin, "submit", "--file", proposalFile,
 			"--url", endpoint, "--token-file", tokenFile, "--ca-file", CAFile)
-		cli.Env = childEnv
+		cli.Dir = t.TempDir()
+		cli.Env = []string{}
 		var output, diagnostics bytes.Buffer
 		cli.Stdout, cli.Stderr = &output, &diagnostics
 		err := cli.Run()

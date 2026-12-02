@@ -155,16 +155,38 @@ grep -Fq -- "--- PASS: $test_name " "$root/acceptance.log"
 # Go HTTPS GoalSubmit host, ACP CatalogPolicy and PostgreSQL authority.
 # No GitHub writes or Runtime dispatch are permitted.
 if [[ "$mode" == oidc ]]; then
-  # Build two separate executables before minting the short-lived Goal token.
-  # Neither binary is installed on the runner or shipped as a public artifact.
-  go build -trimpath -o "$root/acp-goal-api" ./cmd/acp-goal-api
-  go build -trimpath -o "$root/acp-goal" ./cmd/acp-goal
-  export ACP_REAL_GOAL_API_BIN="$root/acp-goal-api"
-  export ACP_REAL_GOAL_CLI_BIN="$root/acp-goal"
+  # Stage, archive, and install only the two existing non-dispatch commands.
+  # The payload is separate from generated realm, token and TLS fixtures;
+  # do not publish this test package, its configuration, or the job secrets.
+  revision="$(git rev-parse --verify HEAD)"
+  [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+  payload="$root/goal-payload"
+  install_dir="$root/goal-install"
+  archive="$root/goal-install.tar.gz"
+  mkdir -p "$payload/bin" "$install_dir"
+  for command in acp-goal-api acp-goal; do
+    CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$payload/bin/$command" "./cmd/$command"
+    metadata="$(go version -m "$payload/bin/$command")"
+    grep -Fxq "$(printf '\tbuild\tvcs.revision=%s' "$revision")" <<<"$metadata"
+    grep -Fxq $'\tbuild\tvcs.modified=false' <<<"$metadata"
+    grep -Fxq $'\tbuild\tCGO_ENABLED=0' <<<"$metadata"
+  done
+  printf 'source_commit=%s\nproduction=false\ndispatch=false\n' "$revision" > "$payload/BUILD-INFO.txt"
+  (cd "$payload"; sha256sum BUILD-INFO.txt bin/acp-goal-api bin/acp-goal > SHA256SUMS)
+  tar -C "$payload" -czf "$archive" BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal
+  tar -C "$install_dir" -xzf "$archive"
+  (cd "$install_dir"; sha256sum --check --strict SHA256SUMS)
+  test "$(find "$install_dir" -type f | wc -l)" -eq 4
+  grep -Fxq "source_commit=$revision" "$install_dir/BUILD-INFO.txt"
+  export ACP_REAL_GOAL_API_BIN="$install_dir/bin/acp-goal-api"
+  export ACP_REAL_GOAL_CLI_BIN="$install_dir/bin/acp-goal"
+  test -x "$ACP_REAL_GOAL_API_BIN" && test -x "$ACP_REAL_GOAL_CLI_BIN"
+  printf 'ACP_GOAL_INSTALL_INTEGRITY_PASS source_commit=%s production=false dispatch=false\n' "$revision"
   export ACP_REAL_GOAL_PROCESS=1
   export ACP_REAL_GOAL_E2E=1
   goal_test='TestRealGoalHTTPKeycloakGitHubPostgres'
   go test -race -count=1 -v -run "^$goal_test$" ./internal/goalhttp | tee "$root/goal-acceptance.log"
   grep -Fq "=== RUN   $goal_test" "$root/goal-acceptance.log"
   grep -Fq -- "--- PASS: $goal_test " "$root/goal-acceptance.log"
+  printf 'ACP_GOAL_INSTALL_PACKAGE_PASS source_commit=%s api=installed cli=installed production=false dispatch=false\n' "$revision"
 fi
