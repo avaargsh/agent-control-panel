@@ -38,9 +38,10 @@ func NewHeadAcceptancePublisher(ledger *HeadAcceptanceLedger, signer ed25519.Pri
 
 // Publish verifies the original evidence over real mTLS before constructing
 // an acceptance, then atomically appends the next revision via the ledger.
-// A failure returns no envelope; an ambiguous commit requires independent
-// reconciliation, not blind retry. Exact envelope recovery after lost ACK
-// is not implemented by the digest-only ledger. No authority to dispatch,
+// A failure returns no envelope; an ambiguous commit returns only the
+// candidate ticket and error for exact independent readback, not blind retry.
+// A wholly lost response without a known ticket remains unresolved.
+// No authority to dispatch,
 // approve, retry or release is created by this method.
 func (p *HeadAcceptancePublisher) Publish(ctx context.Context, binding HeadAcceptanceBinding,
 	expected HeadAcceptanceCheckpoint, bundle Bundle, endpoint string, credentials *tls.Config,
@@ -107,6 +108,9 @@ func (p *HeadAcceptancePublisher) Publish(ctx context.Context, binding HeadAccep
 	}
 	checkpoint, err := p.ledger.Append(ctx, binding, raw, expected, now.Add(time.Since(started)).UTC())
 	if err != nil {
+		if errors.Is(err, ErrHeadAcceptanceCommitUnknown) {
+			return nil, checkpoint, err
+		}
 		return nil, empty, ErrHeadAcceptance
 	}
 	return raw, checkpoint, nil

@@ -48,31 +48,57 @@ const headAcceptanceReaderRoleSQL = `SELECT COALESCE((
 // Head and original scope. A result is a snapshot, not a permission lease;
 // verify the independently signed statement and expiry at that checkpoint.
 func (r *HeadAcceptanceReader) Current(ctx context.Context, binding HeadAcceptanceBinding) (HeadAcceptanceCheckpoint, error) {
+	row, err := r.currentRow(ctx, binding)
+	return row.checkpoint, err
+}
+
+// RecoverCurrent reconciles only an exact known candidate ticket. It returns
+// the original committed bytes after independent role, scope, Head, signature,
+// digest and expiry checks. It does not re-sign, retry publication or recover
+// an unknown operation ID if the caller lost the entire response.
+func (r *HeadAcceptanceReader) RecoverCurrent(ctx context.Context, binding HeadAcceptanceBinding,
+	ticket HeadAcceptanceCheckpoint, acceptor ed25519.PublicKey, keys map[string]ed25519.PublicKey,
+	now time.Time) ([]byte, error) {
+	if now.IsZero() || ticket.Revision == 0 || !validDigest(ticket.PayloadDigest) {
+		return nil, ErrHeadAcceptance
+	}
+	started := time.Now()
+	row, err := r.currentRow(ctx, binding)
+	if err != nil || row.checkpoint != ticket || ctx.Err() != nil {
+		return nil, ErrHeadAcceptance
+	}
+	if err := VerifyHeadAcceptanceAtCheckpoint(row.envelope, binding, acceptor, keys, now.Add(time.Since(started)), ticket); err != nil {
+		return nil, ErrHeadAcceptance
+	}
+	return row.envelope, nil
+}
+
+func (r *HeadAcceptanceReader) currentRow(ctx context.Context, binding HeadAcceptanceBinding) (ledgerRow, error) {
 	if r == nil || r.pool == nil || ctx == nil {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return ledgerRow{}, ErrHeadAcceptance
 	}
 	scope, err := acceptanceLedgerScope(binding)
 	if err != nil {
-		return HeadAcceptanceCheckpoint{}, err
+		return ledgerRow{}, err
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return ledgerRow{}, ErrHeadAcceptance
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var allowed bool
 	if err := tx.QueryRow(ctx, headAcceptanceReaderRoleSQL).Scan(&allowed); err != nil || !allowed {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return ledgerRow{}, ErrHeadAcceptance
 	}
 	row, err := readAcceptanceLedger(ctx, tx, scope)
 	if err != nil || row.revoked || row.count != binding.AgentDHead.InspectCount ||
 		row.head != binding.AgentDHead.Digest {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return ledgerRow{}, ErrHeadAcceptance
 	}
 	if err := tx.Commit(ctx); err != nil || ctx.Err() != nil {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return ledgerRow{}, ErrHeadAcceptance
 	}
-	return row.checkpoint, nil
+	return row, nil
 }
 
 // VerifyCurrentAcceptance brackets a TRUSTED read-only source verification

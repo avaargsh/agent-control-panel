@@ -69,11 +69,16 @@ func acceptanceLedgerScope(b HeadAcceptanceBinding) (string, error) {
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
 }
 
+// ErrHeadAcceptanceCommitUnknown identifies a candidate ticket that MUST be
+// reconciled against the independent reader before it can be treated as committed.
+var ErrHeadAcceptanceCommitUnknown = errors.New("Head acceptance commit outcome unknown")
+
 type ledgerRow struct {
 	checkpoint HeadAcceptanceCheckpoint
 	count      uint64
 	head       string
 	revoked    bool
+	envelope   []byte
 }
 
 type ledgerQueryer interface {
@@ -83,14 +88,15 @@ type ledgerQueryer interface {
 func readAcceptanceLedger(ctx context.Context, q ledgerQueryer, scope string) (ledgerRow, error) {
 	var row ledgerRow
 	var revision, count int64
-	err := q.QueryRow(ctx, `SELECT revision,payload_digest,inspect_count,head_digest,revoked
+	err := q.QueryRow(ctx, `SELECT revision,payload_digest,inspect_count,head_digest,revoked,envelope
 		FROM public.acp_g05_head_acceptance_ledger WHERE scope_digest=$1
-		ORDER BY revision DESC LIMIT 1`, scope).Scan(&revision, &row.checkpoint.PayloadDigest, &count, &row.head, &row.revoked)
+		ORDER BY revision DESC LIMIT 1`, scope).Scan(&revision, &row.checkpoint.PayloadDigest, &count, &row.head, &row.revoked, &row.envelope)
 	if err != nil {
 		return ledgerRow{}, err
 	}
 	if revision <= 0 || count <= 0 || count > maxAgentDEvidenceEvents ||
-		!validDigest(row.checkpoint.PayloadDigest) || !validDigest(row.head) {
+		!validDigest(row.checkpoint.PayloadDigest) || !validDigest(row.head) ||
+		len(row.envelope) > MaxHeadAcceptanceBytes || (row.revoked && row.envelope != nil) {
 		return ledgerRow{}, ErrHeadAcceptance
 	}
 	row.checkpoint.Revision = uint64(revision)
@@ -120,7 +126,9 @@ func (s *HeadAcceptanceLedger) Current(ctx context.Context, binding HeadAcceptan
 // revision. Initial enrollment requires the zero checkpoint and revision 1.
 // Two writers racing on the same expected revision cannot both insert the
 // unique next revision. Commit failure may be ambiguous: reconcile Current,
-// never assume success or retry blindly. No untrusted caller may invoke this
+// never assume success or retry blindly. An ambiguous Append commit returns
+// its candidate ticket with ErrHeadAcceptanceCommitUnknown, NOT a success.
+// No untrusted caller may invoke this
 // owner-only adapter or select its binding/keys/clock.
 func (s *HeadAcceptanceLedger) Append(ctx context.Context, binding HeadAcceptanceBinding, raw []byte, expected HeadAcceptanceCheckpoint, now time.Time) (HeadAcceptanceCheckpoint, error) {
 	if s == nil || s.pool == nil || ctx == nil {
@@ -154,11 +162,11 @@ func (s *HeadAcceptanceLedger) Append(ctx context.Context, binding HeadAcceptanc
 			return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
 		}
 	}
-	if err := insertAcceptanceLedger(ctx, tx, scope, candidate, binding.AgentDHead.InspectCount, binding.AgentDHead.Digest, false); err != nil {
+	if err := insertAcceptanceLedger(ctx, tx, scope, candidate, binding.AgentDHead.InspectCount, binding.AgentDHead.Digest, false, raw); err != nil {
 		return HeadAcceptanceCheckpoint{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+		return candidate, errors.Join(ErrHeadAcceptance, ErrHeadAcceptanceCommitUnknown)
 	}
 	return candidate, nil
 }
@@ -185,7 +193,7 @@ func (s *HeadAcceptanceLedger) Revoke(ctx context.Context, binding HeadAcceptanc
 	}
 	tombstone := prior.checkpoint
 	tombstone.Revision++
-	if err := insertAcceptanceLedger(ctx, tx, scope, tombstone, prior.count, prior.head, true); err != nil {
+	if err := insertAcceptanceLedger(ctx, tx, scope, tombstone, prior.count, prior.head, true, nil); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -194,11 +202,11 @@ func (s *HeadAcceptanceLedger) Revoke(ctx context.Context, binding HeadAcceptanc
 	return nil
 }
 
-func insertAcceptanceLedger(ctx context.Context, tx pgx.Tx, scope string, checkpoint HeadAcceptanceCheckpoint, count uint64, head string, revoked bool) error {
+func insertAcceptanceLedger(ctx context.Context, tx pgx.Tx, scope string, checkpoint HeadAcceptanceCheckpoint, count uint64, head string, revoked bool, envelope []byte) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO public.acp_g05_head_acceptance_ledger
-		(scope_digest,revision,payload_digest,inspect_count,head_digest,revoked)
-		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(scope_digest,revision) DO NOTHING`,
-		scope, int64(checkpoint.Revision), checkpoint.PayloadDigest, int64(count), head, revoked)
+		(scope_digest,revision,payload_digest,inspect_count,head_digest,revoked,envelope)
+		VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(scope_digest,revision) DO NOTHING`,
+		scope, int64(checkpoint.Revision), checkpoint.PayloadDigest, int64(count), head, revoked, envelope)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrHeadAcceptance
 	}
