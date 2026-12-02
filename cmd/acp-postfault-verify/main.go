@@ -24,25 +24,10 @@ import (
 
 const maxBundleBytes = 128 << 10
 
-const expectedBindingVersion = "acp.postfault-expected/v2"
+const expectedBindingVersion = postfault.HeadAcceptanceBindingVersion
 
-// The expected binding must be read independently from the actual ACP/Runtime
-// authority and fault injector, not copied from the submitted bundle.
-type agentDHeadBinding struct {
-	InspectCount   uint64 `json:"inspect_count"`
-	JournalVersion uint64 `json:"journal_version"`
-	Digest         string `json:"digest"`
-}
-
-type expectedBinding struct {
-	Schema                 string                   `json:"schema"`
-	Subject                postfault.Subject        `json:"subject"`
-	FaultID                string                   `json:"fault_id"`
-	FaultAt                time.Time                `json:"fault_at"`
-	AgentDRef              *postfault.AgentDWaitRef `json:"agentd_ref"`
-	AgentDGuardOperationID string                   `json:"agentd_guard_operation_id"`
-	AgentDHead             *agentDHeadBinding       `json:"agentd_trusted_head"`
-}
+type agentDHeadBinding = postfault.HeadAcceptanceHead
+type expectedBinding = postfault.HeadAcceptanceBinding
 
 func matchesExpected(bundle postfault.Bundle, expected expectedBinding) error {
 	if bundle.Subject != expected.Subject || bundle.Fault.ID != expected.FaultID ||

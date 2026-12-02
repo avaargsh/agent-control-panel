@@ -6,6 +6,8 @@ on:
       - 'internal/postfault/agentd_evidence_client*'
       - 'internal/postfault/agentd_evidence_mtls_client*'
       - 'integration/agentdsourcee2e/**'
+      - 'internal/postfault/head_acceptance.go'
+      - 'cmd/acp-postfault-verify/**'
       - '.github/workflows/g05-agentd-mtls-client.yml'
   workflow_dispatch:
 
@@ -48,5 +50,16 @@ jobs:
           go test -race -count=1 -v -run '^(TestG05MTLSConsumer|TestAgentDEvidenceClient)' ./internal/postfault | tee "$RUNNER_TEMP/g05-mtls-canonical-tests.log"
           grep -q -- '--- PASS: TestG05MTLSConsumerVerifiesOriginalSourceEvidence ' "$RUNNER_TEMP/g05-mtls-canonical-tests.log"
           grep -q -- '--- PASS: TestAgentDEvidenceClientFetchesAndVerifiesSameRunOverMutualTLS ' "$RUNNER_TEMP/g05-mtls-canonical-tests.log"
+      - name: Require signed acceptance exact-checkpoint contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/g05-head-acceptance-checkpoint.log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceRequiresExactIndependentCheckpoint        run: go vet ./internal/postfault
+ ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint ' "$log"
+          for scenario in older_revision newer_unaccepted_revision same_revision_equivocation; do
+            grep -Fq -- "--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint/$scenario " "$log"
+          done
       - name: Vet consumer
         run: go vet ./internal/postfault
