@@ -86,3 +86,55 @@ runs the documented smoke and restart commands on real Docker runners for
 ports 18080 and 18081, with conflicting inherited Compose selectors. It also
 checks the actual Operations host binding and absence of published database
 ports, then verifies checkout-scoped cleanup. It is not a production check.
+
+## Native execution infrastructure preview
+
+The opt-in native preview uses **real** PostgreSQL, Temporal, Runtime mTLS API,
+Runtime Worker and ACP Operations processes on a local Linux/amd64 host.
+It is a source-built infrastructure preview, not the downloadable Goal
+admission installer or a production deployment. No ACP client certificate,
+Goal API, OIDC provider, dispatcher, Decision adapter, Guard or business MCP
+is provisioned. In particular, no workload or model request is submitted.
+Temporal's development server is unauthenticated; run only on a trusted
+local workstation, not on a multi-user or shared host.
+
+Prerequisites: a non-root Linux user, Python 3.11+, Git, Go 1.27.4, OpenSSL,
+PostgreSQL server/client tools (16 or 17, including `initdb`, `postgres`,
+`psql` on PATH), and the Linux/amd64 Temporal CLI 1.10.0 on PATH. Verify the
+Temporal archive against SHA-256
+`521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890`
+([release archive](https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz)).
+Go module download may require network access. Run from the ACP checkout:
+
+```sh
+git clone https://github.com/avaargsh/agent-runtime.git ../runtime-source
+git -C ../runtime-source checkout --detach 91bac8d1ce66ab253107e36a5e07a78a679be29f
+
+python3 deploy/dev/execution-preview.py \
+  --runtime-source ../runtime-source \
+  --state "$HOME/acp-execution-preview"
+```
+
+Choose a unique nonexistent state directory, outside either repository. The
+launcher refuses a dirty or mismatched Runtime checkout, creates an
+owner-private development directory, generates isolated database credentials
+and a Runtime server certificate, and binds listeners only to loopback.
+The printed `ACP_EXECUTION_PREVIEW_READY` line contains the Operations URL.
+Startup requires Temporal health, a current Worker polling both task queue
+types, Runtime TLS rejection of an unauthenticated request, Operations
+readiness and both migration ledgers. Operations remains read-only; its
+individual readiness endpoint is not a whole-stack health endpoint.
+
+Keep the foreground terminal open while using Operations. Ctrl-C stops only
+the launched processes; the state directory, private logs, PostgreSQL data
+and Temporal history file remain. Rerun the same command to reuse the state.
+Use `--check` to start, verify and stop instead of leaving processes running.
+The development certificates are valid for 30 days; the preview does not
+implement certificate renewal or recovery of partially initialized directories.
+Use a fresh state directory if initialization fails or certificates expire;
+do not repurpose a shared/production database or delete existing state
+automatically. Two consecutive successful `--check` invocations on an
+unchanged checkout should print identical `ACP_EXECUTION_PREVIEW_LEDGER`
+fingerprints (PostgreSQL cluster identity and both migration ledgers).
+This is startup and storage-continuity evidence, not workflow execution or
+business completion evidence.

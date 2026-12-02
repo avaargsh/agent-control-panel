@@ -7,6 +7,7 @@ on:
       - 'Makefile'
       - '.github/workflows/acp-dev-compose.yml'
       - 'deploy/dev/**'
+      - 'experiments/agentgateway-standalone/prepare_native_assets.py'
       - 'cmd/acp-devctl/**'
       - 'cmd/agent-control-panel/**'
       - 'internal/**'
@@ -113,3 +114,58 @@ jobs:
           test -z "$networks"
           test -z "$volumes"
           echo ACP_COMPOSE_CLEANUP_PASS
+
+  native-execution-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: acp
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: avaargsh/agent-runtime
+          ref: 91bac8d1ce66ab253107e36a5e07a78a679be29f
+          path: runtime-source
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Prepare local PostgreSQL and verified Temporal CLI
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          assets="$RUNNER_TEMP/acp-preview-assets"
+          mkdir -m 700 "$assets"
+          python3 -B - "$assets" <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, "experiments/agentgateway-standalone")
+          from prepare_native_assets import TEMPORAL_ASSET, fetch
+          name, url, digest = TEMPORAL_ASSET
+          fetch(url, pathlib.Path(sys.argv[1]) / name, digest)
+          PY
+          tar --no-same-owner -xzf "$assets/temporal.tar.gz" -C "$assets" temporal
+          printf '%s\n' "/usr/lib/postgresql/16/bin" "$assets" >> "$GITHUB_PATH"
+      - name: Verify native startup and restart with no admission or model egress
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B deploy/dev/test-execution-preview.py
+          state="$RUNNER_TEMP/acp-execution-preview"
+          for attempt in 1 2; do
+            log="$RUNNER_TEMP/acp-native-preview-$attempt.log"
+            python3 -B deploy/dev/execution-preview.py --runtime-source "$PWD/../runtime-source" --state "$state" --check | tee "$log"
+            grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
+            grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
+          done
+          cmp "$RUNNER_TEMP/acp-native-preview-1.log.ledger" "$RUNNER_TEMP/acp-native-preview-2.log.ledger"
+          echo ACP_EXECUTION_PREVIEW_RESTART_PASS

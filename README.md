@@ -39,6 +39,15 @@ existing migrations, and keeps the database volume on normal shutdown. It is not
 an Agent task execution installation. See the [Compose guide](deploy/dev/README.md)
 for prerequisites, persistence verification and deliberate volume removal.
 
+### Native execution infrastructure preview (Linux AMD64)
+
+For an explicit, non-Docker preview of the real Runtime API and Temporal Worker
+alongside private PostgreSQL and Operations, follow the
+[native execution preview guide](deploy/dev/README.md#native-execution-infrastructure-preview).
+One foreground command builds, migrates, starts and probes the components; it
+retains its own development state on shutdown. Goal admission, model egress
+and protected effects remain disabled.
+
 ### Try the prebuilt offline preview (Linux AMD64)
 
 The Go and PostgreSQL validation workflow retains a short-lived, checksummed
