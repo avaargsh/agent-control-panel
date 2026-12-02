@@ -86,6 +86,7 @@ jobs:
           grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
           grep -Fq 'ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied' "$log"
           grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
       - name: Vet shared verifier and CLI
         run: go vet ./internal/postfault ./cmd/acp-postfault-verify
       - name: Exact-source candidate evidence only

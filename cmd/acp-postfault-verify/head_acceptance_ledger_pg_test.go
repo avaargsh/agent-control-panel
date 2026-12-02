@@ -351,4 +351,5 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 		t.Fatalf("expected exactly two accepts and one revocation: %d %v", count, err)
 	}
 	t.Log("ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone")
+	verifyLostCommitACK(t, ctx, cfg, database, reopened, reader, binding, pub, private, keys, now)
 }
