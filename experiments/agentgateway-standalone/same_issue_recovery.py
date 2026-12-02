@@ -21,7 +21,7 @@ GOAL_BINDING = re.compile(
 
 TOOL_PREFIX = 'ACP_SAME_RUN_RUNTIME_MCP_PASS:'
 TOOL_BINDING = re.compile(
-    rf'{TOOL_PREFIX} run_id=({UUID}) attempt_id=({UUID}) turn_id=({UUID}) issue_digest=(sha256:[0-9a-f]{{64}})')
+    rf'{TOOL_PREFIX} run_id=({UUID}) attempt_id=({UUID}) turn_id=({UUID}) issue_digest=(sha256:[0-9a-f]{{64}}) tool_execution_id=((?!00000000-0000-0000-0000-000000000000){UUID})')
 
 
 def diagnostic_trace_id(run_id):

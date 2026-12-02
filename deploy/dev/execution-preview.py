@@ -20,7 +20,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "91bac8d1ce66ab253107e36a5e07a78a679be29f"
+RUNTIME_SHA = "f81267aea20ce2e094502b3ca18e5a41fe87b227"
+RUNTIME_SCHEMA_VERSION = 22
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 QUEUE = "agent-runtime-v1"
 GO_VERSION = "go1.27.4"
@@ -41,6 +42,15 @@ def file_sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
+
+def verify_runtime_ledger(raw):
+    """The exact pinned candidate must have every migration through v22."""
+    try:
+        versions = [json.loads(line)["version"] for line in raw.splitlines()]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("invalid Runtime migration ledger") from exc
+    if any(type(version) is not int for version in versions) or versions != list(range(1, RUNTIME_SCHEMA_VERSION + 1)):
+        raise RuntimeError("Runtime migration ledger differs from pinned preview")
 
 def install_info(commit, tree):
     if not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (commit, tree)):
@@ -427,6 +437,7 @@ class Preview:
         acp = self.psql("acp_dev", "SELECT row_to_json(m) FROM schema_migrations m ORDER BY version;")
         runtime = self.psql("runtime_dev", "SELECT row_to_json(m) FROM runtime_schema_migrations m ORDER BY version;",
                             user="runtime_dev", password=pw)
+        verify_runtime_ledger(runtime)
         cluster = self.psql("postgres", "SELECT system_identifier FROM pg_control_system();")
         if not acp or not runtime or not cluster.isdecimal() or not (s / "temporal.db").is_file():
             raise RuntimeError("persistent preview storage not ready")
@@ -434,6 +445,7 @@ class Preview:
         if fresh:
             private_text(s / "initialized", RUNTIME_SHA)
         print(f"ACP_EXECUTION_PREVIEW_LEDGER sha256={ledger}", flush=True)
+        print(f"ACP_EXECUTION_RUNTIME_SCHEMA_PASS version={RUNTIME_SCHEMA_VERSION}", flush=True)
         print(f"ACP_EXECUTION_PREVIEW_READY operations={url}/operations "
               f"temporal={address} runtime=127.0.0.1:{self.runtime_port} "
               f"admission={'opt-in' if self.goal else 'false'} "

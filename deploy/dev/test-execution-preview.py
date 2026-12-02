@@ -1,5 +1,6 @@
 """Offline contracts; the workflow also runs the actual process stack twice."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,17 @@ spec.loader.exec_module(preview)
 
 
 class PreviewContracts(unittest.TestCase):
+    def test_runtime_ledger_requires_exact_v22(self):
+        def ledger(versions):
+            return "\n".join(json.dumps({"version": version}) for version in versions)
+        preview.verify_runtime_ledger(ledger(range(1, 23)))
+        for versions in (range(1, 22), range(1, 24), [*range(1, 21), 22],
+                         [*range(1, 22), 22, 22], [True, *range(2, 23)]):
+            with self.subTest(versions=versions), self.assertRaises(RuntimeError):
+                preview.verify_runtime_ledger(ledger(versions))
+        with self.assertRaises(RuntimeError):
+            preview.verify_runtime_ledger('{"unexpected": 22}')
+
     def test_stale_poller_is_not_ready(self):
         response = {"pollers": [{"identity": "42@old@"}, {"identity": "1234@host@"}]}
         self.assertFalse(preview.current_poller(response, "123@"))

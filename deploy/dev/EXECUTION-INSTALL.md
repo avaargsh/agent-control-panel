@@ -37,7 +37,9 @@ the accepted CI checkout. Keep this directory unchanged; the launcher
 checks the exact file layout, inner digests, platform and metadata before
 starting anything. Neither checksum is an independent signature.
 
-Choose a **new** state directory outside the install directory. Ensure the
+Choose a **new** state directory outside the install directory. This v22
+Runtime preview does not automatically upgrade state from a different preview
+commit. Ensure the
 PostgreSQL and Temporal executables are on PATH; then run (without sudo):
 
 ```sh
@@ -49,7 +51,7 @@ Wait for `ACP_EXECUTION_INSTALL_VERIFIED` and
 `ACP_EXECUTION_PREVIEW_READY`. Open the printed Operations URL in a browser.
 The launcher checks real PostgreSQL/Temporal, Runtime mTLS rejection,
 current Worker polling both task queue types, Operations readiness and
-migration ledgers. It does not issue Runtime client credentials, dispatch
+the exact Runtime v22 migration ledger. It does not issue Runtime client credentials, dispatch
 RunIntents, call models/tools, provision an OIDC provider or enable
 protected writes. Ctrl-C stops its processes while preserving the state.
 Use `--check` to verify startup and stop; two consecutive successful checks

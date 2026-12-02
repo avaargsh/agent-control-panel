@@ -759,6 +759,9 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 						t.Fatalf("revoked catalog allowed same-Run continuation: %v", err)
 					}
 					assertToolDenied()
+					if verifyIssueMCPReceipt(t, ctx, runtimePool, ref, input, output) != toolBinding {
+						t.Fatal("catalog revocation changed historical tool evidence")
+					}
 					var observedDigest string
 					var observedTokens int
 					if err := runtimePool.QueryRow(ctx, "SELECT output_sha256, output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&observedDigest, &observedTokens); err != nil || observedDigest != digest || observedTokens != tokens {

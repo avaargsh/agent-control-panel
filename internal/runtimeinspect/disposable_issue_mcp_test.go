@@ -52,8 +52,8 @@ func disposableIssueMCPAuthority(t *testing.T, repo *runpg.Repository, ref runpg
 	// based on a revoked or unavailable catalog response.
 	denied := func() {
 		t.Helper()
-		if calls.Load() != 2 {
-			t.Fatal("expected exactly two Worker authority observations")
+		if calls.Load() != 3 {
+			t.Fatal("expected pre-read, post-read and replacement Worker authority observations")
 		}
 		path := authorityhttp.PathPrefix + ref.RunIntentID + "?" + url.Values{"run_id": {ref.RunID}, "request_digest": {ref.RequestDigest}}.Encode()
 		res, err := client.Get(server.URL + path)
@@ -61,7 +61,7 @@ func disposableIssueMCPAuthority(t *testing.T, repo *runpg.Repository, ref runpg
 			t.Fatal("MCP authority denial transport unavailable")
 		}
 		defer res.Body.Close()
-		if res.StatusCode != http.StatusForbidden || calls.Load() != 3 {
+		if res.StatusCode != http.StatusForbidden || calls.Load() != 4 {
 			t.Fatal("MCP authority failed closed denial")
 		}
 	}
@@ -82,14 +82,26 @@ func verifyIssueMCPReceipt(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	if json.Unmarshal(input, &source) != nil || source.Digest == "" {
 		t.Fatal("MCP source binding unavailable")
 	}
-	var attempt, turn string
-	if err := pool.QueryRow(ctx, `SELECT attempt_id::text,turn_id::text FROM runtime_coding_checkpoints
-		WHERE tenant_id=$1 AND run_id=$2::uuid AND run_intent_id=$3::uuid AND request_digest=$4`, ref.TenantID, ref.RunID, ref.RunIntentID, ref.RequestDigest).Scan(&attempt, &turn); err != nil {
-		t.Fatal("MCP checkpoint readback unavailable")
+	var attempt, turn, toolExecutionID, observedDigest string
+	var reservedAt, recordedAt time.Time
+	var requests, receipts int
+	if err := pool.QueryRow(ctx, `SELECT c.attempt_id::text,c.turn_id::text,q.tool_execution_id::text,m.issue_digest,q.reserved_at,m.recorded_at,
+		(SELECT count(*) FROM runtime_coding_issue_requests),
+		(SELECT count(*) FROM runtime_coding_issue_receipts)
+		FROM runtime_coding_checkpoints c JOIN runtime_coding_issue_requests q USING (run_id)
+		JOIN runtime_coding_issue_receipts m ON m.run_id=q.run_id AND m.issue_digest=q.issue_digest
+		WHERE c.tenant_id=$1 AND c.run_id=$2::uuid AND c.run_intent_id=$3::uuid AND c.request_digest=$4`,
+		ref.TenantID, ref.RunID, ref.RunIntentID, ref.RequestDigest).
+		Scan(&attempt, &turn, &toolExecutionID, &observedDigest, &reservedAt, &recordedAt, &requests, &receipts); err != nil ||
+		observedDigest != source.Digest || toolExecutionID == "" || reservedAt.IsZero() || recordedAt.IsZero() ||
+		requests != 1 || receipts != 1 {
+		t.Fatal("durable MCP receipt readback differs from admitted source")
 	}
-	binding := fmt.Sprintf("run_id=%s attempt_id=%s turn_id=%s issue_digest=%s", ref.RunID, attempt, turn, source.Digest)
-	if bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_RECEIPT_PASS: "+binding)) != 1 || bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_RECEIPT_PASS:")) != 1 {
-		t.Fatal("MCP Temporal receipt differs from the admitted source or recovered checkpoint")
+	binding := fmt.Sprintf("run_id=%s attempt_id=%s turn_id=%s issue_digest=%s tool_execution_id=%s", ref.RunID, attempt, turn, source.Digest, toolExecutionID)
+	if bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_RECEIPT_PASS: "+binding)) != 1 || bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_RECEIPT_PASS:")) != 1 ||
+		bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_SIGKILL_RECOVERY_PASS: tool_execution_id="+toolExecutionID+" state=RECORDED")) != 1 ||
+		bytes.Count(output, []byte("RUNTIME_ISSUE_MCP_SIGKILL_RECOVERY_PASS:")) != 1 {
+		t.Fatal("MCP Temporal receipt or SIGKILL recovery differs from the durable checkpoint")
 	}
 	return binding
 }

@@ -113,14 +113,16 @@ Go module download may require network access. Run from the ACP checkout:
 
 ```sh
 git clone https://github.com/avaargsh/agent-runtime.git ../runtime-source
-git -C ../runtime-source checkout --detach 91bac8d1ce66ab253107e36a5e07a78a679be29f
+git -C ../runtime-source checkout --detach f81267aea20ce2e094502b3ca18e5a41fe87b227
 
 python3 deploy/dev/execution-preview.py \
   --runtime-source ../runtime-source \
   --state "$HOME/acp-execution-preview"
 ```
 
-Choose a unique nonexistent state directory, outside either repository. The
+Choose a unique nonexistent state directory, outside either repository.
+This v22 Runtime preview requires a new directory; older preview state is
+not automatically upgraded or deleted. The
 launcher refuses a dirty or mismatched Runtime checkout, creates an
 owner-private development directory, generates isolated database credentials
 and a Runtime server certificate, and binds listeners only to loopback.

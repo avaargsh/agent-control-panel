@@ -66,7 +66,7 @@ PostgreSQL databases `acp72_disposable` and `runtime72_disposable` and the
 isolated HTTPS Keycloak realm `acp-ci` used by the existing Issue fixture.
 Build the ACP runtimeinspect test binary from this candidate, and the Runtime
 API and postgres test binary from the verified Runtime candidate
-`91bac8d1ce66ab253107e36a5e07a78a679be29f`. Supply the existing fixture
+`f81267aea20ce2e094502b3ca18e5a41fe87b227`. Supply the existing fixture
 environment variables ACP_DATABASE_URL, ACP_RUNTIME_DATABASE_URL,
 ACP_RUNTIME_API_BIN, ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN,
 ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI, ACP_REAL_IDP_ISSUER, ACP_REAL_IDP_CA,
@@ -87,16 +87,23 @@ ACP and Runtime Run IDs and the committed receipt count, and independently
 requires one successful Gateway completion record with matching output tokens
 before any diagnostic traffic. After the replacement Worker returns the
 original durable model checkpoint, the same Temporal workflow schedules a
-single, non-retrying test-only read activity. It independently checks current
+single test-only read activity with an immutable, non-reclaimable PostgreSQL
+reservation. It independently checks current
 ACP admission through verified loopback mTLS, calls the fixed public
 `avaargsh/tmp#1` Issue snapshot tool via the MCP SDK and Gateway, and checks
 current admission again. The provider uses the installed Goal CLI's
 `snapshot` command; only the admitted Issue URL and digest are selectors,
-and only the digest is returned. The workflow result binds the Run,
-attempt, turn and observed Issue digest. ACP reads the checkpoint back,
+and only the digest is returned. The v22 reservation and receipt bind the Run,
+attempt, turn,
+ToolExecutionID and observed Issue digest. The second Worker is killed
+after the receipt commit and before Activity ACK; a third Worker rechecks
+current admission and reuses the original receipt without another provider
+call. ACP independently reads the v22 receipt and checkpoint back,
 verifies the binding and proves that revocation causes the mTLS catalog
 endpoint to deny continuation. A provider-side call count must be exactly one.
-A failed/unconfirmed tool read is not retried automatically.
+An unconfirmed reserved tool read stays UNKNOWN; retrying the Activity
+cannot reclaim the reservation or reissue a provider call. No reconciliation
+of an UNKNOWN provider outcome is implemented.
 
 The subsequent diagnostic model and separate synthetic read-only MCP call
 use the domain-separated trace ID derived from the verified Run UUID (the
@@ -113,8 +120,7 @@ This is a fixed, public, read-only test workflow using an owner-backed
 test catalog handler, not a deployed service authorization boundary. The
 model does not select tools. The pre/post catalog observations are not atomic
 with the source read and are not a Guard permit; no generalized MCP dispatch,
-protected effects, Issue coding execution, terminal business write, tool
-journal, billing, or production authorization is claimed.
+protected effects, Issue coding execution, terminal business write, generalized tool journal, billing, or production authorization is claimed.
 
 ### Reuse the same-Run acceptance entry point outside CI
 

@@ -20,7 +20,7 @@ class SameIssueRecoveryTest(unittest.TestCase):
                         f'run_id={self.run_id} request_digest=sha256:{"a"*64} status=ACCEPTED\n')
         self.tool_binding = (f'ACP_SAME_RUN_RUNTIME_MCP_PASS: run_id={self.run_id} '
                              f'attempt_id=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb '
-                             f'turn_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc issue_digest=sha256:{"d"*64}')
+                             f'turn_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc issue_digest=sha256:{"d"*64} tool_execution_id=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
         self.output = (self.binding + '    '+self.tool_binding+'\n' + f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
                        f'    EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run {self.run_id}; one request and receipt; business state unchanged\n'
                        '    Replacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
@@ -55,7 +55,9 @@ class SameIssueRecoveryTest(unittest.TestCase):
     def test_missing_or_mismatched_mcp_binding(self):
         for output in (self.output.replace(self.tool_binding, ''), self.output + self.tool_binding,
                        self.output.replace(self.tool_binding, self.tool_binding.replace(self.run_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')),
-                       self.output.replace('issue_digest=sha256', 'issue_digest=sha512')):
+                       self.output.replace('issue_digest=sha256', 'issue_digest=sha512'),
+                       self.output.replace(' tool_execution_id=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', ''),
+                       self.output.replace('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', '00000000-0000-0000-0000-000000000000')):
             with self.subTest(output=output), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
                 with self.assertRaisesRegex(RuntimeError, 'Runtime Issue MCP'):
                     self.run_stage()
