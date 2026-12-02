@@ -94,6 +94,36 @@ class PreviewContracts(unittest.TestCase):
         (root / "SHA256SUMS").write_text("".join(
             f"{preview.file_sha256(root / name)}  {name}\n" for name in preview.INSTALL_FILES))
 
+    def test_installed_postfault_delivery_is_explicit_and_required(self):
+        required = (
+            "bin/acp-postfault-verify",
+            "docs/implementation/G05-AGENTD-MTLS-CLIENT.md",
+            "migrations/head-acceptance/0001_checkpoint_ledger.sql",
+            "migrations/head-acceptance/0002_signed_envelope.sql",
+            "migrations/head-acceptance/0003_operation_identity.sql",
+        )
+        self.assertTrue(set(required).issubset(preview.INSTALL_FILES))
+        self.assertIn(("acp", "acp-postfault-verify", "acp-postfault-verify"),
+                      preview.BUILD_TARGETS)
+        for name in required:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.fixture_install(root)
+                path = root / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, "layout"):
+                    preview.verify_install(root)
+                path.write_bytes(original + b"tampered")
+                with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                    preview.verify_install(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            (root / required[0]).chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError, "missing permission"):
+                preview.verify_install(root)
+
     def test_installed_manifest_validates_exact_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
