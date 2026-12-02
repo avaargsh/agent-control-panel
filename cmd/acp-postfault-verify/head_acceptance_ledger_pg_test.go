@@ -248,9 +248,49 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if err := reopened.Revoke(ctx, binding, initial); err == nil {
 		t.Fatal("stale checkpoint revoked a newer acceptance")
 	}
-	if err := reopened.Revoke(ctx, binding, current); err != nil {
-		t.Fatal(err)
+	// Determine which of the two valid signed statements won CAS using
+	// the independent current checkpoint, never the candidate's revision alone.
+	acceptedRaw := r1
+	if err := postfault.VerifyHeadAcceptanceAtCheckpoint(r1, binding, pub, keys, now, current); err != nil {
+		acceptedRaw = r2
 	}
+	calls := 0
+	verifySource := func(context.Context, time.Time) error {
+		calls++
+		return nil
+	}
+	if err := reader.VerifyCurrentAcceptance(ctx, raw, binding, pub, keys, now, verifySource); err == nil || calls != 0 {
+		t.Fatal("stale signed acceptance reached source verification")
+	}
+	if err := reader.VerifyCurrentAcceptance(ctx, acceptedRaw, binding, pub, keys, now, verifySource); err != nil || calls != 1 {
+		t.Fatalf("current signed acceptance rejected: calls=%d err=%v", calls, err)
+	}
+	sourceErr := errors.New("source verification failed")
+	if err := reader.VerifyCurrentAcceptance(ctx, acceptedRaw, binding, pub, keys, now,
+		func(context.Context, time.Time) error { return sourceErr }); !errors.Is(err, sourceErr) {
+		t.Fatal("source verification failure was not propagated")
+	}
+	cancelled, stopVerify := context.WithCancel(ctx)
+	if err := reader.VerifyCurrentAcceptance(cancelled, acceptedRaw, binding, pub, keys, now,
+		func(context.Context, time.Time) error { stopVerify(); return nil }); err == nil {
+		t.Fatal("cancelled verification returned success")
+	}
+	stopVerify()
+	// Commit a real revocation during the trusted source callback. The
+	// second independent read must prevent a successful acceptance result.
+	revokedDuringSource := false
+	err = reader.VerifyCurrentAcceptance(ctx, acceptedRaw, binding, pub, keys, now,
+		func(sourceCtx context.Context, _ time.Time) error {
+			if err := reopened.Revoke(sourceCtx, binding, current); err != nil {
+				return err
+			}
+			revokedDuringSource = true
+			return nil
+		})
+	if !revokedDuringSource || !errors.Is(err, postfault.ErrHeadAcceptance) {
+		t.Fatalf("revocation during source verification did not fail closed: %v", err)
+	}
+	t.Log("ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied")
 	if _, err := reopened.Current(ctx, binding); err == nil {
 		t.Fatal("revoked ledger exposed current acceptance")
 	}
