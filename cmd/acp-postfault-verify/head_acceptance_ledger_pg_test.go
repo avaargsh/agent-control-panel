@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -62,12 +63,14 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	a, b := pool(), pool()
 	defer a.Close()
 	defer b.Close()
-	migration, err := os.ReadFile("../../migrations/head-acceptance/0001_checkpoint_ledger.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Exec(ctx, string(migration)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql"} {
+		migration, err := os.ReadFile("../../migrations/head-acceptance/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Exec(ctx, string(migration)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -254,6 +257,34 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if err := postfault.VerifyHeadAcceptanceAtCheckpoint(r1, binding, pub, keys, now, current); err != nil {
 		acceptedRaw = r2
 	}
+	recovered, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now)
+	if err != nil || !bytes.Equal(recovered, acceptedRaw) {
+		t.Fatalf("reopened reader did not recover exact signed bytes: %v", err)
+	}
+	if raw, err := reader.RecoverCurrent(ctx, binding, initial, pub, keys, now); err == nil || len(raw) != 0 {
+		t.Fatal("stale revision recovered")
+	}
+	if raw, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now.Add(time.Hour)); err == nil || len(raw) != 0 {
+		t.Fatal("expired receipt recovered")
+	}
+	wrong := current
+	wrong.PayloadDigest = "sha256:" + strings.Repeat("f", 64)
+	if raw, err := reader.RecoverCurrent(ctx, binding, wrong, pub, keys, now); err == nil || len(raw) != 0 {
+		t.Fatal("wrong candidate digest recovered")
+	}
+	// Deliberate owner corruption in this disposable fixture must not
+	// turn a different stored envelope into a valid receipt.
+	for _, altered := range [][]byte{raw, nil} {
+		if _, err := fresh.Exec(ctx, "UPDATE public.acp_g05_head_acceptance_ledger SET envelope=$1 WHERE revision=2", altered); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now); err == nil || len(raw) != 0 {
+			t.Fatal("corrupt or missing envelope recovered")
+		}
+	}
+	if _, err := fresh.Exec(ctx, "UPDATE public.acp_g05_head_acceptance_ledger SET envelope=$1 WHERE revision=2", acceptedRaw); err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	verifySource := func(context.Context, time.Time) error {
 		calls++
@@ -297,6 +328,10 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if _, err := reader.Current(ctx, binding); err == nil {
 		t.Fatal("read-only consumer exposed revoked checkpoint")
 	}
+	if raw, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now); err == nil || len(raw) != 0 {
+		t.Fatal("revoked receipt recovered")
+	}
+	t.Log("ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied")
 	// Test both a correctly consecutive stale expected revision and a
 	// correctly consecutive tombstone revision. A revision-gap failure
 	// would not prove that the terminal revoked state is enforced.

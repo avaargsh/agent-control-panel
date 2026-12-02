@@ -3,6 +3,7 @@
 package agentdsourcee2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -45,12 +46,14 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		database != "g05_acceptance" || login != "acceptance_ci" {
 		t.Fatal("acceptance DB identity mismatch")
 	}
-	migration, err := os.ReadFile("../../migrations/head-acceptance/0001_checkpoint_ledger.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := owner.Exec(ctx, string(migration)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql"} {
+		migration, err := os.ReadFile("../../migrations/head-acceptance/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.Exec(ctx, string(migration)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -183,7 +186,14 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		t.Fatalf("same-head renewal must verify real source before commit: %v", err)
 	}
 	assertDeniedBeforeSource(first)
+	// Simulate losing the successful response bytes after commit. Recover
+	// only the exact known current ticket from the independent reader.
 	before = sourceReads.Load()
+	recovered, err := consumer.RecoverCurrent(ctx, binding, current, acceptorPub, keys, clock())
+	if err != nil || !bytes.Equal(recovered, second) || sourceReads.Load() != before {
+		t.Fatalf("readback did not recover exact committed envelope without source calls: %v", err)
+	}
+	second = recovered
 	if err := verify(second); err != nil || sourceReads.Load() != before+1 {
 		t.Fatalf("current acceptance did not verify exactly one actual source request: %v", err)
 	}
@@ -191,6 +201,10 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		t.Fatal(err)
 	}
 	assertDeniedBeforeSource(second)
+	if raw, err := consumer.RecoverCurrent(ctx, binding, current, acceptorPub, keys, clock()); err == nil || len(raw) != 0 {
+		t.Fatal("revoked receipt recovered")
+	}
+	t.Log("ACP_G05_PUBLISHER_RECEIPT_READBACK_PASS: exact signed bytes recovered without another source call; revoked denied")
 	before = sourceReads.Load()
 	if raw, _, err := publisher.Publish(ctx, binding, current, bundle, endpoint, credentials, clock(), time.Minute); err == nil ||
 		len(raw) != 0 || sourceReads.Load() != before {
