@@ -1,6 +1,8 @@
 """Offline contracts; the workflow also runs the actual process stack twice."""
 import importlib.util
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -65,6 +67,83 @@ class PreviewContracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "initialization incomplete"):
                     instance.goal_database_password()
                 provision.assert_called_once()
+
+    def fixture_install(self, root):
+        for name in preview.INSTALL_FILES:
+            file = root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture only\n")
+            if name.startswith("bin/"):
+                file.chmod(0o700)
+        (root / "BUILD-INFO.txt").write_text(preview.install_info("a" * 40, "b" * 40))
+        self.rehash(root)
+
+    def rehash(self, root):
+        (root / "SHA256SUMS").write_text("".join(
+            f"{preview.file_sha256(root / name)}  {name}\n" for name in preview.INSTALL_FILES))
+
+    def test_installed_manifest_validates_exact_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            self.assertEqual(preview.verify_install(root), ("a" * 40, "b" * 40))
+            (root / "bin/acp-goal").write_text("tampered")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                preview.verify_install(root)
+
+    def test_installed_manifest_rejects_surplus_and_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            extra = root / "secret"
+            extra.write_text("not part of package")
+            with self.assertRaisesRegex(RuntimeError, "layout"):
+                preview.verify_install(root)
+            extra.unlink()
+            file = root / "bin/acp-goal"
+            file.unlink()
+            file.symlink_to(root / "bin/acp-goal-api")
+            with self.assertRaisesRegex(RuntimeError, "link"):
+                preview.verify_install(root)
+
+    def test_installed_manifest_rejects_rehashed_wrong_metadata_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            info = root / "BUILD-INFO.txt"
+            info.write_text(info.read_text().replace("dispatch=false", "dispatch=true"))
+            self.rehash(root)
+            with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+                preview.verify_install(root)
+            info.write_text(preview.install_info("a" * 40, "b" * 40))
+            self.rehash(root)
+            (root / "bin/acp-goal").chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError, "missing permission"):
+                preview.verify_install(root)
+
+    def test_installed_launch_rejects_corruption_before_state_creation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            root = work / "install"
+            root.mkdir()
+            self.fixture_install(root)
+            launcher = root / "deploy/dev/execution-preview.py"
+            launcher.write_bytes(Path(preview.__file__).read_bytes())
+            self.rehash(root)
+            (root / "bin/acp-goal").write_text("corrupt")
+            state = work / "state"
+            result = subprocess.run([sys.executable, "-I", "-B", str(launcher), "--installed",
+                                     "--state", str(state), "--check"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("checksum mismatch", result.stderr)
+            self.assertFalse(state.exists())
+
+    def test_installed_prepare_never_builds(self):
+        with patch.object(preview, "build_binaries") as build:
+            instance = preview.Preview(Path("/unused"), None, installed=True)
+            instance.prepare()
+            build.assert_not_called()
+            self.assertEqual(instance.bin_dir, preview.ROOT / "bin")
 
     def test_deployment_settings_are_not_inherited(self):
         original = {"PATH": "/bin", "GOCACHE": "/cache", "PGHOST": "production",

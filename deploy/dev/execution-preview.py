@@ -5,6 +5,8 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
+import re
 from pathlib import Path
 import secrets
 import signal
@@ -21,6 +23,81 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_SHA = "91bac8d1ce66ab253107e36a5e07a78a679be29f"
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 QUEUE = "agent-runtime-v1"
+GO_VERSION = "go1.27.4"
+BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
+                 ("acp", "acp-devctl", "acp-devctl"),
+                 ("runtime", "acp-api", "runtime-api"),
+                 ("runtime", "worker", "runtime-worker"),
+                 ("acp", "acp-goal-api", "acp-goal-api"),
+                 ("acp", "acp-goal", "acp-goal"))
+INSTALL_FILES = tuple(sorted(("BUILD-INFO.txt", "README.md",
+    "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
+    "docs/examples/issue-goal.example.json",
+    *("bin/" + name for _, _, name in BUILD_TARGETS))))
+INSTALL_ENTRIES = tuple(sorted((*INSTALL_FILES, "SHA256SUMS")))
+
+
+def file_sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def install_info(commit, tree):
+    if not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (commit, tree)):
+        raise RuntimeError("invalid execution preview source identity")
+    return (f"acp_commit={commit}\nacp_tree={tree}\nruntime_commit={RUNTIME_SHA}\n"
+            f"go_version={GO_VERSION}\ngoos=linux\ngoarch=amd64\n"
+            "production=false\ndispatch=false\n")
+
+
+def verify_install(root):
+    # The trusted outer artifact digest must be verified before executing this
+    # launcher. This inner check detects local corruption, not a signed release.
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise RuntimeError("installed execution preview requires Linux/amd64")
+    expected_dirs = {str(parent) for name in INSTALL_ENTRIES
+                     for parent in Path(name).parents if str(parent) != "."}
+    files, directories = set(), set()
+    for path in root.rglob("*"):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            raise RuntimeError("unexpected link in execution preview installation")
+        if path.is_dir():
+            directories.add(relative)
+        elif path.is_file():
+            files.add(relative)
+        else:
+            raise RuntimeError("unexpected special file in execution preview installation")
+    if files != set(INSTALL_ENTRIES) or directories != expected_dirs:
+        raise RuntimeError("unexpected execution preview installation layout")
+    expected = "".join(f"{file_sha256(root / name)}  {name}\n" for name in INSTALL_FILES)
+    if (root / "SHA256SUMS").read_text() != expected:
+        raise RuntimeError("execution preview installation checksum mismatch")
+    info = (root / "BUILD-INFO.txt").read_text()
+    lines = info.splitlines()
+    if len(lines) != 8 or not lines[0].startswith("acp_commit=") or not lines[1].startswith("acp_tree="):
+        raise RuntimeError("invalid execution preview build metadata")
+    commit, tree = lines[0].split("=", 1)[1], lines[1].split("=", 1)[1]
+    if info != install_info(commit, tree):
+        raise RuntimeError("execution preview build metadata mismatch")
+    if any(not os.access(root / name, os.X_OK) for name in INSTALL_FILES if name.startswith("bin/")):
+        raise RuntimeError("execution preview executable missing permission")
+    return commit, tree
+
+
+def build_binaries(runtime, bin_dir, env, goal):
+    if run(["git", "rev-parse", "HEAD"], env=env, cwd=runtime) != RUNTIME_SHA:
+        raise RuntimeError("Runtime checkout must match the documented exact SHA")
+    if run(["git", "status", "--porcelain", "--untracked-files=all"], env=env, cwd=runtime):
+        raise RuntimeError("Runtime checkout must be clean")
+    env = {**env, "GOTOOLCHAIN": "local", "GOWORK": "off"}
+    if run(["go", "env", "GOVERSION"], env=env, cwd=ROOT) != GO_VERSION:
+        raise RuntimeError("preview requires the pinned Go toolchain")
+    bin_dir.mkdir(exist_ok=True)
+    for repo, target, output in BUILD_TARGETS if goal else BUILD_TARGETS[:4]:
+        print(f"Building {output}...", flush=True)
+        run(["go", "build", "-trimpath", "-o", str(bin_dir / output),
+             f"./cmd/{target}"], env=env, cwd=ROOT if repo == "acp" else runtime, timeout=600)
 
 # Reuse the Goal host's existing operator contract. The preview owns listener,
 # TLS, DB selection and environment; no caller-supplied DSN or test token.
@@ -101,8 +178,10 @@ def loopback_client(context=None):
 
 
 class Preview:
-    def __init__(self, state, runtime, goal=None):
+    def __init__(self, state, runtime, goal=None, *, installed=False):
         self.state, self.runtime, self.goal = state, runtime, goal
+        self.bin_dir = ROOT / "bin" if installed else state / "bin"
+        self.installed = installed
         self.env = clean_env()
         self.children = []
         self.pg_port, self.temporal_port, self.runtime_port, self.ops_port, self.goal_port = (
@@ -160,27 +239,8 @@ class Preview:
                    env={**self.env, "PGPASSWORD": secret, "PGTZ": "UTC"}, input=sql)
 
     def prepare(self):
-        if self.command(["git", "rev-parse", "HEAD"], cwd=self.runtime) != RUNTIME_SHA:
-            raise RuntimeError("Runtime checkout must match the documented exact SHA")
-        if self.command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=self.runtime):
-            raise RuntimeError("Runtime checkout must be clean")
-        self.env.update(GOTOOLCHAIN="local", GOWORK="off")
-        if self.command(["go", "env", "GOVERSION"], cwd=ROOT) != "go1.27.4":
-            raise RuntimeError("preview requires the pinned Go 1.27.4 toolchain")
-        bin_dir = self.state / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        targets = [
-            (ROOT, "agent-control-panel", "operations"),
-            (ROOT, "acp-devctl", "acp-devctl"),
-            (self.runtime, "acp-api", "runtime-api"),
-            (self.runtime, "worker", "runtime-worker"),
-        ]
-        if self.goal:
-            targets.extend((ROOT, name, name) for name in ("acp-goal-api", "acp-goal"))
-        for cwd, target, output in targets:
-            print(f"Building {output}...", flush=True)
-            self.command(["go", "build", "-trimpath", "-o", str(bin_dir / output),
-                          f"./cmd/{target}"], cwd=cwd, timeout=600)
+        if not self.installed:
+            build_binaries(self.runtime, self.bin_dir, self.env, bool(self.goal))
 
     def initialize(self):
         state = self.state
@@ -191,11 +251,18 @@ class Preview:
                       "--pwfile", str(state / "acp-password"), "--no-locale", "--encoding=UTF8"])
         self.command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                       "-subj", "/CN=ACP local preview CA", "-days", "30",
+                      "-addext", "basicConstraints=critical,CA:TRUE",
+                      "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                      "-addext", "subjectKeyIdentifier=hash",
                       "-keyout", str(state / "ca.key"), "-out", str(state / "ca.crt")])
         self.command(["openssl", "req", "-newkey", "rsa:2048", "-nodes",
                       "-subj", "/CN=127.0.0.1", "-keyout", str(state / "server.key"),
                       "-out", str(state / "server.csr")])
-        private_text(state / "server.ext", "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth")
+        private_text(state / "server.ext",
+                     "basicConstraints=critical,CA:FALSE\n"
+                     "keyUsage=critical,digitalSignature,keyEncipherment\n"
+                     "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
+                     "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth")
         self.command(["openssl", "x509", "-req", "-in", str(state / "server.csr"),
                       "-CA", str(state / "ca.crt"), "-CAkey", str(state / "ca.key"),
                       "-CAcreateserial", "-days", "30", "-extfile", str(state / "server.ext"),
@@ -256,6 +323,9 @@ class Preview:
         if not cert.exists() and not key.exists():
             self.command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                           "-subj", "/CN=ACP Goal development preview", "-days", "30",
+                          "-addext", "basicConstraints=critical,CA:FALSE",
+                          "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+                          "-addext", "subjectKeyIdentifier=hash",
                           "-addext", "subjectAltName=IP:127.0.0.1",
                           "-addext", "extendedKeyUsage=serverAuth",
                           "-keyout", str(key), "-out", str(cert)])
@@ -271,7 +341,7 @@ class Preview:
         with tempfile.TemporaryDirectory(prefix="goal-config-", dir=s) as directory:
             dsn = Path(directory) / "dsn"
             private_text(dsn, f"postgres://acp_goal_dev:{password}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable")
-            self.spawn("goal-api", [str(s / "bin/acp-goal-api")], {
+            self.spawn("goal-api", [str(self.bin_dir / "acp-goal-api")], {
                 **self.goal, "ACP_GOAL_LISTEN_ADDR": address,
                 "ACP_GOAL_TLS_CERT_FILE": str(cert), "ACP_GOAL_TLS_KEY_FILE": str(key),
                 "ACP_GOAL_PG_DSN_FILE": str(dsn)})
@@ -310,13 +380,13 @@ class Preview:
         self.wait("Temporal", lambda: json.loads(self.command(
             ["temporal", "--address", address, "--output", "json",
              "operator", "cluster", "health"])).get("status") == "SERVING")
-        run([str(s / "bin/acp-devctl"), "migrate"], env={
+        run([str(self.bin_dir / "acp-devctl"), "migrate"], env={
             **self.env, "ACP_DEV_PG_ADDRESS": f"127.0.0.1:{self.pg_port}",
             "ACP_DEV_PG_PASSWORD_FILE": str(s / "acp-password")}, timeout=60)
         if self.goal:
             self.start_goal()
         dsn = f"postgres://runtime_dev:{pw}@127.0.0.1:{self.pg_port}/runtime_dev?sslmode=disable"
-        self.spawn("runtime-api", [str(s / "bin/runtime-api")], {
+        self.spawn("runtime-api", [str(self.bin_dir / "runtime-api")], {
             "RUNTIME_DATABASE_URL": dsn,
             "RUNTIME_TLS_CERT": str(s / "server.crt"), "RUNTIME_TLS_KEY": str(s / "server.key"),
             "RUNTIME_CLIENT_CA": str(s / "ca.crt"), "RUNTIME_ACP_SPIFFE_ID": IDENTITY,
@@ -332,7 +402,7 @@ class Preview:
                 return "CERTIFICATE_REQUIRED" in str(exc)
             raise RuntimeError("Runtime API accepted an unauthenticated request")
         self.wait("Runtime mTLS rejection", tls_denied)
-        worker = self.spawn("runtime-worker", [str(s / "bin/runtime-worker")], {
+        worker = self.spawn("runtime-worker", [str(self.bin_dir / "runtime-worker")], {
             "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
             # No Decision provider is installed and Runtime's data protector is absent.
             "DECISION_PLUGIN_URL": "http://127.0.0.1:0/"})
@@ -347,7 +417,7 @@ class Preview:
                     return False
             return True
         self.wait("Runtime Worker polling", worker_polling)
-        self.spawn("operations", [str(s / "bin/operations")],
+        self.spawn("operations", [str(self.bin_dir / "operations")],
                    {"LISTEN_ADDR": f"127.0.0.1:{self.ops_port}"})
         url = f"http://127.0.0.1:{self.ops_port}"
         def ops_ready():
@@ -377,7 +447,9 @@ def interrupted(*_):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True, help="private new or initialized preview directory")
-    parser.add_argument("--runtime-source", type=Path, required=True, help=f"clean Runtime checkout at {RUNTIME_SHA}")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--runtime-source", type=Path, help=f"clean Runtime checkout at {RUNTIME_SHA}")
+    mode.add_argument("--installed", action="store_true", help="use verified prebuilt executables from the installation")
     parser.add_argument("--check", action="store_true", help="verify startup and stop; preserve state")
     parser.add_argument("--enable-goal", action="store_true",
                         help="explicitly enable the non-dispatch Goal API using existing OAuth/scope settings")
@@ -390,6 +462,14 @@ def main():
     state = args.state.absolute()
     if state.is_symlink() or (state.exists() and not state.is_dir()):
         raise SystemExit("state must be a private directory")
+    if args.installed:
+        try:
+            if state.resolve().is_relative_to(ROOT):
+                raise RuntimeError("installed preview state must be outside the installation")
+            commit, tree = verify_install(ROOT)
+            print(f"ACP_EXECUTION_INSTALL_VERIFIED acp_commit={commit} acp_tree={tree} runtime_commit={RUNTIME_SHA}", flush=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
     fresh = not state.exists()
     if fresh:
         state.mkdir(mode=0o700)
@@ -402,7 +482,8 @@ def main():
                               (state / "initialized").read_text().strip() != RUNTIME_SHA
                               or not (state / "temporal.db").is_file()):
                 raise RuntimeError("state not initialized by this preview; use a new directory")
-            preview = Preview(state, args.runtime_source.resolve(), goal)
+            preview = Preview(state, args.runtime_source.resolve() if args.runtime_source else None,
+                              goal, installed=args.installed)
             signal.signal(signal.SIGTERM, interrupted)
             ready = False
             try:

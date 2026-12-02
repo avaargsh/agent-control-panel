@@ -63,8 +63,19 @@ def main():
     if issuer != "https://localhost:8443/realms/acp-ci":
         raise SystemExit("unexpected disposable issuer")
     ca = Path(os.environ["ACP_REAL_IDP_CA"]).resolve()
-    runtime = Path(os.environ["ACP_PREVIEW_RUNTIME_SOURCE"]).resolve()
     state = Path(os.environ["ACP_PREVIEW_STATE"]).resolve()
+    installed, source = os.environ.get("ACP_PREVIEW_INSTALL_DIR"), os.environ.get("ACP_PREVIEW_RUNTIME_SOURCE")
+    if bool(installed) == bool(source):
+        raise SystemExit("select exactly one preview installation or Runtime source")
+    if installed:
+        install = Path(installed).resolve()
+        launch = [sys.executable, "-I", "-B", str(install / "deploy/dev/execution-preview.py"), "--installed"]
+        bin_dir, example = install / "bin", install / "docs/examples/issue-goal.example.json"
+    else:
+        launch = [sys.executable, "-B", str(ROOT / "deploy/dev/execution-preview.py"),
+                  "--runtime-source", str(Path(source).resolve())]
+        bin_dir, example = state / "bin", ROOT / "docs/examples/issue-goal.example.json"
+    launch.extend(["--state", str(state), "--enable-goal"])
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="acp-native-oidc-") as tmp:
         root = Path(tmp)
@@ -84,9 +95,7 @@ def main():
         env.update({"ACP_GOAL_" + key: value for key, value in config.items()})
         log = root / "preview.log"
         with log.open("wb") as output:
-            process = subprocess.Popen([sys.executable, "-B", str(ROOT / "deploy/dev/execution-preview.py"),
-                                        "--runtime-source", str(runtime), "--state", str(state),
-                                        "--enable-goal"], env=env, stdout=output, stderr=output)
+            process = subprocess.Popen(launch, env=env, stdout=output, stderr=output)
         try:
             for _ in range(300):
                 if process.poll() is not None:
@@ -101,8 +110,7 @@ def main():
             else:
                 raise RuntimeError("native Goal preview startup timed out")
             goal, pg_port = match.groups()
-            prepared = subprocess.check_output([str(state / "bin/acp-goal"), "prepare", "--file",
-                                                str(ROOT / "docs/examples/issue-goal.example.json")])
+            prepared = subprocess.check_output([str(bin_dir / "acp-goal"), "prepare", "--file", str(example)])
             endpoint = goal + "/api/v1/goals:submit"
             opener = client(state / "goal-server.crt")
             if status(opener, endpoint, prepared) != 401:
@@ -144,9 +152,7 @@ def main():
         # configuration. The full migration verifier must still pass; the
         # launcher must neither recreate the login nor rotate its credential.
         credential = (state / "goal-db-password").read_bytes()
-        restart = subprocess.run([sys.executable, "-B", str(ROOT / "deploy/dev/execution-preview.py"),
-                                  "--runtime-source", str(runtime), "--state", str(state),
-                                  "--enable-goal", "--check"], env=env, capture_output=True,
+        restart = subprocess.run([*launch, "--check"], env=env, capture_output=True,
                                  text=True, timeout=300)
         if (restart.returncode != 0 or "ACP_EXECUTION_PREVIEW_READY " not in restart.stdout
                 or "db_role=acp_goal_dev " not in restart.stdout

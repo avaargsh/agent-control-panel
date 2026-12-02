@@ -172,11 +172,167 @@ jobs:
           done
           cmp "$RUNNER_TEMP/acp-native-preview-1.log.ledger" "$RUNNER_TEMP/acp-native-preview-2.log.ledger"
           echo ACP_EXECUTION_PREVIEW_RESTART_PASS
-      - name: Verify opt-in native Goal API against the real disposable issuer
+      - name: Build exact native application install preview
         working-directory: acp
         shell: bash
         run: |
           set -euo pipefail
-          export ACP_PREVIEW_RUNTIME_SOURCE="$PWD/../runtime-source"
-          export ACP_PREVIEW_STATE="$RUNNER_TEMP/acp-execution-preview"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          package="$RUNNER_TEMP/acp-execution-package"
+          install="$RUNNER_TEMP/acp-execution-install"
+          python3 -B deploy/dev/package-execution-preview.py --runtime-source "$PWD/../runtime-source" --output "$package"
+          mkdir -m 700 "$install"
+          (cd "$package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+          tar --no-same-owner -xzf "$package/execution-install.tar.gz" -C "$install"
+          (cd "$install"; sha256sum --check --strict SHA256SUMS)
+          grep -Fxq "acp_commit=$GITHUB_SHA" "$install/BUILD-INFO.txt"
+          grep -Fxq "acp_tree=$(git rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
+      - name: Verify installed opt-in native Goal API against the real disposable issuer
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACP_PREVIEW_INSTALL_DIR="$RUNNER_TEMP/acp-execution-install"
+          export ACP_PREVIEW_STATE="$RUNNER_TEMP/acp-installed-goal-state"
           bash scripts/test-real-oidc-admission.sh native-preview
+          openssl verify -x509_strict -CAfile "$ACP_PREVIEW_STATE/goal-server.crt" \
+            -verify_ip 127.0.0.1 -purpose sslserver "$ACP_PREVIEW_STATE/goal-server.crt"
+          (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+      - name: Upload verified native application preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-execution-install-merge-${{ github.sha }}-linux-amd64-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/acp-execution-package/execution-install.tar.gz
+            ${{ runner.temp }}/acp-execution-package/execution-install.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  native-install-consumer:
+    needs: native-execution-preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      MERGE_SHA: ${{ github.sha }}
+    steps:
+      - name: Download exact accepted package and verify the remote ZIP digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/acp-execution-consumer"
+          mkdir "$work"
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$MERGE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$work/artifacts.json"
+          prefix="acp-execution-install-merge-$MERGE_SHA-linux-amd64-attempt-"
+          artifact=$(jq -ces --arg prefix "$prefix" --arg head "$SOURCE_SHA" \
+            --argjson run "$GITHUB_RUN_ID" --argjson max "$GITHUB_RUN_ATTEMPT" '
+            [.[].artifacts[]
+             | select(.expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $head)
+             | select(.name | startswith($prefix))
+             | (.name | ltrimstr($prefix)) as $attempt
+             | select($attempt | test("^[1-9][0-9]*$"))
+             | . + {attempt: ($attempt | tonumber)}
+             | select(.attempt <= $max)]
+            | sort_by(.attempt) | last // error("missing native execution artifact")' "$work/artifacts.json")
+          id=$(jq -er '.id' <<<"$artifact")
+          digest=$(jq -er '.digest' <<<"$artifact")
+          [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 180 --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+            --output "$work/preview.zip"
+          printf '%s  preview.zip\n' "${digest#sha256:}" | (cd "$work"; sha256sum --check --strict -)
+          printf 'ACP_EXECUTION_DOWNLOADED_ZIP_PASS merge=%s artifact_id=%s\n' "$MERGE_SHA" "$id"
+      - name: Verify exact download contents and install local prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/acp-execution-consumer"
+          python3 -I -B - "$work" <<'PYTHON'
+          import sys, zipfile
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          expected = ["execution-install.tar.gz", "execution-install.tar.gz.sha256"]
+          with zipfile.ZipFile(work / "preview.zip") as archive:
+              if sorted(archive.namelist()) != expected:
+                  raise RuntimeError("unexpected native artifact contents")
+              for name in expected:
+                  (work / name).write_bytes(archive.read(name))
+          PYTHON
+          cd "$work"
+          test "$(wc -l < execution-install.tar.gz.sha256)" -eq 1
+          grep -Ex '[a-f0-9]{64}  execution-install.tar.gz' execution-install.tar.gz.sha256
+          sha256sum --check --strict execution-install.tar.gz.sha256
+          mkdir -m 700 install tools empty
+          # Exact regular-file allowlist, before extracting anything.
+          python3 -I -B - <<'PYTHON'
+          import tarfile
+          expected = [
+              "BUILD-INFO.txt", "README.md", "SHA256SUMS",
+              "bin/acp-devctl", "bin/acp-goal", "bin/acp-goal-api",
+              "bin/operations", "bin/runtime-api", "bin/runtime-worker",
+              "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
+              "docs/examples/issue-goal.example.json",
+          ]
+          with tarfile.open("execution-install.tar.gz", "r:gz") as archive:
+              members = archive.getmembers()
+              if [member.name for member in members] != expected or not all(m.isfile() for m in members):
+                  raise RuntimeError("unexpected native package paths or file types")
+              archive.extractall("install", filter="data")
+          PYTHON
+          (cd install; sha256sum --check --strict SHA256SUMS)
+          grep -Fxq "acp_commit=$MERGE_SHA" install/BUILD-INFO.txt
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 180 --output temporal.tar.gz \
+            https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz
+          printf '%s  temporal.tar.gz\n' 521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890 | sha256sum --check --strict -
+          tar --no-same-owner -xzf temporal.tar.gz -C tools temporal
+          ln -s "$(command -v openssl)" tools/openssl
+      - name: Start and restart downloaded native installation without Git or Go
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/acp-execution-consumer"
+          install="$work/install"
+          tools="$work/tools:/usr/lib/postgresql/16/bin"
+          launcher="$install/deploy/dev/execution-preview.py"
+          cd "$work/empty"
+          test ! -d .git
+          if PATH="$tools" command -v git || PATH="$tools" command -v go; then exit 1; fi
+          # Corrupt an actual installed executable and require rejection before
+          # the launcher creates state. Restore exactly the original bytes.
+          size=$(stat -c %s "$install/bin/acp-goal")
+          printf 'corruption' >> "$install/bin/acp-goal"
+          if env -i PATH="$tools" HOME="$HOME" /usr/bin/python3 -I -B "$launcher" --installed --state "$work/rejected" --check > "$work/rejected.log" 2>&1; then exit 1; fi
+          grep -Fq 'installation checksum mismatch' "$work/rejected.log"
+          test ! -e "$work/rejected"
+          truncate -s "$size" "$install/bin/acp-goal"
+          (cd "$install"; sha256sum --check --strict SHA256SUMS)
+          for attempt in 1 2; do
+            log="$work/installed-$attempt.log"
+            env -i PATH="$tools" HOME="$HOME" /usr/bin/python3 -I -B "$launcher" --installed --state "$work/state" --check | tee "$log"
+            grep -Fq "ACP_EXECUTION_INSTALL_VERIFIED acp_commit=$MERGE_SHA " "$log"
+            grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
+            grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
+            test ! -e "$work/state/bin"
+          done
+          cmp "$work/installed-1.log.ledger" "$work/installed-2.log.ledger"
+          openssl verify -x509_strict -CAfile "$work/state/ca.crt" \
+            -verify_ip 127.0.0.1 -purpose sslserver "$work/state/server.crt"
+          env -i PATH="$tools" HOME="$HOME" "$install/bin/acp-goal" prepare --file "$install/docs/examples/issue-goal.example.json" > "$work/proposal.json"
+          jq -e '.schema == "acp.issue-goal-submission/v1"' "$work/proposal.json"
+          echo ACP_EXECUTION_DOWNLOADED_INSTALL_RESTART_PASS

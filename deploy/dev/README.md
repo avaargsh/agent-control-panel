@@ -91,8 +91,12 @@ ports, then verifies checkout-scoped cleanup. It is not a production check.
 
 The opt-in native preview uses **real** PostgreSQL, Temporal, Runtime mTLS API,
 Runtime Worker and ACP Operations processes on a local Linux/amd64 host.
-It is a source-built infrastructure preview, not the downloadable Goal
-admission installer or a production deployment. By default no ACP client
+It supports both source-built operation and a separate prebuilt Linux/amd64
+application install preview, neither intended for production. For the
+prebuilt archive, see the [execution installation guide](EXECUTION-INSTALL.md).
+The archive includes ACP/Runtime applications, not PostgreSQL or Temporal;
+those remain verified local prerequisites. Run the installed launcher with
+`--installed` instead of `--runtime-source`. By default no ACP client
 certificate, Goal API, OIDC provider, dispatcher, Decision adapter, Guard or
 business MCP is provisioned. In particular, no workload or model request is
 submitted.
@@ -162,7 +166,8 @@ python3 deploy/dev/execution-preview.py \
 Wait for both `ACP_GOAL_PREVIEW_READY` and `ACP_EXECUTION_PREVIEW_READY`.
 The first reports the actual HTTPS URL, the trusted Goal server certificate
 and the local PostgreSQL address. The launcher builds `bin/acp-goal-api`
-and `bin/acp-goal` under the private state directory and checks a direct TLS
+and `bin/acp-goal` under the private state directory in source mode, or uses
+the verified installation binaries in installed mode, and checks a direct TLS
 request without a bearer receives HTTP 401. This is listener/negative-auth
 readiness, not evidence of successful OAuth introspection or admission.
 
@@ -199,7 +204,8 @@ and trusted issuer subject; do not grant permissions based on unverified
 token payloads or enable a revoked row merely because the preview restarted.
 The existing CLI accepts a private bearer file and the printed Goal CA; use
 the preparation/submission commands in the Goal TLS host guide with the
-state directory's `bin/acp-goal` executable.
+state directory's `bin/acp-goal` executable (source mode) or the installed
+`bin/acp-goal` executable (installed mode).
 
 Hosted CI additionally starts the real disposable Keycloak issuer using the
 existing fixture and exercises the actual co-started Goal API: no token and
