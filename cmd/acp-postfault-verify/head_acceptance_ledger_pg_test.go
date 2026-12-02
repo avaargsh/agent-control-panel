@@ -331,6 +331,39 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if raw, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now); err == nil || len(raw) != 0 {
 		t.Fatal("revoked receipt recovered")
 	}
+	// An operator's RLS policy drift must not hide the newest tombstone
+	// and turn a still-valid older envelope into the current acceptance.
+	// The independent reader's ordinary SELECT proves the visibility gap.
+	if _, err := fresh.Exec(ctx, "CREATE POLICY acp_test_hide_revocation ON public.acp_g05_head_acceptance_ledger FOR SELECT TO "+readerIdent+" USING (NOT revoked)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Exec(ctx, "ALTER TABLE public.acp_g05_head_acceptance_ledger ENABLE ROW LEVEL SECURITY"); err != nil {
+		t.Fatal(err)
+	}
+	var visibleRevision int64
+	if err := readerDB.QueryRow(ctx, "SELECT max(revision) FROM public.acp_g05_head_acceptance_ledger").Scan(&visibleRevision); err != nil || visibleRevision != int64(current.Revision) {
+		t.Fatalf("RLS fixture did not conceal latest tombstone: revision=%d err=%v", visibleRevision, err)
+	}
+	if _, err := reader.Current(ctx, binding); err == nil {
+		t.Fatal("RLS-filtered ledger exposed an old checkpoint")
+	}
+	if raw, err := reader.RecoverCurrent(ctx, binding, current, pub, keys, now); err == nil || len(raw) != 0 {
+		t.Fatal("RLS-filtered ledger recovered revoked acceptance")
+	}
+	before := calls
+	if err := reader.VerifyCurrentAcceptance(ctx, acceptedRaw, binding, pub, keys, now, verifySource); err == nil || calls != before {
+		t.Fatal("RLS-filtered ledger reached source or accepted revoked proof")
+	}
+	if _, err := fresh.Exec(ctx, "ALTER TABLE public.acp_g05_head_acceptance_ledger DISABLE ROW LEVEL SECURITY"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Exec(ctx, "DROP POLICY acp_test_hide_revocation ON public.acp_g05_head_acceptance_ledger"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Current(ctx, binding); err == nil {
+		t.Fatal("revocation not preserved after removing RLS drift")
+	}
+	t.Log("ACP_G05_HEAD_LEDGER_RLS_DRIFT_PASS: hidden tombstone reproduced, stale checkpoint and recovery denied before source")
 	t.Log("ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied")
 	// Test both a correctly consecutive stale expected revision and a
 	// correctly consecutive tombstone revision. A revision-gap failure
