@@ -64,6 +64,9 @@ func newInstalledCLI(t *testing.T, binding postfault.HeadAcceptanceBinding, bund
 	bundleFile := writeJSON(filepath.Join(root, "bundle.json"), bundle)
 	bindingFile := writeJSON(filepath.Join(root, "expected.json"), binding)
 	acceptanceFile := filepath.Join(root, "acceptance.json")
+	if credentials.ServerName != "127.0.0.1" {
+		t.Fatal("installed CLI fixture lacks the explicit issued server IP identity")
+	}
 	cert := credentials.Certificates[0]
 	if len(cert.Certificate) != 2 {
 		t.Fatal("expected independent AgentD leaf and CA")
@@ -115,11 +118,34 @@ func newInstalledCLI(t *testing.T, binding postfault.HeadAcceptanceBinding, bund
 		}
 		if success {
 			if err != nil || !strings.Contains(string(out), "POSTFAULT RECOVERY VERIFIED:") || sourceReads.Load() != before+1 {
-				t.Fatalf("installed CLI positive proof failed (exit=%v, source requests=%d)", err, sourceReads.Load()-before)
+				t.Fatalf("installed CLI positive proof failed (exit=%v, source requests=%d, stage=%s)", err, sourceReads.Load()-before, installedCLIFailureStage(out))
 			}
 		} else if err == nil || !strings.Contains(string(out), "POSTFAULT RECOVERY BLOCKED:") ||
 			strings.Contains(string(out), "POSTFAULT RECOVERY VERIFIED:") || sourceReads.Load() != before {
 			t.Fatal("installed CLI accepted invalid evidence or contacted source")
 		}
 	}
+}
+
+// Never print arbitrary subprocess output. Report only constant diagnostic
+// categories recognized from the CLI's redacted error contract.
+func installedCLIFailureStage(out []byte) string {
+	switch {
+	case bytesContainsCLIError(out, "independent Head reader configuration or connection unavailable"):
+		return "independent-reader-config-or-connection"
+	case bytesContainsCLIError(out, "independent signed AgentD Head acceptance unavailable or untrusted"):
+		return "signed-acceptance-or-current-checkpoint"
+	case bytesContainsCLIError(out, "per-tenant AgentD mTLS client configuration unavailable"):
+		return "agentd-client-tls-config"
+	case bytesContainsCLIError(out, "untrusted AgentD evidence endpoint"):
+		return "agentd-endpoint"
+	case bytesContainsCLIError(out, "postfault recovery proof unavailable or invalid"):
+		return "source-or-bundle-proof"
+	default:
+		return "unclassified-redacted"
+	}
+}
+
+func bytesContainsCLIError(out []byte, reason string) bool {
+	return strings.Contains(string(out), "POSTFAULT RECOVERY BLOCKED: "+reason)
 }

@@ -561,6 +561,9 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		RootCAs:      ca.roots,
 		Certificates: []tls.Certificate{ca.issue(t, false, clientScope)},
 		MinVersion:   tls.VersionTLS13,
+		// The CLI requires an explicit independently configured server name.
+		// The disposable server leaf is issued for this loopback IP SAN.
+		ServerName: "127.0.0.1",
 	}
 	httpClient := &http.Client{
 		Transport: &http.Transport{TLSClientConfig: credentials.Clone(), Proxy: nil},
