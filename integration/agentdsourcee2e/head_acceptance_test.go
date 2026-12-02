@@ -46,7 +46,7 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		database != "g05_acceptance" || login != "acceptance_ci" {
 		t.Fatal("acceptance DB identity mismatch")
 	}
-	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql"} {
+	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql", "0003_operation_identity.sql"} {
 		migration, err := os.ReadFile("../../migrations/head-acceptance/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -166,7 +166,11 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 	if _, err := ledger.Current(ctx, binding); err == nil {
 		t.Fatal("failed publication mutated ledger")
 	}
-	first, initial, err := publisher.Publish(ctx, binding, empty, bundle, endpoint, credentials, clock(), time.Minute)
+	firstOp, err := postfault.NewHeadAcceptanceOperation("initial-acceptance", binding, empty, bundle, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, initial, err := publisher.PublishOperation(ctx, firstOp, binding, empty, bundle, endpoint, credentials, clock(), time.Minute)
 	if err != nil || initial.Revision != 1 || sourceReads.Load() != before+1 {
 		t.Fatalf("initial publisher must verify one real source before commit: %v", err)
 	}
@@ -181,7 +185,11 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		len(raw) != 0 || sourceReads.Load() != before {
 		t.Fatal("publisher advanced Inspect head without independent extension proof")
 	}
-	second, current, err := publisher.Publish(ctx, binding, initial, bundle, endpoint, credentials, clock(), time.Minute)
+	secondOp, err := postfault.NewHeadAcceptanceOperation("renew-acceptance", binding, initial, bundle, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, current, err := publisher.PublishOperation(ctx, secondOp, binding, initial, bundle, endpoint, credentials, clock(), time.Minute)
 	if err != nil || current.Revision != 2 || sourceReads.Load() != before+1 {
 		t.Fatalf("same-head renewal must verify real source before commit: %v", err)
 	}
@@ -193,7 +201,32 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 	if err != nil || !bytes.Equal(recovered, second) || sourceReads.Load() != before {
 		t.Fatalf("readback did not recover exact committed envelope without source calls: %v", err)
 	}
-	second = recovered
+	// The operation identity was retained before calling PublishOperation.
+	// Discard both response fields: recovery receives no revision or digest.
+	lostRaw, lostTicket := second, current
+	second = nil
+	current = empty
+	second, current, err = consumer.RecoverOperation(ctx, binding, secondOp, acceptorPub, keys, clock())
+	if err != nil || !bytes.Equal(second, lostRaw) || current != lostTicket || sourceReads.Load() != before {
+		t.Fatalf("whole-response recovery failed: %v", err)
+	}
+	wrongOp := secondOp
+	wrongOp.RequestDigest = firstOp.RequestDigest
+	for _, operation := range []postfault.HeadAcceptanceOperation{firstOp, wrongOp, {ID: "missing", RequestDigest: secondOp.RequestDigest}} {
+		if raw, ticket, err := consumer.RecoverOperation(ctx, binding, operation, acceptorPub, keys, clock()); err == nil || len(raw) != 0 || ticket != empty {
+			t.Fatal("stale, mismatched or missing operation recovered")
+		}
+	}
+	reused, err := postfault.NewHeadAcceptanceOperation(secondOp.ID, binding, current, bundle, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []postfault.HeadAcceptanceOperation{secondOp, reused} {
+		if raw, _, err := publisher.PublishOperation(ctx, operation, binding, current, bundle, endpoint, credentials, clock(), time.Minute); err == nil ||
+			len(raw) != 0 || sourceReads.Load() != before {
+			t.Fatal("operation replay or reuse reached source")
+		}
+	}
 	if err := verify(second); err != nil || sourceReads.Load() != before+1 {
 		t.Fatalf("current acceptance did not verify exactly one actual source request: %v", err)
 	}
@@ -204,6 +237,10 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 	if raw, err := consumer.RecoverCurrent(ctx, binding, current, acceptorPub, keys, clock()); err == nil || len(raw) != 0 {
 		t.Fatal("revoked receipt recovered")
 	}
+	if raw, ticket, err := consumer.RecoverOperation(ctx, binding, secondOp, acceptorPub, keys, clock()); err == nil || len(raw) != 0 || ticket != empty {
+		t.Fatal("revoked operation recovered")
+	}
+	t.Log("ACP_G05_HEAD_OPERATION_READBACK_PASS: whole response discarded, exact operation recovered, replay reuse stale revoked denied")
 	t.Log("ACP_G05_PUBLISHER_RECEIPT_READBACK_PASS: exact signed bytes recovered without another source call; revoked denied")
 	before = sourceReads.Load()
 	if raw, _, err := publisher.Publish(ctx, binding, current, bundle, endpoint, credentials, clock(), time.Minute); err == nil ||

@@ -63,7 +63,7 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	a, b := pool(), pool()
 	defer a.Close()
 	defer b.Close()
-	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql"} {
+	for _, name := range []string{"0001_checkpoint_ledger.sql", "0002_signed_envelope.sql", "0003_operation_identity.sql"} {
 		migration, err := os.ReadFile("../../migrations/head-acceptance/" + name)
 		if err != nil {
 			t.Fatal(err)
