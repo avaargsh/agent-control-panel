@@ -118,6 +118,14 @@ TLS 1.3, no plaintext or secondary-host fallback. It requires the separate
 acceptance database with migrations 0001, 0002 and 0003 applied by its
 owner, and an independently authenticated LOGIN with SELECT on the ledger,
 no write, schema/database CREATE, TEMP, membership or elevated privileges.
+The dedicated acceptance ledger must have row-level security and forced
+row-level security disabled. Filtering rows could hide a newer checkpoint
+or revocation tombstone; any enabled RLS posture is rejected before source
+access, even if a policy appears to expose all rows. This is a separately
+trusted operator database, not a tenant-facing RLS-protected business table.
+Do not disable RLS on any other table or use this verifier as a substitute
+for production access control. This fence does not defend against a malicious
+database owner or storage rollback.
 Do not apply these migrations or privilege restrictions to the AgentD source
 database. No database credentials belong in command-line arguments, bundles,
 logs, source control or generated example artifacts.

@@ -25,12 +25,15 @@ func NewHeadAcceptanceReader(pool *pgxpool.Pool) *HeadAcceptanceReader {
 
 // Read the role and ledger row from the same read-only transaction. This
 // preflight fences effective privileges on the acceptance table and TEMP
-// and public schema creation; it is not a general database security audit.
+// and public schema creation. The dedicated ledger must not use RLS: a
+// row-filtering policy could conceal a later revocation or renewal from
+// the independent LOGIN. This is not a general database security audit.
 const headAcceptanceReaderRoleSQL = `SELECT COALESCE((
 	SELECT current_user = session_user
 		AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls
 		AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
 		AND NOT pg_has_role(r.oid, c.relowner, 'MEMBER')
+		AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
 		AND has_schema_privilege(r.oid, 'public', 'USAGE')
 		AND NOT has_schema_privilege(r.oid, 'public', 'CREATE')
 		AND NOT has_database_privilege(r.oid, current_database(), 'CREATE')
