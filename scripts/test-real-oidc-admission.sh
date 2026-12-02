@@ -166,7 +166,8 @@ if [[ "$mode" == oidc ]]; then
   payload="$root/goal-payload"
   install_dir="$root/goal-install"
   archive="$root/goal-install.tar.gz"
-  mkdir -p "$payload/bin" "$install_dir"
+  mkdir -p "$payload/bin" "$payload/docs/examples" "$install_dir"
+  cp -- docs/examples/issue-goal.example.json "$payload/docs/examples/issue-goal.example.json"
   for command in acp-goal-api acp-goal; do
     CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$payload/bin/$command" "./cmd/$command"
     metadata="$(go version -m "$payload/bin/$command")"
@@ -178,14 +179,14 @@ if [[ "$mode" == oidc ]]; then
   done
   printf 'source_commit=%s\ngoos=%s\ngoarch=%s\nproduction=false\ndispatch=false\n' \
     "$revision" "$goos" "$goarch" > "$payload/BUILD-INFO.txt"
-  (cd "$payload"; sha256sum BUILD-INFO.txt bin/acp-goal-api bin/acp-goal > SHA256SUMS)
-  tar -C "$payload" -czf "$archive" BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal
+  (cd "$payload"; sha256sum BUILD-INFO.txt bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json > SHA256SUMS)
+  tar -C "$payload" -czf "$archive" BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json
   # Bind the exact archive before the installed process acceptance, not a rebuild.
-  diff -u <(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal) <(tar -tzf "$archive")
+  diff -u <(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json) <(tar -tzf "$archive")
   (cd "$root"; sha256sum goal-install.tar.gz > goal-install.tar.gz.sha256)
   tar -C "$install_dir" -xzf "$archive"
   (cd "$install_dir"; sha256sum --check --strict SHA256SUMS)
-  test "$(find "$install_dir" -type f | wc -l)" -eq 4
+  test "$(find "$install_dir" -type f | wc -l)" -eq 5
   grep -Fxq "source_commit=$revision" "$install_dir/BUILD-INFO.txt"
   export ACP_REAL_GOAL_API_BIN="$install_dir/bin/acp-goal-api"
   export ACP_REAL_GOAL_CLI_BIN="$install_dir/bin/acp-goal"

@@ -46,6 +46,19 @@ candidate archive after acceptance. Use the [offline preview guide](docs/operati
 to run the installed Operations page and prepare a synthetic Goal without
 Go, Docker, a database or credentials. It is not an execution installation.
 
+### Try authenticated Goal admission with the prebuilt preview (Linux AMD64)
+
+The [live admission workflow](.github/workflows/real-oidc-admission.yml) retains
+the installed and process-recovery-tested Goal API and Goal CLI as short-lived
+artifacts, with an independent download/installation consumer gate. Follow the
+[Goal install preview guide](docs/implementation/ISSUE-GOAL-OPERATOR-PROCESS-ACCEPTANCE.md#download-and-verify-the-non-production-linuxamd64-preview)
+to verify the archive and prepare the bundled synthetic Goal without a Go SDK.
+For actual non-dispatch admission, supply the separately migrated PostgreSQL
+authority, scoped catalog, trusted OAuth issuer and direct TLS described in
+the [Goal TLS host guide](docs/implementation/ISSUE-GOAL-TLS-HOST.md). This
+preview is not included in the default read-only Compose service and does not
+dispatch Runtime work, grant effects or create GitHub pull requests.
+
 ### Build and run the local operations service
 
 Prerequisites: Git, curl, and the Go version declared by [`go.mod`](go.mod) (prefer the patched version pinned in [CI](.github/workflows/go.yml)). These commands use a POSIX shell on Linux or macOS. The initial build may need network access to download Go modules. The local operations service does not need PostgreSQL, Runtime, Guard, or credentials.

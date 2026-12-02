@@ -7,7 +7,7 @@
 The command in `scripts/test-real-oidc-admission.sh` builds **two real executables** from the exact CI checkout. The original hosted evidence above used direct builds; the current installation gate additionally checks an extracted package:
 
 - Build the existing `acp-goal-api` and `acp-goal` commands with CGO disabled, VCS stamping enabled, and an exact clean source revision.
-- Stage a four-file payload (two binaries, BUILD-INFO.txt and SHA256SUMS), archive it, extract it into a fresh temporary installation directory, and verify every checksum.
+- Stage a five-file payload (two binaries, BUILD-INFO.txt, SHA256SUMS and the existing synthetic Goal manifest), archive it, extract it into a fresh temporary installation directory, and verify every checksum.
 - Run the existing live named test with the extracted binaries. The script requires the test's PASS and prints `ACP_GOAL_INSTALL_PACKAGE_PASS` with the source commit only after successful process acceptance.
 - The live workflow stores only the **same tested archive** and its outer SHA-256 checksum after the installed recovery gate passes. It never uploads the surrounding disposable job root, generated credentials, test database or TLS material. This is not a release, production deployment or general-purpose installer.
 
@@ -40,7 +40,7 @@ The ordinary non-live `go test -race -count=1 ./...` workflow compiles these tes
 
 ## Download and verify the non-production Linux/amd64 preview
 
-Open a successful [Live OIDC service-account admission workflow run](https://github.com/avaargsh/agent-control-panel/actions/workflows/real-oidc-admission.yml). For a PR, confirm **both** `live-issuer (source)` and `live-issuer (merge)` passed at the intended exact revisions. Download the artifact matching the desired checkout and SHA:
+Open a successful [Live OIDC service-account admission workflow run](https://github.com/avaargsh/agent-control-panel/actions/workflows/real-oidc-admission.yml). For a PR, confirm **both** `live-issuer (source)` and `live-issuer (merge)` passed at the intended exact revisions, followed by `install-preview-consumer`. The separate consumer runner downloads the actual ZIPs, checks their GitHub artifact digests, verifies both archive checksum layers and exact checkout metadata, and executes the installed CLI and the API's missing-config denial with no source checkout, Go setup, or inherited credentials. Download the artifact matching the desired checkout and SHA:
 
 - `acp-goal-install-source-<source-head-sha>-linux-amd64-attempt-<n>`
 - `acp-goal-install-merge-<synthetic-merge-sha>-linux-amd64-attempt-<n>`
@@ -51,20 +51,35 @@ Unzip the downloaded Actions artifact, then from that directory on a Linux/amd64
 
 ```sh
 set -euo pipefail # Bash
+test "$(wc -l < goal-install.tar.gz.sha256)" -eq 1
+grep -Ex '[a-f0-9]{64}  goal-install.tar.gz' goal-install.tar.gz.sha256
 sha256sum --check --strict goal-install.tar.gz.sha256
 # Reject unexpected paths or non-regular-file members before extraction.
-test "$(tar -tzf goal-install.tar.gz)" = "$(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal)"
+test "$(tar -tzf goal-install.tar.gz)" = "$(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json)"
 tar -tvzf goal-install.tar.gz | awk 'substr($1,1,1) != "-" { exit 1 }'
 install_dir="$(mktemp -d)"
 tar -C "$install_dir" -xzf goal-install.tar.gz
 (
   cd "$install_dir"
+  test "$(awk '{print $2}' SHA256SUMS)" = "$(printf '%s\n' BUILD-INFO.txt bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json)"
   sha256sum --check --strict SHA256SUMS
   cat BUILD-INFO.txt
 )
 ```
 
 Verify `source_commit` in BUILD-INFO.txt equals the artifact's exact **tested checkout** SHA (the merge SHA for a merge artifact), `goos=linux`, `goarch=amd64`, `production=false` and `dispatch=false`. The two executables were built with CGO disabled; no Go SDK is needed to run them. SHA-256 verifies integrity when compared with the trusted CI artifact, not independent publisher identity.
+
+Run a credential-free offline preparation from the installed example:
+
+```sh
+"$install_dir/bin/acp-goal" prepare --file "$install_dir/docs/examples/issue-goal.example.json" > proposal.json
+"$install_dir/bin/acp-goal" prepare --file - < "$install_dir/docs/examples/issue-goal.example.json" > proposal-stdin.json
+cmp proposal.json proposal-stdin.json
+```
+
+This is synthetic input; it neither reads GitHub nor admits a RunIntent. The
+consumer acceptance is offline only; the producer's actual TLS/Keycloak/
+PostgreSQL process test remains the independent live admission gate.
 
 Follow [Goal TLS host prerequisites and commands](ISSUE-GOAL-TLS-HOST.md): supply your own already-migrated PostgreSQL 16 authority, catalog membership, verified OAuth introspection issuer, direct loopback TLS and private secrets. Replace `go run ./cmd/acp-goal-api` with `"$install_dir/bin/acp-goal-api"` and `go run ./cmd/acp-goal` with `"$install_dir/bin/acp-goal"` in those commands. No database installer, provider configuration, Runtime dispatch, or protected-effect authority is included. On ambiguous admission results preserve the original HOLD and use the existing authenticated status lookup, never an automatic re-POST.
 
