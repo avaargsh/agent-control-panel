@@ -24,8 +24,17 @@ The test under `internal/goalhttp/live_operator_process_test.go`:
 4. Starts the extracted `acp-goal-api` from an empty working directory with only its explicitly configured environment, a loopback socket, owner-private DSN/client-secret/token files, explicit test-only unprotected-branch policy, exact repository and budget, and a dedicated database `search_path`. Waits for a **verified TLS handshake**, not a `sleep` or an invented health endpoint.
 5. Executes the extracted `acp-goal submit` as a **different OS process** from a separate empty working directory with no inherited environment, a prepared Goal file, TLS CA and private bearer file. Requires an exact `acp.issue-goal-acceptance/v1` acceptance receipt, status `PENDING`, `created=true` and the original request digest.
 6. Queries the authoritative PostgreSQL schema: exactly **one** RunIntent, **one** Outbox event and byte-for-byte identical accepted execution input.
-7. Downgrades the authorized catalog membership to VIEWER and invokes the same independent CLI again; requires nonzero exit/no successful JSON, and exactly the original RunIntent/Outbox cardinality. No automatic retry or GitHub write.
-8. Terminates the API process with SIGTERM and requires graceful shutdown within a bounded cleanup interval. If startup fails, the readiness and cleanup paths can both observe the same process exit; they do not compete for a one-shot result. All test database records and secrets are disposable.
+7. The first submit also creates a private, bounded `--hold-record` marker. Verify its exact request digest, idempotency key, scope, `UNKNOWN/HOLD` disposition and 0600 file mode.
+8. After the authoritative commit, SIGKILL the installed API process, verify the OS wait status, then restart the same extracted binary with the same schema, TLS identity and loopback listener. Mint a fresh Keycloak token for the original service-account identity. Query the existing `status` command with the original proposal and HOLD marker; require the same RunIntent ID, digest and PENDING status, one original Outbox event and unchanged stored execution input. No resubmission is used to recover the original admission.
+9. Downgrade the authorized membership to VIEWER. Both a separate submit and status command must fail without returning success JSON; an independent TLS status request must return the ambiguous HTTP 404 denial, not a transport failure. The original private HOLD marker and its bytes must survive all checks; RunIntent and Outbox cardinality must remain one.
+10. Terminate the replacement API process with SIGTERM and require graceful shutdown within a bounded interval. If startup fails, readiness and cleanup can both observe the same process exit. All test database records and secrets are disposable.
+
+The installation gate requires the named live test PASS plus
+`ACP_GOAL_INSTALLED_RECOVERY_BINDING` and
+`ACP_GOAL_INSTALLED_RECOVERY_PASS` from its executed process acceptance before
+printing the package PASS. This is ACP API-process restart/readback, not
+loss of the initial HTTP acknowledgment, Runtime/Temporal recovery, signed
+postfault proof, or permission to retry.
 
 The ordinary non-live `go test -race -count=1 ./...` workflow compiles these tests, but **does not run** the live process path unless `ACP_REAL_GOAL_PROCESS=1` and the disposable CI environment and binaries exist. The dedicated live-issuer workflow must report `--- PASS: TestRealGoalHTTPKeycloakGitHubPostgres`; zero tests or skipped tests are failures in its shell harness.
 
@@ -36,6 +45,6 @@ The ordinary non-live `go test -race -count=1 ./...` workflow compiles these tes
 - No public deployment, multi-tenant remote ingress, persistent service supervision, or high-availability acceptance.
 - No Temporal Runtime Run, Sandbox/AgentD tool execution, independent Verifier, human-approved GitHub PR creation, or completed Issue-to-PR Golden Path.
 - A test-local self-signed certificate and disposable Keycloak realm do not establish enterprise PKI/IAM operational readiness.
-- The test covers a **first real submission** plus a role-revoked **denied replay**. It does not guarantee that re-observing live public GitHub repeatedly will always succeed: see the distinct live-provider replay success and HTTP 503 uncertainty in [live acceptance evidence](ISSUE-GOAL-LIVE-ACCEPTANCE.md).
+- The test covers a **first real submission**, API-process SIGKILL and read-only reconciliation, plus role-revoked **denied submit/status**. It does not guarantee that re-observing live public GitHub repeatedly will always succeed: see the distinct live-provider replay success and HTTP 503 uncertainty in [live acceptance evidence](ISSUE-GOAL-LIVE-ACCEPTANCE.md).
 
 **Approval boundary:** #86 remains Draft on the stacked #82 → #85 → #86 path. No merge or full-M1 production claim without exact-HEAD hosted CI, independent review and protected-source/signed-rule evidence.

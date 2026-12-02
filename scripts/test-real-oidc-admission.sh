@@ -188,5 +188,7 @@ if [[ "$mode" == oidc ]]; then
   go test -race -count=1 -v -run "^$goal_test$" ./internal/goalhttp | tee "$root/goal-acceptance.log"
   grep -Fq "=== RUN   $goal_test" "$root/goal-acceptance.log"
   grep -Fq -- "--- PASS: $goal_test " "$root/goal-acceptance.log"
+  grep -Eq '^[[:space:]]+live_operator_process_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_BINDING: run_intent_id=[^[:space:]]+ status=PENDING$' "$root/goal-acceptance.log"
+  grep -Eq '^[[:space:]]+live_operator_process_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_PASS: same RunIntent after SIGKILL; HOLD preserved; submit/status revoked \(HTTP 404\); one outbox; no dispatch$' "$root/goal-acceptance.log"
   printf 'ACP_GOAL_INSTALL_PACKAGE_PASS source_commit=%s api=installed cli=installed production=false dispatch=false\n' "$revision"
 fi
