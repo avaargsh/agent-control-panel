@@ -45,11 +45,31 @@ func testSourceDB(t *testing.T) *pgxpool.Pool {
 		t.Skip("requires disposable PostgreSQL 16 with AgentD source SHA pinned in go.work")
 	}
 	ctx := context.Background()
-	db, err := pgxpool.New(ctx, dsn)
+	// The 0017 migration revokes PUBLIC TEMP database-wide. Never apply
+	// this destructive fixture to a shared or nonlocal database.
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("invalid disposable source DSN")
+	}
+	if cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Database != "agentd_cross_module" ||
+		cfg.ConnConfig.User != "sandbox_ci" {
+		t.Fatal("requires the dedicated loopback AgentD cross-module database and owner")
+	}
+	for _, fallback := range cfg.ConnConfig.Fallbacks {
+		if fallback.Host != "127.0.0.1" {
+			t.Fatal("nonlocal source DSN fallback")
+		}
+	}
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	var database, login string
+	if err := db.QueryRow(ctx, "SELECT current_database(), session_user").Scan(&database, &login); err != nil ||
+		database != "agentd_cross_module" || login != "sandbox_ci" {
+		t.Fatal("connected source database or owner does not match disposable fixture")
+	}
 	migrationRoot := os.Getenv("PINNED_AGENTD_MIGRATION_DIR")
 	if migrationRoot == "" {
 		t.Fatal("missing pinned AgentD source migration directory")
@@ -64,6 +84,7 @@ func testSourceDB(t *testing.T) *pgxpool.Pool {
 		"0014_agentd_inspect_events.sql",
 		"0015_agentd_evidence_reader_rls.sql",
 		"0016_agentd_reader_login_oid_fence.sql",
+		"0017_agentd_reader_database_temp_fence.sql",
 	} {
 		raw, err := os.ReadFile(filepath.Join(migrationRoot, migration))
 		if err != nil {
