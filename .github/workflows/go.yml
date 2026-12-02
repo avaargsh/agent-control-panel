@@ -361,6 +361,7 @@ jobs:
  ./cmd/acp-postfault-verify | tee "$log"
           grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
           grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
