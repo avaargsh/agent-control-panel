@@ -85,19 +85,36 @@ This mode is mutually exclusive with --runtime-checkout. It runs the named
 ACP Issue recovery test before diagnostic model requests, verifies matching
 ACP and Runtime Run IDs and the committed receipt count, and independently
 requires one successful Gateway completion record with matching output tokens
-and no MCP calls **during the Runtime model stage**. Only after that recovery
-passes, the subsequent diagnostic model and one explicit synthetic read-only
-MCP call use the domain-separated trace ID derived from the verified Run UUID
-(the same framing as the existing Go trace probe). The collectors verify two
-separate parents with the same trace, and the log gate independently requires
-both recovery and MCP trace markers to identify that same Run, with exactly
-one diagnostic tool call. The same-Run mode derives the trace automatically;
-do not supply `--trace-id`. This correlation is not Runtime tool dispatch.
-The helper forwards only explicit fixture variables to the ACP test process
-and never prints raw child output. The dedicated `same-run-live-model` job
-runs this opt-in live stage; Docker smoke and offline parser tests remain
-separate. Missing prerequisites are NOT_RUN, not acceptance. No business MCP,
-production authorization, Issue coding execution, terminal business write or billing.
+before any diagnostic traffic. After the replacement Worker returns the
+original durable model checkpoint, the same Temporal workflow schedules a
+single, non-retrying test-only read activity. It independently checks current
+ACP admission through verified loopback mTLS, calls the fixed public
+`avaargsh/tmp#1` Issue snapshot tool via the MCP SDK and Gateway, and checks
+current admission again. The provider uses the installed Goal CLI's
+`snapshot` command; only the admitted Issue URL and digest are selectors,
+and only the digest is returned. The workflow result binds the Run,
+attempt, turn and observed Issue digest. ACP reads the checkpoint back,
+verifies the binding and proves that revocation causes the mTLS catalog
+endpoint to deny continuation. A provider-side call count must be exactly one.
+A failed/unconfirmed tool read is not retried automatically.
+
+The subsequent diagnostic model and separate synthetic read-only MCP call
+use the domain-separated trace ID derived from the verified Run UUID (the
+same framing as the existing Go trace probe). The collectors verify two
+separate parents with the same trace. The log gate requires installed Goal,
+model recovery, Runtime Issue MCP and diagnostic trace markers for the same
+Run. The same-Run mode derives the trace automatically; do not supply
+`--trace-id`. The helper forwards only explicit fixture variables and never
+prints raw child output. The dedicated `same-run-live-model` job runs this
+opt-in stage; Docker smoke and offline parser tests remain separate. Missing
+prerequisites are NOT_RUN, not acceptance.
+
+This is a fixed, public, read-only test workflow using an owner-backed
+test catalog handler, not a deployed service authorization boundary. The
+model does not select tools. The pre/post catalog observations are not atomic
+with the source read and are not a Guard permit; no generalized MCP dispatch,
+protected effects, Issue coding execution, terminal business write, tool
+journal, billing, or production authorization is claimed.
 
 ### Reuse the same-Run acceptance entry point outside CI
 
@@ -154,12 +171,13 @@ derives PGTEST_DSN from the ACP database. It ignores unrelated inherited
 environment secrets. The reused issuer fixture creates and cleans up its own
 temporary Keycloak instance; the existing smoke verifies a real CPU model,
 actual Goal API/CLI subprocesses with the restricted preview role (prepare, submit, exact replay, revoked membership denial, and status after recovery),
-Runtime recovery and a separate synthetic read-only MCP request with the same
-diagnostic trace. Require the **`ACP_SAME_RUN_GATEWAY_MCP_TRACE_LOG_PASS`**
-marker, the bound **`ACP_SAME_RUN_INSTALLED_GOAL_PASS`** marker, and exit zero.
+Runtime recovery, the fixed public Issue MCP read bound to the recovered
+checkpoint, and a separate synthetic read-only MCP diagnostic trace. Require the **`ACP_SAME_RUN_GATEWAY_MCP_TRACE_LOG_PASS`**
+marker, the bound **`ACP_SAME_RUN_INSTALLED_GOAL_PASS`** and
+**`ACP_SAME_RUN_RUNTIME_MCP_PASS`** markers, and exit zero.
 The status receipt is ACP ACCEPTED, not a terminal business result. The dispatch
 remains a test-only driver; no production dispatcher is enabled. This is a single acceptance entry point, not a persistent
-Agent installation, real business MCP dispatch, or production authorization.
+Agent installation, generalized business MCP dispatch, or production authorization.
 The databases belong to the operator; the launcher never drops them.
 
 ### Optional recovered Runtime Run correlation

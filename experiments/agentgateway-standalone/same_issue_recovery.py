@@ -19,6 +19,11 @@ GOAL_BINDING = re.compile(
     rf'{GOAL_PREFIX} run_intent_id=({UUID}) run_id=({UUID}) request_digest=sha256:[0-9a-f]{{64}} status=ACCEPTED')
 
 
+TOOL_PREFIX = 'ACP_SAME_RUN_RUNTIME_MCP_PASS:'
+TOOL_BINDING = re.compile(
+    rf'{TOOL_PREFIX} run_id=({UUID}) attempt_id=({UUID}) turn_id=({UUID}) issue_digest=(sha256:[0-9a-f]{{64}})')
+
+
 def diagnostic_trace_id(run_id):
     """Same domain-separated diagnostic trace as the existing Go probe."""
     if not isinstance(run_id, str) or re.fullmatch(UUID, run_id) is None:
@@ -36,16 +41,19 @@ def verify_gateway_recovery_log(lines):
     goal = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(GOAL_PREFIX)]
     model = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(model_prefix)]
     mcp = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(mcp_prefix)]
-    if len(goal) != 1 or len(model) != 1 or len(mcp) != 1 or not goal[0][0] < model[0][0] < mcp[0][0]:
+    tool = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(TOOL_PREFIX)]
+    if len(goal) != 1 or len(model) != 1 or len(tool) != 1 or len(mcp) != 1 or not goal[0][0] < model[0][0] < tool[0][0] < mcp[0][0]:
         raise ValueError('missing, duplicate or out-of-order same-Run Gateway evidence')
     recovered = re.fullmatch(
-        rf'{model_prefix} ({UUID}); one model request; committed output tokens=([1-9]|1[0-9]|2[0-4]); no MCP calls',
+        rf'{model_prefix} ({UUID}); one model request; committed output tokens=([1-9]|1[0-9]|2[0-4]); model activity recovered',
         model[0][1])
     correlated = re.fullmatch(
         rf'{mcp_prefix} run_id=({UUID}) trace_id=([0-9a-f]{{32}}) calls=1 scope=synthetic-read-only runtime_dispatch=false',
         mcp[0][1])
     binding = GOAL_BINDING.fullmatch(goal[0][1])
-    if (binding is None or recovered is None or correlated is None
+    tool_binding = TOOL_BINDING.fullmatch(tool[0][1])
+    if (binding is None or recovered is None or correlated is None or tool_binding is None
+            or tool_binding[1] != recovered[1]
             or binding[2] != recovered[1]
             or correlated[1] != recovered[1]
             or correlated[2] != diagnostic_trace_id(recovered[1]).hex()):
@@ -119,7 +127,10 @@ def run_same_issue(binary, endpoint, source_env):
     env = {key: source_env[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG', *REQUIRED_ENV)
            if key in source_env}
     env.update(ACP_CROSS_SERVICE='1', ACP_DISPOSABLE_ISSUE_RECOVERY='1', ACP_REAL_IDP='1',
-               ACP_DISPOSABLE_ISSUE_MODEL_URL=endpoint)
+               ACP_DISPOSABLE_ISSUE_MODEL_URL=endpoint,
+               ACP_DISPOSABLE_ISSUE_MCP_URL=f'http://127.0.0.1:{route.port}/mcp',
+               ACP_DISPOSABLE_ISSUE_MCP_PYTHON=sys.executable,
+               ACP_DISPOSABLE_ISSUE_MCP_SCRIPT=str(pathlib.Path(__file__).with_name('issue_mcp_client.py').resolve()))
     result = subprocess.run([str(binary), '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'],
                             env=env, capture_output=True, text=True, timeout=220)
     if result.returncode != 0:
@@ -136,10 +147,14 @@ def run_same_issue(binary, endpoint, source_env):
     binding = GOAL_BINDING.fullmatch(installed[0]) if len(installed) == 1 else None
     if binding is None or binding[2] != acp[0]:
         raise RuntimeError('missing or conflicting installed Goal recovery binding')
+    tool = re.findall(r'\bACP_SAME_RUN_RUNTIME_MCP_PASS:[^\n]*', output)
+    tool_binding = TOOL_BINDING.fullmatch(tool[0]) if len(tool) == 1 else None
+    if tool_binding is None or tool_binding[1] != acp[0]:
+        raise RuntimeError('missing or conflicting Runtime Issue MCP binding')
     counts = re.findall(r'Replacement Worker reused one durable v20 model receipt \(([1-9][0-9]?) generated tokens\); business Run remains QUEUED\.', output)
     if len(counts) != 1 or not 1 <= int(counts[0]) <= 24:
         raise RuntimeError('missing or invalid committed receipt token count')
-    return acp[0], int(counts[0]), binding[0]
+    return acp[0], int(counts[0]), binding[0], tool_binding[0]
 
 
 def single_model_record(lines, committed_tokens):

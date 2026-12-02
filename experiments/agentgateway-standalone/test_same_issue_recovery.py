@@ -18,7 +18,10 @@ class SameIssueRecoveryTest(unittest.TestCase):
         self.run_id = '12345678-1234-4234-8234-123456789abc'
         self.binding = (f'    ACP_SAME_RUN_INSTALLED_GOAL_PASS: run_intent_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa '
                         f'run_id={self.run_id} request_digest=sha256:{"a"*64} status=ACCEPTED\n')
-        self.output = (self.binding + f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
+        self.tool_binding = (f'ACP_SAME_RUN_RUNTIME_MCP_PASS: run_id={self.run_id} '
+                             f'attempt_id=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb '
+                             f'turn_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc issue_digest=sha256:{"d"*64}')
+        self.output = (self.binding + '    '+self.tool_binding+'\n' + f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
                        f'    EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run {self.run_id}; one request and receipt; business state unchanged\n'
                        '    Replacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
                        '--- PASS: TestDisposableIssueGoalLostACK (1.00s)\n')
@@ -28,7 +31,7 @@ class SameIssueRecoveryTest(unittest.TestCase):
 
     def test_success_and_minimal_environment(self):
         with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, self.output, '')) as run:
-            self.assertEqual(self.run_stage(), (self.run_id, 19, self.binding.strip()))
+            self.assertEqual(self.run_stage(), (self.run_id, 19, self.binding.strip(), self.tool_binding))
         self.assertEqual(run.call_args.args[0], ['/tmp/acp.test', '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'])
         self.assertNotIn('UNRELATED_SECRET', run.call_args.kwargs['env'])
         self.assertEqual(run.call_args.kwargs['env']['ACP_DISPOSABLE_ISSUE_MODEL_URL'], 'http://127.0.0.1:12345/v1/chat/completions')
@@ -47,6 +50,14 @@ class SameIssueRecoveryTest(unittest.TestCase):
                        self.output + '    ACP_SAME_RUN_INSTALLED_GOAL_PASS: malformed\n'):
             with self.subTest(output=output), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
                 with self.assertRaisesRegex(RuntimeError, 'installed Goal'):
+                    self.run_stage()
+
+    def test_missing_or_mismatched_mcp_binding(self):
+        for output in (self.output.replace(self.tool_binding, ''), self.output + self.tool_binding,
+                       self.output.replace(self.tool_binding, self.tool_binding.replace(self.run_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')),
+                       self.output.replace('issue_digest=sha256', 'issue_digest=sha512')):
+            with self.subTest(output=output), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                with self.assertRaisesRegex(RuntimeError, 'Runtime Issue MCP'):
                     self.run_stage()
 
     def test_missing_or_nonlocal_fixture_denied(self):
@@ -112,10 +123,10 @@ class SameIssueRecoveryTest(unittest.TestCase):
     def test_recovered_run_mcp_trace_log_gate(self):
         trace_id = stage.diagnostic_trace_id(self.run_id).hex()
         model = (f'ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {self.run_id}; one model request; '
-                 'committed output tokens=19; no MCP calls')
+                 'committed output tokens=19; model activity recovered')
         mcp = (f'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={self.run_id} trace_id={trace_id} '
                'calls=1 scope=synthetic-read-only runtime_dispatch=false')
-        self.assertEqual(stage.verify_gateway_recovery_log(['unrelated', self.binding.strip(), model, mcp]), (self.run_id, trace_id))
+        self.assertEqual(stage.verify_gateway_recovery_log(['unrelated', self.binding.strip(), model, self.tool_binding, mcp]), (self.run_id, trace_id))
         other = '12345678-1234-4234-8234-123456789abd'
         for lines in ([model, mcp], [model, self.binding.strip(), mcp],
                       [self.binding.strip(), self.binding.strip(), model, mcp],
@@ -138,4 +149,13 @@ class SameIssueRecoveryTest(unittest.TestCase):
             ('unrecognized-suffix', [model, mcp+' extra']),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                stage.verify_gateway_recovery_log([self.binding.strip(), *lines])
+                stage.verify_gateway_recovery_log([self.binding.strip(), *lines[:-1], self.tool_binding, *lines[-1:]])
+
+    def test_mcp_log_requires_exactly_one_bound_tool(self):
+        model = f'ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {self.run_id}; one model request; committed output tokens=19; model activity recovered'
+        mcp = (f'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={self.run_id} trace_id={stage.diagnostic_trace_id(self.run_id).hex()} '
+               'calls=1 scope=synthetic-read-only runtime_dispatch=false')
+        for tools in ([], [self.tool_binding, self.tool_binding], [self.tool_binding.replace(self.run_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')],
+                      [self.tool_binding.replace('issue_digest=sha256', 'issue_digest=sha512')]):
+            with self.subTest(tools=tools), self.assertRaises(ValueError):
+                stage.verify_gateway_recovery_log([self.binding.strip(), model, *tools, mcp])

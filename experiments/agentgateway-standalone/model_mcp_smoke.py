@@ -16,6 +16,7 @@ import tempfile
 import time
 import worker_recovery
 import same_issue_recovery
+import issue_mcp_client
 import httpx, uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -39,6 +40,8 @@ async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout
     with socket.socket() as s:
         s.bind(("127.0.0.1",0)); llm_port=s.getsockname()[1]
     app=Server("read-only-fixture"); calls=[]
+    expected_calls=[]
+    observed_issue_digests=[]
     model_parent=secrets.token_bytes(8)
     tool_parent=secrets.token_bytes(8)
     spans=[]
@@ -49,9 +52,33 @@ async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout
 
     @app.list_tools()
     async def list_tools():
-        return [Tool(name="fixture_status",description="Read a synthetic fixture status",inputSchema={"type":"object","additionalProperties":False,"properties":{}})]
+        tools = [Tool(name="fixture_status",description="Read a synthetic fixture status",inputSchema={"type":"object","additionalProperties":False,"properties":{}})]
+        if acp_issue_test_bin is not None:
+            tools.append(Tool(name="issue_snapshot", description="Read the fixed public Issue snapshot",
+                              inputSchema={"type":"object","properties":{"issue_url":{"type":"string"},"digest":{"type":"string"}},
+                                           "required":["issue_url","digest"],"additionalProperties":False}))
+        return tools
     @app.call_tool()
     async def call_tool(name,args):
+        if name == "issue_snapshot":
+            if acp_issue_test_bin is None or set(args) != {"issue_url", "digest"} or calls:
+                raise ValueError("unexpected disposable Issue tool call")
+            issue_mcp_client.selectors(args["issue_url"], args["digest"])
+            calls.append(name)
+            child = await asyncio.create_subprocess_exec(
+                os.environ["ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN"], "snapshot", "--issue-url", args["issue_url"],
+                env={"LANG":"C.UTF-8"}, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                raw, _ = await asyncio.wait_for(child.communicate(), timeout=8)
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
+            if child.returncode != 0:
+                raise ValueError("disposable Issue source unavailable")
+            result = issue_mcp_client.project_snapshot(raw, args["digest"])
+            observed_issue_digests.append(result["issue_snapshot_digest"])
+            return [TextContent(type="text", text=json.dumps(result,separators=(",",":")))]
         assert name=="fixture_status" and args=={}
         calls.append(name)
         return [TextContent(type="text",text="isolated fixture ready")]
@@ -160,12 +187,12 @@ mcp:
                         (base/"gateway-mcp.log").read_text().splitlines(), committed_tokens
                     ):
                         await asyncio.sleep(.1)
-                assert calls==[], "Worker model stage must not call MCP"
+                assert calls==expected_calls, "Worker model stage must not call MCP"
                 print(f"ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; committed output tokens={committed_tokens}; no MCP calls")
             if acp_issue_test_bin is not None:
                 # Before diagnostic model traffic, use the existing ACP Issue
                 # admission and its Runtime driver while this Gateway is live.
-                run_id, committed_tokens, goal_binding = await asyncio.to_thread(
+                run_id, committed_tokens, goal_binding, tool_binding = await asyncio.to_thread(
                     same_issue_recovery.run_same_issue, acp_issue_test_bin,
                     f"http://127.0.0.1:{port}/v1/chat/completions", os.environ)
                 async with asyncio.timeout(5):
@@ -173,13 +200,15 @@ mcp:
                         (base/"gateway-mcp.log").read_text().splitlines(), committed_tokens
                     ):
                         await asyncio.sleep(.1)
-                assert calls==[], "same-Run model stage must not call MCP"
+                assert calls==["issue_snapshot"], "expected exactly one Runtime Issue MCP call"
+                assert observed_issue_digests==[same_issue_recovery.TOOL_BINDING.fullmatch(tool_binding)[4]]
+                expected_calls=["issue_snapshot"]
                 print(goal_binding)
-                print(f"ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {run_id}; one model request; committed output tokens={committed_tokens}; no MCP calls")
+                print(f"ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {run_id}; one model request; committed output tokens={committed_tokens}; model activity recovered")
+                print(tool_binding)
                 # Only after the recovered Run and independent model record
                 # agree, derive the existing diagnostic trace for the next
-                # model + explicit synthetic read-only MCP probes. The Worker
-                # itself did not call MCP and receives no tool authority.
+                # model + separate synthetic read-only MCP diagnostic probes.
                 trace_id=same_issue_recovery.diagnostic_trace_id(run_id)
                 spans.clear()
             async with httpx.AsyncClient(trust_env=False,timeout=10) as hc:
@@ -190,7 +219,7 @@ mcp:
                 completion=response.json()
                 message=completion["choices"][0]["message"]["content"]
                 assert message.strip() and completion["usage"]["completion_tokens"] > 0
-                assert calls==[], "text-only request must not invoke MCP"
+                assert calls==expected_calls, "text-only request must not invoke MCP"
                 print("agentgateway 1.7.0 CPU inference:",completion["model"],completion["usage"],repr(message))
                 async with hc.stream("POST",f"http://127.0.0.1:{port}/v1/chat/completions",
                                      json={**payload,"stream":True}) as stream:
@@ -207,7 +236,7 @@ mcp:
                             break
                         event=json.loads(data)
                         chunks+=sum(bool(choice.get("delta",{}).get("content")) for choice in event["choices"])
-                    assert done and chunks > 0 and calls==[]
+                    assert done and chunks > 0 and calls==expected_calls
                     print("SSE generated",chunks,"text chunks and completed")
                 # Ask for a constrained, synthetic envelope through the same
                 # route; validate the generated JSON independently of llama.cpp.
@@ -237,7 +266,7 @@ mcp:
                 data=json.loads(choice["message"]["content"],object_pairs_hook=unique_object)
                 assert choice["finish_reason"]=="stop" and data=={"status":"ready","healthy":True}
                 assert type(data["healthy"]) is bool and structured["usage"]["completion_tokens"]>0
-                assert calls==[], "a structured response is not an authorization or tool call"
+                assert calls==expected_calls, "a structured response is not an authorization or tool call"
                 print("Structured output: real llama.cpp returned a complete JSON object within the requested schema.")
                 invalid=await hc.post(f"http://127.0.0.1:{port}/v1/chat/completions",json={
                     **payload, "response_format":{"type":"json_schema","json_schema":{
@@ -248,7 +277,7 @@ mcp:
                 if "json" in invalid.headers.get("content-type",""):
                     invalid_body=invalid.json()
                     assert not invalid_body.get("choices") and not invalid_body.get("usage"), invalid_body
-                assert calls==[]
+                assert calls==expected_calls
                 print(f"Malformed structured-output schema: HTTP {invalid.status_code}, no completion or tool call.")
 
                 hc.headers.update(traceparent(tool_parent))
@@ -256,11 +285,13 @@ mcp:
                     async with ClientSession(rx,tx) as client:
                         ver=(await client.initialize()).protocolVersion
                         tools=(await client.list_tools()).tools
-                        assert len(tools)==1 and tools[0].name.endswith("fixture_status"),tools
-                        assert calls==[]
-                        result=await client.call_tool(tools[0].name,arguments={})
-                        assert not result.isError and result.content[0].text=="isolated fixture ready" and len(calls)==1
-                        print("agentgateway 1.7.0 SDK negotiated",ver,"listed",tools[0].name,"and made exactly one read-only synthetic MCP call")
+                        assert len(tools)==1+int(acp_issue_test_bin is not None),tools
+                        diagnostic=[tool for tool in tools if tool.name.endswith("fixture_status")]
+                        assert len(diagnostic)==1, tools
+                        assert calls==expected_calls
+                        result=await client.call_tool(diagnostic[0].name,arguments={})
+                        assert not result.isError and result.content[0].text=="isolated fixture ready" and calls==expected_calls+["fixture_status"]
+                        print("agentgateway 1.7.0 SDK negotiated",ver,"listed",diagnostic[0].name,"and made exactly one read-only synthetic MCP call")
                 del hc.headers["traceparent"]
 
                 def attributes(span):
@@ -290,7 +321,7 @@ mcp:
 
                 print(f"Verified exported trace_id={trace_id.hex()}")
                 if run_id is not None:
-                    assert calls==["fixture_status"], "same-Run diagnostic must make exactly one synthetic MCP call"
+                    assert calls==expected_calls+["fixture_status"], "same-Run diagnostic must make exactly one synthetic MCP call"
                     print(f"ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={run_id} trace_id={trace_id.hex()} calls=1 scope=synthetic-read-only runtime_dispatch=false")
 
                 model_route=f"http://127.0.0.1:{port}/v1/chat/completions"
@@ -329,7 +360,7 @@ mcp:
                 response=await hc.post(model_route,json=payload)
                 assert response.status_code in (502,503), (response.status_code,response.text[:240])
                 assert_no_completion(response)
-                assert len(calls)==1, "failed model requests must not invoke MCP"
+                assert calls==expected_calls+["fixture_status"], "failed model requests must not invoke MCP"
                 print(f"Stopped real llama.cpp: HTTP {response.status_code}; no completion/usage or extra MCP calls")
                 # Read the actual access records, not just the client envelope.
                 # This check does not claim OTLP export or billing-ledger behavior.

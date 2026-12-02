@@ -701,6 +701,12 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 			if modelEndpoint != "" {
 				driver.Env = append(driver.Env, "RUNTIME_EXTERNAL_ISSUE_MODEL_TEST=1", "RUNTIME_CODING_MODEL_URL="+modelEndpoint)
 			}
+			var assertToolDenied func()
+			if liveModel {
+				toolEnv, denied := disposableIssueMCPAuthority(t, repo, ref)
+				driver.Env = append(driver.Env, toolEnv...)
+				assertToolDenied = denied
+			}
 			output, err := driver.CombinedOutput()
 			if err != nil || !bytes.Contains(output, []byte("--- PASS: "+issueDriver+" (")) {
 				t.Fatalf("external Issue Temporal probe failed: %v\n%s", err, output)
@@ -740,6 +746,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 				}
 				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
 				if liveModel {
+					toolBinding := verifyIssueMCPReceipt(t, ctx, runtimePool, ref, input, output)
 					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
 					// Revoke the original client in the disposable catalog.
 					// The existing receipt must never act as a substitute
@@ -751,6 +758,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 					if _, err := repo.GetExecutionAuthority(ctx, ref); !errors.Is(err, runpg.ErrCatalogDenied) {
 						t.Fatalf("revoked catalog allowed same-Run continuation: %v", err)
 					}
+					assertToolDenied()
 					var observedDigest string
 					var observedTokens int
 					if err := runtimePool.QueryRow(ctx, "SELECT output_sha256, output_tokens FROM runtime_coding_model_receipts WHERE run_id=$1::uuid", runID).Scan(&observedDigest, &observedTokens); err != nil || observedDigest != digest || observedTokens != tokens {
@@ -783,6 +791,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 						"7:agent.run-intent.accepted")
 					t.Log("ACP_SAME_RUN_POST_MODEL_CATALOG_PASS: original client revoked and restored; historical evidence unchanged")
 					t.Logf("ACP_SAME_RUN_INSTALLED_GOAL_PASS: run_intent_id=%s run_id=%s request_digest=%s status=ACCEPTED", intent.ID, runID, intent.RequestDigest)
+					t.Logf("ACP_SAME_RUN_RUNTIME_MCP_PASS: %s", toolBinding)
 				}
 
 				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
