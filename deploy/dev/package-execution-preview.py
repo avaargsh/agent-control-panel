@@ -40,8 +40,7 @@ def package(runtime, output):
         preview.build_binaries(runtime, root / "bin", env, True)
         if identity(preview.ROOT, env) != acp or identity(runtime, env) != runtime_id:
             raise RuntimeError("package sources changed during build")
-        for name in ("deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
-                     "docs/examples/issue-goal.example.json"):
+        for name in preview.INSTALL_SOURCE_FILES:
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(preview.ROOT / name, dest)

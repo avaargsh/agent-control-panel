@@ -1,8 +1,9 @@
 # ACP / Runtime native application install preview (Linux/amd64)
 
 This archive contains the prebuilt Operations, migration tool, Runtime API,
-Runtime Worker and Goal API/CLI, the native launcher, the development Goal
-database ACL and an example manifest. No Git checkout or Go SDK is needed
+Runtime Worker and Goal API/CLI, read-only Postfault CLI, the native launcher,
+the development Goal database ACL, an example manifest, and the separate
+Head Acceptance database migrations and configuration guide. No Git checkout or Go SDK is needed
 to run the installed applications. It is **not** a self-contained OS image,
 production deployment, signed release, or business execution/dispatch stack.
 
@@ -74,3 +75,32 @@ previews with certificates missing key-usage extensions, strict TLS clients
 may require a fresh state; existing certificates are not silently rewritten. The preview
 does not auto-repair partial initialization or expired certificates. Choose
 a new state directory rather than deleting or reusing shared/production data.
+
+## Optional Postfault verifier (separate authority boundary)
+
+The archive includes `bin/acp-postfault-verify`,
+`docs/implementation/G05-AGENTD-MTLS-CLIENT.md`, and the three SQL files
+under `migrations/head-acceptance/`. They are included in the exact
+SHA256SUMS allowlist. The native launcher does not create the separate
+acceptance database, apply these migrations, start an issuer, grant roles
+or invoke Postfault. An independently trusted operator must provision that
+database, apply 0001, 0002 and 0003 exactly once in order with its owner,
+and configure TLS and the restricted reader LOGIN as documented in the
+included guide. Do not run these files against the preview's ACP, Runtime
+or AgentD source databases. Store all private configuration and keys
+outside the verified install tree; none are bundled.
+
+An invocation without external inputs must fail closed:
+
+```sh
+if bin/acp-postfault-verify; then
+  echo 'unexpected recovery verification' >&2
+  exit 1
+fi
+```
+
+Actual verification requires independent signed binding, current acceptance
+checkpoint, original evidence, configured trust keys, authenticated
+TLS PostgreSQL reader and AgentD mTLS source. This package is not a live
+Guard authorization or a production deployment, and its verification
+success cannot authorize a protected effect or physical release.

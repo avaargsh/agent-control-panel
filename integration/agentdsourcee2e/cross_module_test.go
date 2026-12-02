@@ -542,8 +542,12 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca := realTestCA(t)
-	srv := httptest.NewUnstartedServer(agentd.NewReadOnlyEvidenceHandler(
-		reader, sourcePub, "sandbox.test", readHead))
+	var sourceReads atomic.Int64
+	handler := agentd.NewReadOnlyEvidenceHandler(reader, sourcePub, "sandbox.test", readHead)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceReads.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
 	srv.TLS = &tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, true, "spiffe://sandbox.test/role/agentd-evidence-server")},
 		ClientAuth:   tls.RequireAndVerifyClientCert, ClientCAs: ca.roots,
@@ -557,6 +561,9 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		RootCAs:      ca.roots,
 		Certificates: []tls.Certificate{ca.issue(t, false, clientScope)},
 		MinVersion:   tls.VersionTLS13,
+		// The CLI requires an explicit independently configured server name.
+		// The disposable server leaf is issued for this loopback IP SAN.
+		ServerName: "127.0.0.1",
 	}
 	httpClient := &http.Client{
 		Transport: &http.Transport{TLSClientConfig: credentials.Clone(), Proxy: nil},
@@ -740,5 +747,10 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		}, now); err == nil {
 		t.Fatal("foreign original AttemptID accessed signed source evidence")
 	}
+	verifyIndependentAcceptance(t, ctx, bundle, keys, expected, postfault.HeadAcceptanceHead{
+		InspectCount:   pinned.InspectCount,
+		JournalVersion: pinned.JournalVersion,
+		Digest:         pinned.Digest,
+	}, srv.URL+agentd.EvidenceReadPath, credentials, now, &sourceReads)
 	t.Log("SOURCE_REAL_OS_WAIT_PG16_MTLS_ACP_G05_CONSISTENT; GUARD_ISSUER_PEP_AND_PHYSICAL_RELEASE_NOT_TESTED")
 }
