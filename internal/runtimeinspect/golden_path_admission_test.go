@@ -68,8 +68,8 @@ func admitGoldenPathWithLiveIssuer(t *testing.T, ctx context.Context, pool *pgxp
 	return first
 }
 
-// provisionLiveIssuerCatalog binds the fixture only to an introspected identity.
-func provisionLiveIssuerCatalog(t *testing.T, ctx context.Context, pool *pgxpool.Pool, target runintent.Intent) (*admission.Introspector, string) {
+// mintLiveIssuerBearer obtains and introspects a fresh disposable issuer token.
+func mintLiveIssuerBearer(t *testing.T, ctx context.Context) (*admission.Introspector, string, admission.Identity) {
 	t.Helper()
 	if os.Getenv("ACP_REAL_IDP") != "1" {
 		t.Fatal("Golden Path must use the actual isolated OIDC issuer")
@@ -129,6 +129,14 @@ func provisionLiveIssuerCatalog(t *testing.T, ctx context.Context, pool *pgxpool
 	if err != nil || identity.Issuer != issuer || identity.ClientID != oauthClient || identity.Subject == "" {
 		t.Fatalf("real identity admission binding failed: %v", err)
 	}
+	return auth, issued.Token, identity
+}
+
+// provisionLiveIssuerCatalog binds the fixture only to an introspected identity.
+func provisionLiveIssuerCatalog(t *testing.T, ctx context.Context, pool *pgxpool.Pool, target runintent.Intent) (*admission.Introspector, string) {
+	t.Helper()
+	auth, token, identity := mintLiveIssuerBearer(t, ctx)
+	const oauthClient = "acp-ci-runner"
 	// Test-only catalog provisioning uses verified issuer + subject. The
 	// normal admission policy independently reauthenticates the bearer.
 	for _, row := range []struct {
@@ -146,5 +154,5 @@ func provisionLiveIssuerCatalog(t *testing.T, ctx context.Context, pool *pgxpool
 			t.Fatal(err)
 		}
 	}
-	return auth, issued.Token
+	return auth, token
 }

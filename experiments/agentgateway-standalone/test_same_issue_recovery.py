@@ -9,14 +9,16 @@ import same_issue_recovery as stage
 class SameIssueRecoveryTest(unittest.TestCase):
     def setUp(self):
         self.env = {key: 'fixture' for key in stage.REQUIRED_ENV}
-        for key in stage.BINARY_ENV:
+        for key in (*stage.BINARY_ENV, stage.GOAL_ACL_ENV):
             self.env[key] = '/tmp/' + key
         self.env.update(ACP_DATABASE_URL='postgres://postgres:fixture@127.0.0.1:5432/acp72_disposable?sslmode=disable',
                         ACP_RUNTIME_DATABASE_URL='postgres://postgres:fixture@127.0.0.1:5432/runtime72_disposable?sslmode=disable',
                         ACP_REAL_IDP_ISSUER='https://127.0.0.1:8443/realms/acp-ci',
                         ACP_REAL_IDP_CA='/tmp/fixture-ca.pem', UNRELATED_SECRET='never-forward')
         self.run_id = '12345678-1234-4234-8234-123456789abc'
-        self.output = (f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
+        self.binding = (f'    ACP_SAME_RUN_INSTALLED_GOAL_PASS: run_intent_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa '
+                        f'run_id={self.run_id} request_digest=sha256:{"a"*64} status=ACCEPTED\n')
+        self.output = (self.binding + f'    ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
                        f'    EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run {self.run_id}; one request and receipt; business state unchanged\n'
                        '    Replacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
                        '--- PASS: TestDisposableIssueGoalLostACK (1.00s)\n')
@@ -26,7 +28,7 @@ class SameIssueRecoveryTest(unittest.TestCase):
 
     def test_success_and_minimal_environment(self):
         with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, self.output, '')) as run:
-            self.assertEqual(self.run_stage(), (self.run_id, 19))
+            self.assertEqual(self.run_stage(), (self.run_id, 19, self.binding.strip()))
         self.assertEqual(run.call_args.args[0], ['/tmp/acp.test', '-test.v', '-test.run=^TestDisposableIssueGoalLostACK$'])
         self.assertNotIn('UNRELATED_SECRET', run.call_args.kwargs['env'])
         self.assertEqual(run.call_args.kwargs['env']['ACP_DISPOSABLE_ISSUE_MODEL_URL'], 'http://127.0.0.1:12345/v1/chat/completions')
@@ -37,8 +39,18 @@ class SameIssueRecoveryTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_stage()
 
+    def test_missing_or_mismatched_installed_goal_binding(self):
+        for output in (self.output.replace(self.binding, ''), self.output + self.binding,
+                       self.output.replace(self.binding, self.binding.replace(self.run_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')),
+                       self.output.replace('status=ACCEPTED', 'status=PENDING'),
+                       self.output.replace('sha256:', 'sha512:'),
+                       self.output + '    ACP_SAME_RUN_INSTALLED_GOAL_PASS: malformed\n'):
+            with self.subTest(output=output), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                with self.assertRaisesRegex(RuntimeError, 'installed Goal'):
+                    self.run_stage()
+
     def test_missing_or_nonlocal_fixture_denied(self):
-        for key, value in (('ACP_RUNTIME_DATABASE_URL', 'postgres://localhost:5432/runtime72_disposable'), ('ACP_REAL_IDP_ISSUER', 'https://example.org:8443/realms/acp-ci'), ('ACP_RUNTIME_API_BIN', 'relative'), ('ACP_REAL_RUNNER_SECRET', '')):
+        for key, value in (('ACP_RUNTIME_DATABASE_URL', 'postgres://localhost:5432/runtime72_disposable'), ('ACP_REAL_IDP_ISSUER', 'https://example.org:8443/realms/acp-ci'), ('ACP_RUNTIME_API_BIN', 'relative'), ('ACP_REAL_RUNNER_SECRET', ''), ('ACP_DISPOSABLE_ISSUE_GOAL_API_BIN', ''), (stage.GOAL_ACL_ENV, 'relative')):
             original = self.env[key]
             self.env[key] = value
             with self.subTest(key=key), patch.object(stage.subprocess, 'run') as run:
@@ -100,8 +112,13 @@ class SameIssueRecoveryTest(unittest.TestCase):
                  'committed output tokens=19; no MCP calls')
         mcp = (f'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS: run_id={self.run_id} trace_id={trace_id} '
                'calls=1 scope=synthetic-read-only runtime_dispatch=false')
-        self.assertEqual(stage.verify_gateway_recovery_log(['unrelated', model, mcp]), (self.run_id, trace_id))
+        self.assertEqual(stage.verify_gateway_recovery_log(['unrelated', self.binding.strip(), model, mcp]), (self.run_id, trace_id))
         other = '12345678-1234-4234-8234-123456789abd'
+        for lines in ([model, mcp], [model, self.binding.strip(), mcp],
+                      [self.binding.strip(), self.binding.strip(), model, mcp],
+                      [self.binding.strip().replace(self.run_id, other), model, mcp]):
+            with self.subTest(goal_binding=lines), self.assertRaises(ValueError):
+                stage.verify_gateway_recovery_log(lines)
         for name, lines in (
             ('missing-model', [mcp]),
             ('missing-mcp', [model]),
@@ -118,4 +135,4 @@ class SameIssueRecoveryTest(unittest.TestCase):
             ('unrecognized-suffix', [model, mcp+' extra']),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                stage.verify_gateway_recovery_log(lines)
+                stage.verify_gateway_recovery_log([self.binding.strip(), *lines])

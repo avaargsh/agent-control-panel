@@ -5,12 +5,12 @@ import os
 import pathlib
 import subprocess
 
-from same_issue_recovery import BINARY_ENV, validate_database_urls
+from same_issue_recovery import BINARY_ENV, GOAL_ACL_ENV, validate_database_urls
 
 ISSUER_BLOB = "3b1fb44c4335b69a9a6caa9e5a340e01bf46ae61"
 BOUNDARY = 'if [[ "$mode" == golden-path ]]; then'
 HOST = "https://localhost:8443"
-ASSET_ENV = (*BINARY_ENV, 'ACP_RECOVERY_PYTHON', 'ACP_RECOVERY_GATEWAY',
+ASSET_ENV = (*BINARY_ENV, GOAL_ACL_ENV, 'ACP_RECOVERY_PYTHON', 'ACP_RECOVERY_GATEWAY',
              'ACP_RECOVERY_LLAMA_SERVER', 'ACP_RECOVERY_WEIGHTS', 'ACP_RECOVERY_TEST_BIN')
 TAIL = r'''# Keep the pinned disposable issuer alive throughout the native smoke.
 # The issuer's existing EXIT trap removes its own root and container.
@@ -45,7 +45,7 @@ def launch_environment(source_env, assets):
     for key in ASSET_ENV:
         raw = assets.get(key, '')
         path = pathlib.Path(raw)
-        access = os.R_OK if key == 'ACP_RECOVERY_WEIGHTS' else os.X_OK
+        access = os.R_OK if key in ('ACP_RECOVERY_WEIGHTS', GOAL_ACL_ENV) else os.X_OK
         if not path.is_absolute() or not path.is_file() or not os.access(path, access):
             raise ValueError(f'{key} requires an absolute accessible fixture file')
         env[key] = raw

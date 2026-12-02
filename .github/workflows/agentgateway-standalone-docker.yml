@@ -159,11 +159,22 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Compile exact ACP Issue test binary
+      - name: Compile exact ACP Issue test binary and release Goal executables
         run: |
           set -euo pipefail
           test "$(go env GOVERSION)" = 'go1.27.4'
           go test -race -c -o "$RUNNER_TEMP/same-issue-acp.test" ./internal/runtimeinspect
+          install_dir="$RUNNER_TEMP/same-issue-goal/bin"
+          mkdir -p "$install_dir"
+          git worktree add --detach "$RUNNER_TEMP/same-issue-goal-source" "$(git rev-parse HEAD)"
+          cd "$RUNNER_TEMP/same-issue-goal-source"
+          for command in acp-goal-api acp-goal; do
+            CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$install_dir/$command" "./cmd/$command"
+            metadata="$(go version -m "$install_dir/$command")"
+            grep -Fxq $'\tbuild\tvcs.revision='"$(git rev-parse HEAD)" <<<"$metadata"
+            grep -Fxq $'\tbuild\tvcs.modified=false' <<<"$metadata"
+            grep -Fxq $'\tbuild\tCGO_ENABLED=0' <<<"$metadata"
+          done
       - name: Live disposable issuer and same-Run native model recovery
         env:
           ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp72_disposable?sslmode=disable
@@ -175,6 +186,9 @@ jobs:
           export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/same-issue-runtime-api"
           export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN="$RUNNER_TEMP/same-issue-runtime.test"
           export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$lab/temporal"
+          export ACP_DISPOSABLE_ISSUE_GOAL_API_BIN="$RUNNER_TEMP/same-issue-goal/bin/acp-goal-api"
+          export ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN="$RUNNER_TEMP/same-issue-goal/bin/acp-goal"
+          export ACP_DISPOSABLE_ISSUE_GOAL_ROLE_SQL="$PWD/deploy/dev/goal-db-role.sql"
           export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
           export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
           export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"

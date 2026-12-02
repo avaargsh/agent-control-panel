@@ -165,7 +165,7 @@ mcp:
             if acp_issue_test_bin is not None:
                 # Before diagnostic model traffic, use the existing ACP Issue
                 # admission and its Runtime driver while this Gateway is live.
-                run_id, committed_tokens = await asyncio.to_thread(
+                run_id, committed_tokens, goal_binding = await asyncio.to_thread(
                     same_issue_recovery.run_same_issue, acp_issue_test_bin,
                     f"http://127.0.0.1:{port}/v1/chat/completions", os.environ)
                 async with asyncio.timeout(5):
@@ -174,6 +174,7 @@ mcp:
                     ):
                         await asyncio.sleep(.1)
                 assert calls==[], "same-Run model stage must not call MCP"
+                print(goal_binding)
                 print(f"ACP_SAME_RUN_GATEWAY_RECOVERY_PASS: {run_id}; one model request; committed output tokens={committed_tokens}; no MCP calls")
                 # Only after the recovered Run and independent model record
                 # agree, derive the existing diagnostic trace for the next

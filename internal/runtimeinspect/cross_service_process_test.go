@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avaargsh/agent-control-panel/internal/goalhttp"
 	"github.com/avaargsh/agent-control-panel/internal/runintent"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -204,8 +205,9 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var goalProcess *disposableGoalProcess
 	if issueGoal && !syntheticModel {
-		intent, input = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
+		intent, input, goalProcess = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
 	} else if golden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
 	} else {
@@ -759,6 +761,14 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 						t.Fatalf("disposable post-model membership restoration failed: %v", err)
 					}
 					requireSameIssueExecutionCatalog(t, ctx, repo, ref, intent)
+					if goalProcess == nil {
+						t.Fatal("installed Goal process missing from live model recovery")
+					}
+					goalProcess.refresh()
+					statusReceipt := goalProcess.cli("status", goalhttp.StatusPath, "--hold-record", goalProcess.hold)
+					if statusReceipt.Schema != goalhttp.StatusVersion || statusReceipt.ID != intent.ID || statusReceipt.Digest != intent.RequestDigest || statusReceipt.Status != runintent.Accepted {
+						t.Fatal("installed Goal CLI did not read the original recovered ACP intent")
+					}
 					after, err := repo.Get(ctx, intent.TenantID, intent.ID)
 					if err != nil || after != stored || assertOne() != runID {
 						t.Fatalf("catalog recheck changed recovered admission: %v", err)
@@ -772,7 +782,9 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 						"6:agent.run-intent.reconciling",
 						"7:agent.run-intent.accepted")
 					t.Log("ACP_SAME_RUN_POST_MODEL_CATALOG_PASS: original client revoked and restored; historical evidence unchanged")
+					t.Logf("ACP_SAME_RUN_INSTALLED_GOAL_PASS: run_intent_id=%s run_id=%s request_digest=%s status=ACCEPTED", intent.ID, runID, intent.RequestDigest)
 				}
+
 				t.Logf("ACP_SAME_RUN_MODEL_RECOVERY_PASS: %s", runID)
 			}
 			t.Logf("same-Run disposable Temporal probe:\n%s", output)

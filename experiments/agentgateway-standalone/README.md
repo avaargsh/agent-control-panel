@@ -125,7 +125,7 @@ python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$lab" -
 ```
 
 The separate native Worker gate uses the same preparer without `--with-temporal`.
-After the two pinned Go builds, export the absolute paths and dedicated
+After the pinned Runtime build and exact ACP test + Goal release builds, export the absolute paths and dedicated
 database DSNs (do not use live or shared databases):
 
 ```sh
@@ -133,6 +133,9 @@ export ACP_RUNTIME_API_BIN=/absolute/same-issue-runtime-api
 export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN=/absolute/same-issue-runtime.test
 export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$lab/temporal"
 export ACP_RECOVERY_TEST_BIN=/absolute/same-issue-acp.test
+export ACP_DISPOSABLE_ISSUE_GOAL_API_BIN=/absolute/bin/acp-goal-api
+export ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN=/absolute/bin/acp-goal
+export ACP_DISPOSABLE_ISSUE_GOAL_ROLE_SQL="$PWD/deploy/dev/goal-db-role.sql"
 export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
 export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
 export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"
@@ -150,9 +153,12 @@ database names before starting the issuer, rejects remote Docker contexts and
 derives PGTEST_DSN from the ACP database. It ignores unrelated inherited
 environment secrets. The reused issuer fixture creates and cleans up its own
 temporary Keycloak instance; the existing smoke verifies a real CPU model,
+actual Goal API/CLI subprocesses with the restricted preview role (prepare, submit, exact replay, revoked membership denial, and status after recovery),
 Runtime recovery and a separate synthetic read-only MCP request with the same
 diagnostic trace. Require the **`ACP_SAME_RUN_GATEWAY_MCP_TRACE_LOG_PASS`**
-marker and exit zero. This is a single acceptance entry point, not a persistent
+marker, the bound **`ACP_SAME_RUN_INSTALLED_GOAL_PASS`** marker, and exit zero.
+The status receipt is ACP ACCEPTED, not a terminal business result. The dispatch
+remains a test-only driver; no production dispatcher is enabled. This is a single acceptance entry point, not a persistent
 Agent installation, real business MCP dispatch, or production authorization.
 The databases belong to the operator; the launcher never drops them.
 

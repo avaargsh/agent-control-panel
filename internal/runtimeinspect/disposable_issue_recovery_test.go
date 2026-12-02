@@ -69,7 +69,7 @@ func requireEmptyIssueRecoveryDatabase(t *testing.T, ctx context.Context, dsn, n
 	}
 }
 
-func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo *runpg.Repository, fixture runintent.Intent) (runintent.Intent, []byte) {
+func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo *runpg.Repository, fixture runintent.Intent) (runintent.Intent, []byte, *disposableGoalProcess) {
 	t.Helper()
 	const issueURL = "https://github.com/avaargsh/tmp/issues/1"
 	const rootSHA = "c40b13960956eab74c5061e1cac8887194a70d3f"
@@ -102,33 +102,42 @@ func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	auth, token := provisionLiveIssuerCatalog(t, ctx, pool, fixture)
-	factory, err := goalhttp.NewCatalogGoalServiceFactory(repo, auth)
-	if err != nil {
-		t.Fatal(err)
+	var process *disposableGoalProcess
+	var base string
+	var client *http.Client
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL") != "" {
+		process = startDisposableGoalProcess(t, ctx, manifest, raw, body, token)
+		base, client = process.url, process.client
+	} else {
+		factory, err := goalhttp.NewCatalogGoalServiceFactory(repo, auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := admission.NewTrustedGitHubIssueVerifier(public, admission.TrustedGitHubIssuePolicy{
+			Target:     admission.Target{TenantID: target.TenantID, ProjectID: target.ProjectID, AgentID: target.AgentID, ReleaseID: target.ReleaseID, SessionID: target.SessionID},
+			Repository: "avaargsh/tmp", TargetBranch: manifest.TargetBranch, AcceptanceRulesDigest: manifest.AcceptanceRulesDigest, MaxBudget: manifest.Budget,
+			RequireProtectedBranch: false, // this disposable repository is unprotected; never an authorization signal
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler, err := goalhttp.NewHandler(factory, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		base, client = server.URL, server.Client()
 	}
-	source, err := admission.NewTrustedGitHubIssueVerifier(public, admission.TrustedGitHubIssuePolicy{
-		Target:     admission.Target{TenantID: target.TenantID, ProjectID: target.ProjectID, AgentID: target.AgentID, ReleaseID: target.ReleaseID, SessionID: target.SessionID},
-		Repository: "avaargsh/tmp", TargetBranch: manifest.TargetBranch, AcceptanceRulesDigest: manifest.AcceptanceRulesDigest, MaxBudget: manifest.Budget,
-		RequireProtectedBranch: false, // this disposable repository is unprotected; never an authorization signal
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err := goalhttp.NewHandler(factory, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewTLSServer(handler)
-	defer server.Close()
 	submit := func(want int, created bool) string {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+goalhttp.SubmitPath, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+goalhttp.SubmitPath, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
-		res, err := server.Client().Do(req)
+		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,13 +148,7 @@ func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool
 		if want == http.StatusForbidden {
 			return ""
 		}
-		var receipt struct {
-			Schema  string           `json:"schema"`
-			ID      string           `json:"run_intent_id"`
-			Digest  string           `json:"request_digest"`
-			Status  runintent.Status `json:"status"`
-			Created bool             `json:"created"`
-		}
+		var receipt issueGoalReceipt
 		if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&receipt); err != nil ||
 			receipt.Schema != goalhttp.AcceptanceVersion || receipt.ID == "" || receipt.Digest != prepared.RequestDigest ||
 			receipt.Status != runintent.Pending || receipt.Created != created {
@@ -153,9 +156,22 @@ func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool
 		}
 		return receipt.ID
 	}
-	id := submit(http.StatusCreated, true)
-	if replay := submit(http.StatusOK, false); replay != id {
-		t.Fatal("exact live Issue replay changed RunIntent")
+	var id string
+	if process != nil {
+		first := process.cli("submit", goalhttp.SubmitPath, "--hold-record", process.hold)
+		replay := process.cli("submit", goalhttp.SubmitPath)
+		if first.Schema != goalhttp.AcceptanceVersion || first.ID == "" || first.Digest != prepared.RequestDigest ||
+			first.Status != runintent.Pending || !first.Created ||
+			replay.Schema != first.Schema || replay.ID != first.ID || replay.Digest != first.Digest ||
+			replay.Status != first.Status || replay.Created {
+			t.Fatal("installed Goal CLI admission or exact replay differs from prepared intent")
+		}
+		id = first.ID
+	} else {
+		id = submit(http.StatusCreated, true)
+		if replay := submit(http.StatusOK, false); replay != id {
+			t.Fatal("exact live Issue replay changed RunIntent")
+		}
 	}
 	setMembership := func(enabled bool) {
 		t.Helper()
@@ -181,7 +197,7 @@ func admitDisposableGitHubIssue(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatalf("live Issue execution input differs from persisted input: %v", err)
 	}
 	t.Log("live GitHub Issue + HTTPS Keycloak GoalSubmit: created, replayed same receipt, denied revoked membership")
-	return intent, persisted
+	return intent, persisted, process
 }
 
 // Model execution is opt-in and restricted to the existing disposable

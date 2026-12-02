@@ -7,11 +7,16 @@ import sys
 from urllib.parse import urlsplit
 
 BINARY_ENV = ('ACP_RUNTIME_API_BIN', 'ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN',
-              'ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI')
-REQUIRED_ENV = (*BINARY_ENV, 'ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL',
+              'ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI', 'ACP_DISPOSABLE_ISSUE_GOAL_API_BIN',
+              'ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN')
+GOAL_ACL_ENV = 'ACP_DISPOSABLE_ISSUE_GOAL_ROLE_SQL'
+REQUIRED_ENV = (*BINARY_ENV, GOAL_ACL_ENV, 'ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL',
                 'ACP_REAL_IDP_ISSUER', 'ACP_REAL_IDP_CA', 'ACP_REAL_RUNNER_SECRET',
                 'ACP_REAL_IDP_SECRET')
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+GOAL_PREFIX = 'ACP_SAME_RUN_INSTALLED_GOAL_PASS:'
+GOAL_BINDING = re.compile(
+    rf'{GOAL_PREFIX} run_intent_id=({UUID}) run_id=({UUID}) request_digest=sha256:[0-9a-f]{{64}} status=ACCEPTED')
 
 
 def diagnostic_trace_id(run_id):
@@ -28,9 +33,10 @@ def verify_gateway_recovery_log(lines):
     """Require the actual recovery and diagnostic MCP markers to bind one Run."""
     model_prefix = 'ACP_SAME_RUN_GATEWAY_RECOVERY_PASS:'
     mcp_prefix = 'ACP_SAME_RUN_GATEWAY_MCP_TRACE_PASS:'
+    goal = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(GOAL_PREFIX)]
     model = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(model_prefix)]
     mcp = [(index, line) for index, line in enumerate(lines) if line.lstrip().startswith(mcp_prefix)]
-    if len(model) != 1 or len(mcp) != 1 or model[0][0] >= mcp[0][0]:
+    if len(goal) != 1 or len(model) != 1 or len(mcp) != 1 or not goal[0][0] < model[0][0] < mcp[0][0]:
         raise ValueError('missing, duplicate or out-of-order same-Run Gateway evidence')
     recovered = re.fullmatch(
         rf'{model_prefix} ({UUID}); one model request; committed output tokens=([1-9]|1[0-9]|2[0-4]); no MCP calls',
@@ -38,7 +44,9 @@ def verify_gateway_recovery_log(lines):
     correlated = re.fullmatch(
         rf'{mcp_prefix} run_id=({UUID}) trace_id=([0-9a-f]{{32}}) calls=1 scope=synthetic-read-only runtime_dispatch=false',
         mcp[0][1])
-    if (recovered is None or correlated is None
+    binding = GOAL_BINDING.fullmatch(goal[0][1])
+    if (binding is None or recovered is None or correlated is None
+            or binding[2] != recovered[1]
             or correlated[1] != recovered[1]
             or correlated[2] != diagnostic_trace_id(recovered[1]).hex()):
         raise ValueError('same-Run Gateway evidence is malformed or mismatched')
@@ -54,6 +62,7 @@ def failure_stage(output):
         ('actual issuer token creation failed', 'ISSUER_TOKEN'),
         ('real identity admission binding failed', 'ISSUER_IDENTITY'),
         ('GoalSubmit HTTP', 'GOAL_SUBMIT'),
+        ('installed Goal', 'INSTALLED_GOAL'),
         ('external Issue Temporal probe failed', 'RUNTIME_RECOVERY'),
     )
     for line in output.splitlines():
@@ -92,7 +101,7 @@ def validate_database_urls(source_env):
 def run_same_issue(binary, endpoint, source_env):
     if not binary.is_absolute() or any(not source_env.get(key) for key in REQUIRED_ENV):
         raise ValueError('same-Run stage requires the preprovisioned disposable fixture')
-    if any(not pathlib.Path(source_env[key]).is_absolute() for key in (*BINARY_ENV, 'ACP_REAL_IDP_CA')):
+    if any(not pathlib.Path(source_env[key]).is_absolute() for key in (*BINARY_ENV, GOAL_ACL_ENV, 'ACP_REAL_IDP_CA')):
         raise ValueError('same-Run fixture paths must be absolute')
     validate_database_urls(source_env)
     issuer = urlsplit(source_env['ACP_REAL_IDP_ISSUER'])
@@ -119,10 +128,15 @@ def run_same_issue(binary, endpoint, source_env):
     runtime = re.findall(rf'\bEXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run ({UUID}); one request and receipt; business state unchanged\s*$', output, re.MULTILINE)
     if len(acp) != 1 or runtime != acp:
         raise RuntimeError('missing or conflicting same-Run identities')
+    # An old owner-backed in-process admission PASS is not sufficient.
+    installed = re.findall(r'\bACP_SAME_RUN_INSTALLED_GOAL_PASS:[^\n]*', output)
+    binding = GOAL_BINDING.fullmatch(installed[0]) if len(installed) == 1 else None
+    if binding is None or binding[2] != acp[0]:
+        raise RuntimeError('missing or conflicting installed Goal recovery binding')
     counts = re.findall(r'Replacement Worker reused one durable v20 model receipt \(([1-9][0-9]?) generated tokens\); business Run remains QUEUED\.', output)
     if len(counts) != 1 or not 1 <= int(counts[0]) <= 24:
         raise RuntimeError('missing or invalid committed receipt token count')
-    return acp[0], int(counts[0])
+    return acp[0], int(counts[0]), binding[0]
 
 
 def single_model_record(lines, committed_tokens):
