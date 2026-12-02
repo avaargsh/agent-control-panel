@@ -55,11 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/g05-head-acceptance-checkpoint.log"
-          go test -race -count=1 -v -run '^TestHeadAcceptanceRequiresExactIndependentCheckpoint        run: go vet ./internal/postfault
- ./cmd/acp-postfault-verify | tee "$log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceRequiresExactIndependentCheckpoint$' ./cmd/acp-postfault-verify | tee "$log"
           grep -Fq -- '--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint ' "$log"
           for scenario in older_revision newer_unaccepted_revision same_revision_equivocation; do
             grep -Fq -- "--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint/$scenario " "$log"
           done
       - name: Vet consumer
-        run: go vet ./internal/postfault
+        run: go vet ./internal/postfault ./cmd/acp-postfault-verify

@@ -289,7 +289,15 @@ jobs:
           set -euo pipefail
           test -n "$PGTEST_DSN"
           log="$RUNNER_TEMP/acp-g05-head-ledger.log"
-          go test -race -count=1 -v -run '^TestHeadAcceptanceLedgerPostgresCASAndRevocation        run: go test -race -count=1 ./...
+          go test -race -count=1 -v -run '^TestHeadAcceptanceLedgerPostgresCASAndRevocation$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
+          grep -Fq 'ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
+      - name: Race-enabled tests
+        run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
       # Security approval additionally needs the literal immutable PR source:
       # do not pass synthetic-merge tests off as source HEAD evidence.
