@@ -517,7 +517,7 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 			ExpiresAt string             `json:"expires_at"`
 		}{
 			Schema: "acp.agentd-pinned-head-grant/v1", Ref: original, Head: head,
-			IssuedAt: now.Add(-time.Second).Format(time.RFC3339Nano),
+			IssuedAt:  now.Add(-time.Second).Format(time.RFC3339Nano),
 			ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano),
 		})
 		if err != nil {
