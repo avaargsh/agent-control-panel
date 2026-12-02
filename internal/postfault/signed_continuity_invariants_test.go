@@ -44,3 +44,35 @@ func TestPostfaultRejectsPreFaultUnknownWithTerminalReceipt(t *testing.T) {
 		t.Fatal("pre-fault UNKNOWN with preexisting terminal exit receipt was accepted")
 	}
 }
+
+func TestPostfaultSignedSentinelPathCanonical(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		ok   bool
+	}{
+		{"dot_only", ".", false},
+		{"leading_dot", "./sentinel", false},
+		{"nested_dot", "sub/./sentinel", false},
+		{"duplicate_separator", "sub//sentinel", false},
+		{"trailing_separator", "sentinel/", false},
+		{"absolute", "/sentinel", false},
+		{"parent_escape", "../sentinel", false},
+		{"backslash", "sub\\sentinel", false},
+		{"empty", "", false},
+		{"canonical_hidden_file", ".acp-continuity", true},
+		{"canonical_nested_file", "sub/sentinel", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, keys, signers, now := fixtureRecoveryBundle(t)
+			for _, phase := range []string{"before_fault", "after_recovery"} {
+				mutateReport(t, &b, signers, "sandbox", phase, func(o *Observation) {
+					o.Sandbox.SentinelPath = tc.path
+				})
+			}
+			if err := Verify(b, keys, now); (err == nil) != tc.ok {
+				t.Fatalf("signed sentinel path acceptance = %v, want %v", err == nil, tc.ok)
+			}
+		})
+	}
+}
