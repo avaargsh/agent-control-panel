@@ -84,6 +84,7 @@ jobs:
           grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
           grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
           grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
+          grep -Fq 'ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied' "$log"
       - name: Vet shared verifier and CLI
         run: go vet ./internal/postfault ./cmd/acp-postfault-verify
       - name: Exact-source candidate evidence only

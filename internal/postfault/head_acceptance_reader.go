@@ -2,6 +2,9 @@ package postfault
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -70,4 +73,64 @@ func (r *HeadAcceptanceReader) Current(ctx context.Context, binding HeadAcceptan
 		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
 	}
 	return row.checkpoint, nil
+}
+
+// VerifyCurrentAcceptance brackets a TRUSTED read-only source verification
+// with independent checkpoint reads. The caller must provision the reader,
+// keys, binding, clock and callback independently of any model or source
+// response. The callback is not a permission grant or an executor. This
+// checks the exact checkpoint twice, not an atomic lease: revocation after
+// the last read remains possible and must be checked by the effect owner.
+func (r *HeadAcceptanceReader) VerifyCurrentAcceptance(ctx context.Context, raw []byte,
+	binding HeadAcceptanceBinding, acceptor ed25519.PublicKey, keys map[string]ed25519.PublicKey,
+	now time.Time, verifySource func(context.Context, time.Time) error) error {
+	if ctx == nil || ctx.Err() != nil || now.IsZero() || verifySource == nil {
+		return ErrHeadAcceptance
+	}
+	started := time.Now()
+	current, err := r.Current(ctx, binding)
+	if err != nil {
+		return ErrHeadAcceptance
+	}
+	if err := VerifyHeadAcceptanceAtCheckpoint(raw, binding, acceptor, keys, now.Add(time.Since(started)), current); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := verifySource(ctx, now.Add(time.Since(started))); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ErrHeadAcceptance
+	}
+	latest, err := r.Current(ctx, binding)
+	if err != nil || latest != current || ctx.Err() != nil {
+		return ErrHeadAcceptance
+	}
+	return VerifyHeadAcceptanceAtCheckpoint(raw, binding, acceptor, keys, now.Add(time.Since(started)), latest)
+}
+
+// VerifyAcceptedAgentDRecovery is the concrete read-only recovery consumer.
+// It uses the existing canonical AgentD mTLS verifier, not a second parser
+// or a new dispatch path. The operator-provisioned independent Reader is
+// mandatory. This candidate is not connected to the CLI or a deployed issuer.
+func (r *HeadAcceptanceReader) VerifyAcceptedAgentDRecovery(ctx context.Context,
+	raw []byte, binding HeadAcceptanceBinding, acceptor ed25519.PublicKey,
+	keys map[string]ed25519.PublicKey, endpoint string, credentials *tls.Config,
+	bundle Bundle, now time.Time) error {
+	if bundle.Subject != binding.Subject || bundle.Fault.ID != binding.FaultID ||
+		!bundle.Fault.At.Equal(binding.FaultAt) || binding.AgentDRef == nil || binding.AgentDHead == nil {
+		return ErrHeadAcceptance
+	}
+	return r.VerifyCurrentAcceptance(ctx, raw, binding, acceptor, keys, now,
+		func(sourceCtx context.Context, at time.Time) error {
+			return FetchAndVerifyAgentDEvidence(sourceCtx, endpoint, credentials, bundle, keys,
+				ExpectedAgentDWait{Ref: *binding.AgentDRef, GuardOperationID: binding.AgentDGuardOperationID},
+				TrustedAgentDInspectHead{
+					InspectCount:   binding.AgentDHead.InspectCount,
+					JournalVersion: binding.AgentDHead.JournalVersion,
+					Digest:         binding.AgentDHead.Digest,
+				}, at)
+		})
 }
