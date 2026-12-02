@@ -7,6 +7,9 @@ on:
       - 'Makefile'
       - '.github/workflows/acp-dev-compose.yml'
       - 'deploy/dev/**'
+      - 'scripts/test-real-oidc-admission.sh'
+      - 'cmd/acp-goal/**'
+      - 'cmd/acp-goal-api/**'
       - 'experiments/agentgateway-standalone/prepare_native_assets.py'
       - 'cmd/acp-devctl/**'
       - 'cmd/agent-control-panel/**'
@@ -169,3 +172,11 @@ jobs:
           done
           cmp "$RUNNER_TEMP/acp-native-preview-1.log.ledger" "$RUNNER_TEMP/acp-native-preview-2.log.ledger"
           echo ACP_EXECUTION_PREVIEW_RESTART_PASS
+      - name: Verify opt-in native Goal API against the real disposable issuer
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACP_PREVIEW_RUNTIME_SOURCE="$PWD/../runtime-source"
+          export ACP_PREVIEW_STATE="$RUNNER_TEMP/acp-execution-preview"
+          bash scripts/test-real-oidc-admission.sh native-preview

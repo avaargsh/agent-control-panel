@@ -45,8 +45,10 @@ For an explicit, non-Docker preview of the real Runtime API and Temporal Worker
 alongside private PostgreSQL and Operations, follow the
 [native execution preview guide](deploy/dev/README.md#native-execution-infrastructure-preview).
 One foreground command builds, migrates, starts and probes the components; it
-retains its own development state on shutdown. Goal admission, model egress
-and protected effects remain disabled.
+retains its own development state on shutdown. Goal admission is disabled by
+default; explicitly enable the existing non-dispatch Goal API with an operator
+supplied trusted OAuth issuer and catalog. Model egress and protected effects
+remain disabled.
 
 ### Try the prebuilt offline preview (Linux AMD64)
 

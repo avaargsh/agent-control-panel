@@ -12,6 +12,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +21,33 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_SHA = "91bac8d1ce66ab253107e36a5e07a78a679be29f"
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 QUEUE = "agent-runtime-v1"
+
+# Reuse the Goal host's existing operator contract. The preview owns listener,
+# TLS, DB selection and environment; no caller-supplied DSN or test token.
+GOAL_SETTINGS = (
+    "OAUTH_CA_FILE", "OAUTH_ENDPOINT", "OAUTH_ISSUER", "OAUTH_AUDIENCE",
+    "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET_FILE", "TENANT_ID", "PROJECT_ID",
+    "AGENT_ID", "RELEASE_ID", "SESSION_ID", "GITHUB_REPOSITORY", "TARGET_BRANCH",
+    "RULES_DIGEST", "MAX_TOKENS", "MAX_RUNTIME_SECONDS", "MAX_SANDBOX_SECONDS",
+)
+
+
+def goal_settings():
+    keys = ["ACP_GOAL_" + setting for setting in GOAL_SETTINGS]
+    settings = {key: os.environ[key] for key in keys if os.environ.get(key)}
+    if len(settings) != len(keys):
+        raise RuntimeError("missing required Goal setting: " + ", ".join(k for k in keys if k not in settings))
+    for key in ("ACP_GOAL_OAUTH_CA_FILE", "ACP_GOAL_OAUTH_CLIENT_SECRET_FILE"):
+        if not Path(settings[key]).is_absolute():
+            raise RuntimeError(f"{key} must be an absolute file path")
+    override = os.environ.get("ACP_GOAL_ALLOW_UNPROTECTED_TEST_BRANCH", "")
+    if override not in ("", "true"):
+        raise RuntimeError("invalid explicit development branch override")
+    if override:
+        settings["ACP_GOAL_ALLOW_UNPROTECTED_TEST_BRANCH"] = override
+    settings["ACP_GOAL_ENV"] = "development"
+    return settings
+
 
 
 def clean_env():
@@ -60,14 +88,26 @@ def port():
         return sock.getsockname()[1]
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def loopback_client(context=None):
+    handlers = [urllib.request.ProxyHandler({}), NoRedirect()]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers)
+
+
 class Preview:
-    def __init__(self, state, runtime):
-        self.state, self.runtime = state, runtime
+    def __init__(self, state, runtime, goal=None):
+        self.state, self.runtime, self.goal = state, runtime, goal
         self.env = clean_env()
         self.children = []
-        self.pg_port, self.temporal_port, self.runtime_port, self.ops_port = (
-            port() for _ in range(4))
-        if len({self.pg_port, self.temporal_port, self.runtime_port, self.ops_port}) != 4:
+        self.pg_port, self.temporal_port, self.runtime_port, self.ops_port, self.goal_port = (
+            port() for _ in range(5))
+        if len({self.pg_port, self.temporal_port, self.runtime_port, self.ops_port, self.goal_port}) != 5:
             raise RuntimeError("temporary port collision; retry")
 
     def command(self, args, **kwargs):
@@ -129,12 +169,15 @@ class Preview:
             raise RuntimeError("preview requires the pinned Go 1.27.4 toolchain")
         bin_dir = self.state / "bin"
         bin_dir.mkdir(exist_ok=True)
-        for cwd, target, output in (
+        targets = [
             (ROOT, "agent-control-panel", "operations"),
             (ROOT, "acp-devctl", "acp-devctl"),
             (self.runtime, "acp-api", "runtime-api"),
             (self.runtime, "worker", "runtime-worker"),
-        ):
+        ]
+        if self.goal:
+            targets.extend((ROOT, name, name) for name in ("acp-goal-api", "acp-goal"))
+        for cwd, target, output in targets:
             print(f"Building {output}...", flush=True)
             self.command(["go", "build", "-trimpath", "-o", str(bin_dir / output),
                           f"./cmd/{target}"], cwd=cwd, timeout=600)
@@ -160,6 +203,46 @@ class Preview:
         # No ACP client credential is issued: the Runtime API stays inaccessible.
         (state / "ca.key").unlink()
 
+    def start_goal(self):
+        s = self.state
+        cert, key = s / "goal-server.crt", s / "goal-server.key"
+        if not cert.exists() and not key.exists():
+            self.command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                          "-subj", "/CN=ACP Goal development preview", "-days", "30",
+                          "-addext", "subjectAltName=IP:127.0.0.1",
+                          "-addext", "extendedKeyUsage=serverAuth",
+                          "-keyout", str(key), "-out", str(cert)])
+        if not cert.is_file() or not key.is_file():
+            raise RuntimeError("Goal TLS files incomplete; use a fresh preview state")
+        address = f"127.0.0.1:{self.goal_port}"
+        url = f"https://{address}"
+        context = ssl.create_default_context(cafile=str(cert))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        # This is the isolated development bootstrap owner, never a production
+        # service role. A per-launch file avoids persisting a stale port/DSN.
+        password = (s / "acp-password").read_text().strip()
+        with tempfile.TemporaryDirectory(prefix="goal-config-", dir=s) as directory:
+            dsn = Path(directory) / "dsn"
+            private_text(dsn, f"postgres://acp_dev:{password}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable")
+            self.spawn("goal-api", [str(s / "bin/acp-goal-api")], {
+                **self.goal, "ACP_GOAL_LISTEN_ADDR": address,
+                "ACP_GOAL_TLS_CERT_FILE": str(cert), "ACP_GOAL_TLS_KEY_FILE": str(key),
+                "ACP_GOAL_PG_DSN_FILE": str(dsn)})
+
+            def denied():
+                request = urllib.request.Request(url + "/api/v1/goals:submit", data=b"{}",
+                                                 headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    loopback_client(context).open(request, timeout=2).close()
+                except urllib.error.HTTPError as exc:
+                    with exc:
+                        return exc.code == 401 and exc.headers.get("WWW-Authenticate") == 'Bearer realm="acp-goal"'
+                return False
+
+            self.wait("Goal API unauthenticated rejection", denied)
+        print(f"ACP_GOAL_PREVIEW_READY url={url} ca={cert} postgres=127.0.0.1:{self.pg_port} "
+              "catalog_bootstrap=false oauth_probed=false dispatch=false", flush=True)
+
     def start(self, fresh):
         s = self.state
         if fresh:
@@ -183,6 +266,8 @@ class Preview:
         run([str(s / "bin/acp-devctl"), "migrate"], env={
             **self.env, "ACP_DEV_PG_ADDRESS": f"127.0.0.1:{self.pg_port}",
             "ACP_DEV_PG_PASSWORD_FILE": str(s / "acp-password")}, timeout=60)
+        if self.goal:
+            self.start_goal()
         dsn = f"postgres://runtime_dev:{pw}@127.0.0.1:{self.pg_port}/runtime_dev?sslmode=disable"
         self.spawn("runtime-api", [str(s / "bin/runtime-api")], {
             "RUNTIME_DATABASE_URL": dsn,
@@ -193,8 +278,7 @@ class Preview:
             context = ssl.create_default_context(cafile=str(s / "ca.crt"))
             context.minimum_version = ssl.TLSVersion.TLSv1_3
             try:
-                urllib.request.urlopen(f"https://127.0.0.1:{self.runtime_port}/", context=context,
-                                       timeout=2).close()
+                loopback_client(context).open(f"https://127.0.0.1:{self.runtime_port}/", timeout=2).close()
             except urllib.error.URLError as exc:
                 return isinstance(exc.reason, ssl.SSLError) and "CERTIFICATE_REQUIRED" in str(exc.reason)
             except ssl.SSLError as exc:
@@ -220,7 +304,7 @@ class Preview:
                    {"LISTEN_ADDR": f"127.0.0.1:{self.ops_port}"})
         url = f"http://127.0.0.1:{self.ops_port}"
         def ops_ready():
-            with urllib.request.urlopen(url + "/readyz", timeout=2) as response:
+            with loopback_client().open(url + "/readyz", timeout=2) as response:
                 return response.read(16).strip() == b"ready"
         self.wait("Operations", ops_ready)
         acp = self.psql("acp_dev", "SELECT row_to_json(m) FROM schema_migrations m ORDER BY version;")
@@ -235,7 +319,8 @@ class Preview:
         print(f"ACP_EXECUTION_PREVIEW_LEDGER sha256={ledger}", flush=True)
         print(f"ACP_EXECUTION_PREVIEW_READY operations={url}/operations "
               f"temporal={address} runtime=127.0.0.1:{self.runtime_port} "
-              "admission=false model_egress=false protected_effects=false", flush=True)
+              f"admission={'opt-in' if self.goal else 'false'} "
+              "model_egress=false protected_effects=false", flush=True)
 
 
 def interrupted(*_):
@@ -247,7 +332,13 @@ def main():
     parser.add_argument("--state", type=Path, required=True, help="private new or initialized preview directory")
     parser.add_argument("--runtime-source", type=Path, required=True, help=f"clean Runtime checkout at {RUNTIME_SHA}")
     parser.add_argument("--check", action="store_true", help="verify startup and stop; preserve state")
+    parser.add_argument("--enable-goal", action="store_true",
+                        help="explicitly enable the non-dispatch Goal API using existing OAuth/scope settings")
     args = parser.parse_args()
+    try:
+        goal = goal_settings() if args.enable_goal else None
+    except RuntimeError as exc:
+        parser.error(str(exc))
     os.umask(0o077)
     state = args.state.absolute()
     if state.is_symlink() or (state.exists() and not state.is_dir()):
@@ -264,7 +355,7 @@ def main():
                               (state / "initialized").read_text().strip() != RUNTIME_SHA
                               or not (state / "temporal.db").is_file()):
                 raise RuntimeError("state not initialized by this preview; use a new directory")
-            preview = Preview(state, args.runtime_source.resolve())
+            preview = Preview(state, args.runtime_source.resolve(), goal)
             signal.signal(signal.SIGTERM, interrupted)
             ready = False
             try:

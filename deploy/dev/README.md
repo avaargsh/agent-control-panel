@@ -92,9 +92,10 @@ ports, then verifies checkout-scoped cleanup. It is not a production check.
 The opt-in native preview uses **real** PostgreSQL, Temporal, Runtime mTLS API,
 Runtime Worker and ACP Operations processes on a local Linux/amd64 host.
 It is a source-built infrastructure preview, not the downloadable Goal
-admission installer or a production deployment. No ACP client certificate,
-Goal API, OIDC provider, dispatcher, Decision adapter, Guard or business MCP
-is provisioned. In particular, no workload or model request is submitted.
+admission installer or a production deployment. By default no ACP client
+certificate, Goal API, OIDC provider, dispatcher, Decision adapter, Guard or
+business MCP is provisioned. In particular, no workload or model request is
+submitted.
 Temporal's development server is unauthenticated; run only on a trusted
 local workstation, not on a multi-user or shared host.
 
@@ -138,3 +139,60 @@ unchanged checkout should print identical `ACP_EXECUTION_PREVIEW_LEDGER`
 fingerprints (PostgreSQL cluster identity and both migration ledgers).
 This is startup and storage-continuity evidence, not workflow execution or
 business completion evidence.
+
+### Optional non-dispatch Goal API with an existing OAuth issuer
+
+Keep the default above for infrastructure-only operation. To enable the
+existing Goal API on the **same** migrated development database, set the
+OAuth, catalog target, source and budget variables documented in the
+[Goal TLS host guide](../../docs/implementation/ISSUE-GOAL-TLS-HOST.md#run-in-an-isolated-development-environment).
+Use absolute paths for the issuer CA and the private resource-client secret.
+The launcher selects the numeric-loopback listener, its own separate
+Goal TLS key/certificate, and its own development database. It ignores
+inherited database DSN, listener, TLS files, test GitHub tokens and production
+environment settings; branch protection is required by default.
+
+```sh
+python3 deploy/dev/execution-preview.py \
+  --runtime-source ../runtime-source \
+  --state "$HOME/acp-execution-preview" \
+  --enable-goal
+```
+
+Wait for both `ACP_GOAL_PREVIEW_READY` and `ACP_EXECUTION_PREVIEW_READY`.
+The first reports the actual HTTPS URL, the trusted Goal server certificate
+and the local PostgreSQL address. The launcher builds `bin/acp-goal-api`
+and `bin/acp-goal` under the private state directory and checks a direct TLS
+request without a bearer receives HTTP 401. This is listener/negative-auth
+readiness, not evidence of successful OAuth introspection or admission.
+
+An administrator must independently configure the trusted issuer, client
+audience/scope, and the ACP catalog (tenant, project, issuer subject,
+principal, client membership, release and session). The preview never
+creates or enables those grants and does not mint credentials. Without a
+matching catalog grant, a real scoped token is denied. For disposable
+local development only, the Goal API uses the same database bootstrap owner
+as the migration job; a separately reviewed least-privilege service role
+and enterprise IAM provisioning are required before production consideration.
+For an authorized local catalog administrator, connect while the stack is
+running using the printed PostgreSQL port (replace `PORT`):
+
+```sh
+STATE="$HOME/acp-execution-preview"
+PGPASSWORD="$(cat "$STATE/acp-password")" psql -X -h 127.0.0.1 -p PORT -U acp_dev -d acp_dev
+```
+
+Use the existing [catalog schema](../../migrations/0011_admission_catalog.sql)
+and trusted issuer subject; do not grant permissions based on unverified
+token payloads or enable a revoked row merely because the preview restarted.
+The existing CLI accepts a private bearer file and the printed Goal CA; use
+the preparation/submission commands in the Goal TLS host guide with the
+state directory's `bin/acp-goal` executable.
+
+Hosted CI additionally starts the real disposable Keycloak issuer using the
+existing fixture and exercises the actual co-started Goal API: no token and
+invalid token yield 401, selected scoped token with no catalog grant yields
+403, and PostgreSQL retains zero grants, intents and outbox events. The
+separate live Goal provider/installation gate covers authenticated acceptance
+and recovery. This native preview does not dispatch accepted RunIntents to
+Runtime or enable model/tool execution.

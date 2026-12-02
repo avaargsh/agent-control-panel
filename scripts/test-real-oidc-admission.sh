@@ -3,13 +3,15 @@ set -euo pipefail
 
 mode="${1:-oidc}"
 case "$mode" in
-  oidc|golden-path) ;;
-  *) echo "expected oidc or golden-path"; exit 1 ;;
+  oidc|golden-path|native-preview) ;;
+  *) echo "expected oidc, golden-path or native-preview"; exit 1 ;;
 esac
 
 # Disposable issuer and credentials only. Never point this script at an
 # existing issuer, cluster, production realm or externally exposed port.
-: "${PGTEST_DSN:?disposable PostgreSQL DSN required}"
+if [[ "$mode" != native-preview ]]; then
+  : "${PGTEST_DSN:?disposable PostgreSQL DSN required}"
+fi
 root="$(mktemp -d)"
 name="acp-oidc-$RANDOM-$$"
 cleanup() {
@@ -130,6 +132,11 @@ done
 if (( ready != 1 )); then
   echo "Disposable issuer HTTPS discovery did not become ready"
   exit 1
+fi
+
+if [[ "$mode" == native-preview ]]; then
+  python3 -B deploy/dev/test-native-goal-oidc.py
+  exit
 fi
 
 if [[ "$mode" == golden-path ]]; then
