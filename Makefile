@@ -89,7 +89,7 @@ test: require-go
 build-operations: require-go
 	@if [ -L "$(BIN_DIR)" ]; then printf '%s\n' "error: $(BIN_DIR)/ must not be a symbolic link" >&2; exit 1; fi
 	mkdir -p "$(BIN_DIR)"
-	go build -o $(BIN_DIR)/agent-control-panel ./cmd/agent-control-panel
+	go build -ldflags "${ACP_OPERATIONS_LDFLAGS:-}" -o $(BIN_DIR)/agent-control-panel ./cmd/agent-control-panel
 
 build: build-operations
 	go build -o $(BIN_DIR)/acp-authority-api ./cmd/acp-authority-api

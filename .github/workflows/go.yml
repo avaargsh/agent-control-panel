@@ -64,7 +64,13 @@ jobs:
         run: |
           set -euo pipefail
           make lint
-          CGO_ENABLED=0 make build
+          revision="$(git rev-parse --verify HEAD)"
+          test "$revision" = "$GITHUB_SHA"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          build_date="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          ACP_OPERATIONS_LDFLAGS="-X main.version=preview-$revision -X main.buildDate=$build_date" \
+            CGO_ENABLED=0 make build
+          printf 'ACP_PREVIEW_BUILD_DATE=%s\n' "$build_date" >> "$GITHUB_ENV"
           for command in agent-control-panel acp-authority-api acp-goal-api acp-goal acp-evidence-verify acp-postfault-verify acp-devctl; do
             test -x "bin/$command"
           done
@@ -80,6 +86,8 @@ jobs:
           test "$revision" = "$EXPECTED_BUILD_SHA"
           [[ "$revision" =~ ^[0-9a-f]{40}$ && "$SOURCE_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(go env GOOS)/$(go env GOARCH)" = linux/amd64
+          preview_version="preview-$revision"
+          [[ "$ACP_PREVIEW_BUILD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
           demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
           service_pid=
           cleanup() {
@@ -107,8 +115,8 @@ jobs:
           done
           install -m 0644 docs/examples/issue-goal.example.json "$payload/docs/examples/issue-goal.example.json"
           install -m 0644 docs/operations/OFFLINE-PREVIEW.md "$payload/README.md"
-          printf 'tested_commit=%s\nsource_head=%s\ntree=%s\nplatform=linux/amd64\nproduction=false\n' \
-            "$revision" "$SOURCE_HEAD_SHA" "$(git rev-parse HEAD^{tree})" > "$payload/BUILD-INFO.txt"
+          printf 'tested_commit=%s\nsource_head=%s\ntree=%s\nplatform=linux/amd64\npreview_version=%s\nbuild_date=%s\nproduction=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA" "$(git rev-parse HEAD^{tree})" "$preview_version" "$ACP_PREVIEW_BUILD_DATE" > "$payload/BUILD-INFO.txt"
           (cd "$payload"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
           tar -C "$demo" -czf "$output/$root.tar.gz" "$root"
           (cd "$output"; sha256sum "$root.tar.gz" > "$root.tar.gz.sha256"; sha256sum -c "$root.tar.gz.sha256")
@@ -119,7 +127,16 @@ jobs:
           test "$(find . -type f | wc -l)" -eq 6
           test "$(find bin -type f | wc -l)" -eq 2
           grep -Fx "tested_commit=$revision" BUILD-INFO.txt
-          env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel -version | grep -Fx "commit: $revision"
+          grep -Fx "preview_version=$preview_version" BUILD-INFO.txt
+          grep -Fx "build_date=$ACP_PREVIEW_BUILD_DATE" BUILD-INFO.txt
+          expected_version="$(printf 'agent-control-panel version %s\ncommit: %s\nbuild date: %s\nmodified: false\n' \
+            "$preview_version" "$revision" "$ACP_PREVIEW_BUILD_DATE")"
+          for flag in -version --version; do
+            actual_version="$(env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel "$flag")"
+            test "$actual_version" = "$expected_version"
+          done
+          printf 'ACP_PREVIEW_METADATA_PASS tested_commit=%s preview_version=%s build_date=%s\n' \
+            "$revision" "$preview_version" "$ACP_PREVIEW_BUILD_DATE"
           manifest=docs/examples/issue-goal.example.json
           env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
           env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"

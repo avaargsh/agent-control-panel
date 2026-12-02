@@ -23,6 +23,12 @@ bin/agent-control-panel -version
 
 Compare the tested commit and source head to the CI run. A PR artifact may
 represent the synthetic merge commit, distinct from the source head.
+For previews built with metadata injection, the Operations version is
+`preview-<tested_commit>` and its build date is the UTC build start time.
+Both must match `preview_version` and `build_date` in BUILD-INFO.txt.
+Older previews may report `devel` and `unknown`. The Goal CLI is bound
+by its embedded VCS revision, not the Operations version flag.
+The timestamp is not a reproducible-build or release-signature claim.
 Checksums verify bytes, not publisher authenticity. Only use a trusted CI run.
 
 No Go SDK or source checkout is required. Start Operations on loopback:
