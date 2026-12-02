@@ -120,21 +120,38 @@ ACP remains the RunIntent authority; Runtime owns execution state and EngageGuar
 
 Static YAML parsing and configuration assertions are not Docker Compose schema validation or deployment evidence.
 
-### Data Agent offline catalog protocol gate
+### Data Agent offline catalog and PLAN_ONLY protocol gate
 
 The independent stdio protocol test pins Data Agent `303398a63454a110b53015c2d171cf57cfcd5785` and invokes its
 existing `scripts/finance_mcp.py` subprocess, not a new adapter. It checks
-initialization, tool discovery, the exact no-argument finance_catalog binding,
-120 unique bilingual templates, structured/text equality and false authority
-flags; an unexpected tenant argument must be denied. The public Hosted job runs
-only the named offline validator test. The actual provider protocol test belongs
-in provider-owned CI with access to both pinned sources; it must verify both
-source identities and the verifier blob and require an executed, non-skipped
-live catalog PASS. The public job's EXTERNAL_GATE notice is not evidence that
-the private provider ran, nor does it satisfy the interoperability acceptance
-gate. Recheck that separate evidence whenever either fixture or verifier bytes
-change. Never copy private sources or grant public pull requests provider
-credentials. No credentials, SQL,
-enterprise datasets or model/tool dispatch authority are supplied. This is an
-adapter compatibility gate only, not the same-Run authorized MCP acceptance,
-Gateway SDK/HTTP integration, a sandbox confinement proof or business execution.
+initialization, tool discovery, the exact finance_catalog and finance_query
+bindings, 120 unique bilingual templates and 240 distinct questions, and a
+second initialized subprocess checks every English and Chinese question with
+explicit boolean `plan_only=true` and the pinned synthetic cutoff. Each
+successful result must contain exactly the expected non-authorizing PLAN_ONLY
+fields, the same plan as its catalog entry, the fixed synthetic tenant and
+cutoff, false authority flags, and matching text/structured results. Malformed
+plan shapes, duplicate plans or questions, unexpected fields, scope override,
+non-boolean plan_only and unsupported questions must fail the corresponding
+checks. The invalid-type probe uses an unsupported question; no supported
+question is submitted without explicit boolean true.
+
+The public Hosted job runs only the three named offline validator tests.
+Provider-owned CI with access to both pinned sources must verify both source
+identities and verifier bytes and run the actual provider gate without skips:
+
+```bash
+ACP_DATA_AGENT_CATALOG_ROOT=/absolute/pinned/data-agent \
+  python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_data_agent_catalog.py -v
+```
+
+Require both `ACP_DATA_AGENT_CATALOG_PROTOCOL_PASS` and
+`ACP_DATA_AGENT_PLAN_ONLY_PROTOCOL_PASS` from executed tests; EXTERNAL_GATE is
+not provider execution or interoperability acceptance. Recheck separate
+provider evidence whenever either fixture or verifier changes. Never copy
+private sources or grant public pull requests provider credentials. Use a
+disposable source-only fixture without business data, credentials or database
+access. The test does not request SQL or authorize publication, and does not
+prove sandbox confinement. It is a provider adapter contract gate, not
+same-Run authorized MCP acceptance, Gateway HTTP integration or Runtime
+dispatch.

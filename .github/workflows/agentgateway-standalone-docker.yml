@@ -238,6 +238,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          python3 -B -m unittest -v test_data_agent_catalog.DataAgentCatalogTests.test_catalog_validator 2>&1 | tee "$RUNNER_TEMP/catalog-validator.log"
-          grep -Fq 'test_catalog_validator (test_data_agent_catalog.DataAgentCatalogTests.test_catalog_validator) ... ok' "$RUNNER_TEMP/catalog-validator.log"
-          echo '::notice::PROVIDER_CATALOG_PROTOCOL=EXTERNAL_GATE; public validator only; separately verify exact provider/verifier pair in provider-owned CI before interoperability acceptance'
+          python3 -B -m unittest -v \
+            test_data_agent_catalog.DataAgentCatalogTests.test_catalog_validator \
+            test_data_agent_catalog.DataAgentCatalogTests.test_plan_validator \
+            test_data_agent_catalog.DataAgentCatalogTests.test_plan_protocol_validator \
+            2>&1 | tee "$RUNNER_TEMP/catalog-validator.log"
+          for test in test_catalog_validator test_plan_validator test_plan_protocol_validator; do
+            grep -Fq "$test (test_data_agent_catalog.DataAgentCatalogTests.$test) ... ok" "$RUNNER_TEMP/catalog-validator.log"
+          done
+          echo '::notice::PROVIDER_CATALOG_PROTOCOL=EXTERNAL_GATE; public catalog/PLAN_ONLY validators only; separately verify exact provider/verifier pair in provider-owned CI before interoperability acceptance'
