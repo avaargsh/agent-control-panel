@@ -280,9 +280,14 @@ jobs:
           expected = [
               "BUILD-INFO.txt", "README.md", "SHA256SUMS",
               "bin/acp-devctl", "bin/acp-goal", "bin/acp-goal-api",
+              "bin/acp-postfault-verify",
               "bin/operations", "bin/runtime-api", "bin/runtime-worker",
               "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
               "docs/examples/issue-goal.example.json",
+              "docs/implementation/G05-AGENTD-MTLS-CLIENT.md",
+              "migrations/head-acceptance/0001_checkpoint_ledger.sql",
+              "migrations/head-acceptance/0002_signed_envelope.sql",
+              "migrations/head-acceptance/0003_operation_identity.sql",
           ]
           with tarfile.open("execution-install.tar.gz", "r:gz") as archive:
               members = archive.getmembers()
@@ -337,4 +342,9 @@ jobs:
             -verify_ip 127.0.0.1 -purpose sslserver "$work/state/server.crt"
           env -i PATH="$tools" HOME="$HOME" "$install/bin/acp-goal" prepare --file "$install/docs/examples/issue-goal.example.json" > "$work/proposal.json"
           jq -e '.schema == "acp.issue-goal-submission/v1"' "$work/proposal.json"
+          test -x "$install/bin/acp-postfault-verify"
+          if env -i PATH="$tools" HOME="$HOME" "$install/bin/acp-postfault-verify" > "$work/postfault-denied.log" 2>&1; then exit 1; fi
+          grep -Fq 'POSTFAULT RECOVERY BLOCKED:' "$work/postfault-denied.log"
+          if grep -Fq 'POSTFAULT RECOVERY VERIFIED:' "$work/postfault-denied.log"; then exit 1; fi
+          echo ACP_EXECUTION_DOWNLOADED_POSTFAULT_PACKAGE_PASS
           echo ACP_EXECUTION_DOWNLOADED_INSTALL_RESTART_PASS

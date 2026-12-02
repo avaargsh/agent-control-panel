@@ -30,11 +30,20 @@ BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
                  ("runtime", "acp-api", "runtime-api"),
                  ("runtime", "worker", "runtime-worker"),
                  ("acp", "acp-goal-api", "acp-goal-api"),
-                 ("acp", "acp-goal", "acp-goal"))
-INSTALL_FILES = tuple(sorted(("BUILD-INFO.txt", "README.md",
+                 ("acp", "acp-goal", "acp-goal"),
+                 ("acp", "acp-postfault-verify", "acp-postfault-verify"))
+# Explicit product delivery allowlist. The Head ledger SQL is opt-in for
+# its own database; it is never applied by the native preview launcher.
+INSTALL_SOURCE_FILES = (
     "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
     "docs/examples/issue-goal.example.json",
-    *("bin/" + name for _, _, name in BUILD_TARGETS))))
+    "docs/implementation/G05-AGENTD-MTLS-CLIENT.md",
+    "migrations/head-acceptance/0001_checkpoint_ledger.sql",
+    "migrations/head-acceptance/0002_signed_envelope.sql",
+    "migrations/head-acceptance/0003_operation_identity.sql",
+)
+INSTALL_FILES = tuple(sorted(("BUILD-INFO.txt", "README.md",
+    *INSTALL_SOURCE_FILES, *("bin/" + name for _, _, name in BUILD_TARGETS))))
 INSTALL_ENTRIES = tuple(sorted((*INSTALL_FILES, "SHA256SUMS")))
 
 
