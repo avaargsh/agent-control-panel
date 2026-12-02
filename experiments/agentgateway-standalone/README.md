@@ -109,18 +109,34 @@ overrides), and the exact prebuilt binaries and CPU-only model assets used in th
 Port 8443 must be free. Verify the immutable checkout and asset identities before
 running; this command does not install Docker, PostgreSQL or build the binaries.
 
-From the ACP checkout, export the following with absolute paths to the verified
-fixture files and dedicated database DSNs (do not use live or shared databases):
+Prepare the pinned native assets with the same command used by Hosted CI.
+This downloads public CPU-only assets, verifies all selected SHA-256 digests
+**before** extraction, then creates a dedicated Python virtual environment.
+It requires Python 3.12+, curl, tar, and network access; the four top-level
+Python package versions are pinned, but their transitive dependencies are
+not locked. It does not start services or access business data. The destination
+must be a new absolute directory; ordinary preparation failure removes only
+that invocation's newly created directory. Do not consume an interrupted
+preparation; require exit zero and `ACP_NATIVE_ASSETS_PREPARED`.
+
+```sh
+lab="$(mktemp -d)/assets"
+python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$lab" --with-temporal
+```
+
+The separate native Worker gate uses the same preparer without `--with-temporal`.
+After the two pinned Go builds, export the absolute paths and dedicated
+database DSNs (do not use live or shared databases):
 
 ```sh
 export ACP_RUNTIME_API_BIN=/absolute/same-issue-runtime-api
 export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN=/absolute/same-issue-runtime.test
-export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI=/absolute/temporal
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$lab/temporal"
 export ACP_RECOVERY_TEST_BIN=/absolute/same-issue-acp.test
-export ACP_RECOVERY_PYTHON=/absolute/venv/bin/python
-export ACP_RECOVERY_GATEWAY=/absolute/agentgateway
-export ACP_RECOVERY_LLAMA_SERVER=/absolute/llama-server
-export ACP_RECOVERY_WEIGHTS=/absolute/model.gguf
+export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
+export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
+export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"
+export ACP_RECOVERY_WEIGHTS="$lab/model.gguf"
 # ACP_DATABASE_URL and ACP_RUNTIME_DATABASE_URL must already be set.
 # Obtain the pinned issuer fixture from the existing source (not current HEAD).
 issuer=$(mktemp)

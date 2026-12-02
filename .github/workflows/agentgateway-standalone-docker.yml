@@ -31,6 +31,8 @@ jobs:
         run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_same_issue_recovery.py -v
       - name: Verify reusable same-Run launcher offline
         run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_prepare_same_issue_issuer.py -v
+      - name: Verify native asset preparation offline
+        run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_prepare_native_assets.py -v
       - name: Start, verify, restart, and remove isolated Compose project
         run: bash experiments/agentgateway-standalone/docker_smoke.sh
 
@@ -70,28 +72,8 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Prepare disposable model assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          lab="$RUNNER_TEMP/acp-native-worker"
-          mkdir -p "$lab/llama"
-          cd "$lab"
-          fetch() {
-            curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 --proto '=https' --proto-redir '=https' --output "$2" "$1"
-            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
-          }
-          fetch 'https://github.com/agentgateway/agentgateway/releases/download/v1.7.0/agentgateway-linux-amd64' agentgateway '1b2fc01a2de29ca113bbb6258b5cae7b1eb3c724071c09d687a449132f2f42f8'
-          fetch 'https://github.com/ggml-org/llama.cpp/releases/download/b12843/llama-b12843-bin-ubuntu-x64.tar.gz' llama.tar.gz '742c6c06c363a6f58812d3bef9862a98d3c204ee167cc22edfaa9b1b9e9d386f'
-          fetch 'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/9e6855bc4be717fca1ef21360a1db4b29d5c559a/SmolLM2-135M-Instruct-Q4_K_M.gguf' model.gguf 'ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747'
-          chmod 0700 agentgateway
-          tar -xzf llama.tar.gz -C llama
-          mapfile -t servers < <(find "$lab/llama" -type f -name llama-server -print)
-          test "${#servers[@]}" -eq 1
-          test -x "${servers[0]}"
-          printf '%s\n' "${servers[0]}" > "$lab/llama-server.path"
-          python3 -m venv "$lab/venv"
-          "$lab/venv/bin/python" -m pip install --disable-pip-version-check 'mcp==1.29.0' 'uvicorn==0.52.1' 'httpx==0.28.1' 'opentelemetry-proto==1.39.0'
+      - name: Prepare disposable model assets with verified public archives
+        run: python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$RUNNER_TEMP/acp-native-worker"
       - name: Prepare pinned Runtime test build
         working-directory: runtime-fixture
         env:
@@ -150,28 +132,8 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Prepare disposable model assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          lab="$RUNNER_TEMP/acp-native-worker"
-          mkdir -p "$lab/llama"
-          cd "$lab"
-          fetch() {
-            curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 --proto '=https' --proto-redir '=https' --output "$2" "$1"
-            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
-          }
-          fetch 'https://github.com/agentgateway/agentgateway/releases/download/v1.7.0/agentgateway-linux-amd64' agentgateway '1b2fc01a2de29ca113bbb6258b5cae7b1eb3c724071c09d687a449132f2f42f8'
-          fetch 'https://github.com/ggml-org/llama.cpp/releases/download/b12843/llama-b12843-bin-ubuntu-x64.tar.gz' llama.tar.gz '742c6c06c363a6f58812d3bef9862a98d3c204ee167cc22edfaa9b1b9e9d386f'
-          fetch 'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/9e6855bc4be717fca1ef21360a1db4b29d5c559a/SmolLM2-135M-Instruct-Q4_K_M.gguf' model.gguf 'ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747'
-          chmod 0700 agentgateway
-          tar -xzf llama.tar.gz -C llama
-          mapfile -t servers < <(find "$lab/llama" -type f -name llama-server -print)
-          test "${#servers[@]}" -eq 1
-          test -x "${servers[0]}"
-          printf '%s\n' "${servers[0]}" > "$lab/llama-server.path"
-          python3 -m venv "$lab/venv"
-          "$lab/venv/bin/python" -m pip install --disable-pip-version-check 'mcp==1.29.0' 'uvicorn==0.52.1' 'httpx==0.28.1' 'opentelemetry-proto==1.39.0'
+      - name: Prepare disposable model assets with verified public archives
+        run: python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$RUNNER_TEMP/acp-native-worker" --with-temporal
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-control-panel
@@ -186,17 +148,11 @@ jobs:
           test "$(go env GOVERSION)" = 'go1.26.11'
           go build -trimpath -o "$RUNNER_TEMP/same-issue-runtime-api" ./cmd/acp-api
           go test -race -c -o "$RUNNER_TEMP/same-issue-runtime.test" ./internal/store/postgres
-      - name: Prepare fresh independent databases and Temporal CLI
+      - name: Prepare fresh independent databases
         env:
           PGPASSWORD: agent-ci
         run: |
           set -euo pipefail
-          lab="$RUNNER_TEMP/same-issue-temporal"
-          mkdir -p "$lab"
-          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 --proto '=https' --proto-redir '=https' --output "$lab/temporal.tar.gz" 'https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz'
-          printf '%s  %s\n' '521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890' "$lab/temporal.tar.gz" | sha256sum --check --strict
-          tar -xzf "$lab/temporal.tar.gz" -C "$lab" temporal
-          test -x "$lab/temporal"
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp72_disposable'
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime72_disposable'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -218,7 +174,7 @@ jobs:
           lab="$RUNNER_TEMP/acp-native-worker"
           export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/same-issue-runtime-api"
           export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN="$RUNNER_TEMP/same-issue-runtime.test"
-          export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$RUNNER_TEMP/same-issue-temporal/temporal"
+          export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$lab/temporal"
           export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
           export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
           export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"
