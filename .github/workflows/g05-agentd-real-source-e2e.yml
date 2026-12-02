@@ -78,5 +78,6 @@ jobs:
           go test -p 1 -race -count=1 -v -run '^TestAgentDRealCrossModule' ./integration/agentdsourcee2e | tee "$log"
           grep -Fq -- '--- PASS: TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS ' "$log"
           grep -Fq 'ACP_AGENTD_SOURCE_TEMP_FENCE_PASS: independent LOGIN cannot create TEMP objects' "$log"
+          grep -Fq 'ACP_G05_DURABLE_HEAD_GATE_PASS: unaccepted, replayed and missing grants denied; accepted extension reopened' "$log"
       - name: Vet complete two-module integration
         run: go vet ./integration/agentdsourcee2e
