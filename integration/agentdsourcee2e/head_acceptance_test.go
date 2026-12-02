@@ -1,0 +1,166 @@
+//go:build linux
+
+package agentdsourcee2e
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/agent-control-panel/internal/postfault"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// The acceptance authority has its own disposable PG16 instance, not the
+// source AgentD database. The issuer and non-AgentD observations are test
+// fixtures, not independently deployed authority services.
+func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postfault.Bundle,
+	keys map[string]ed25519.PublicKey, expected postfault.ExpectedAgentDWait,
+	head postfault.HeadAcceptanceHead, endpoint string, credentials *tls.Config,
+	now time.Time, sourceReads *atomic.Int64) {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(os.Getenv("G05_ACCEPTANCE_TEST_DSN"))
+	if err != nil || cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Port != 5433 ||
+		cfg.ConnConfig.Database != "g05_acceptance" || cfg.ConnConfig.User != "acceptance_ci" ||
+		len(cfg.ConnConfig.Fallbacks) != 0 {
+		t.Fatal("requires separately provisioned disposable acceptance DB on loopback 5433")
+	}
+	owner, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	var database, login string
+	if err := owner.QueryRow(ctx, "SELECT current_database(), session_user").Scan(&database, &login); err != nil ||
+		database != "g05_acceptance" || login != "acceptance_ci" {
+		t.Fatal("acceptance DB identity mismatch")
+	}
+	migration, err := os.ReadFile("../../migrations/head-acceptance/0001_checkpoint_ledger.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	var nonce [24]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	role := "g05_acceptance_reader_" + hex.EncodeToString(nonce[:8])
+	roleSQL := pgx.Identifier{role}.Sanitize()
+	password := hex.EncodeToString(nonce[:])
+	if _, err := owner.Exec(ctx, "CREATE ROLE "+roleSQL+" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := owner.Exec(cleanup, "DROP OWNED BY "+roleSQL); err != nil {
+			t.Errorf("cleanup acceptance reader grants: %v", err)
+		}
+		if _, err := owner.Exec(cleanup, "DROP ROLE "+roleSQL); err != nil {
+			t.Errorf("cleanup acceptance reader: %v", err)
+		}
+	})
+	for _, query := range []string{
+		"REVOKE TEMPORARY ON DATABASE g05_acceptance FROM PUBLIC",
+		"REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+		"GRANT USAGE ON SCHEMA public TO " + roleSQL,
+		"GRANT SELECT ON public.acp_g05_head_acceptance_ledger TO " + roleSQL,
+	} {
+		if _, err := owner.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readerConfig := cfg.Copy()
+	readerConfig.ConnConfig.User = role
+	readerConfig.ConnConfig.Password = password
+	reader, err := pgxpool.NewWithConfig(ctx, readerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reader.Close)
+	if err := reader.QueryRow(ctx, "SELECT session_user").Scan(&login); err != nil || login != role {
+		t.Fatal("acceptance reader did not authenticate independently")
+	}
+	acceptorPub, acceptorPrivate := sourcePublicPrivate(t)
+	ledger, err := postfault.NewHeadAcceptanceLedger(owner, acceptorPub, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := postfault.NewHeadAcceptanceReader(reader)
+	binding := postfault.HeadAcceptanceBinding{
+		Schema:                 postfault.HeadAcceptanceBindingVersion,
+		Subject:                bundle.Subject,
+		FaultID:                bundle.Fault.ID,
+		FaultAt:                bundle.Fault.At,
+		AgentDRef:              &expected.Ref,
+		AgentDGuardOperationID: expected.GuardOperationID,
+		AgentDHead:             &head,
+	}
+	mint := func(revision uint64) []byte {
+		t.Helper()
+		payload, err := json.Marshal(postfault.HeadAcceptanceStatement{
+			Schema:     postfault.HeadAcceptanceSchema,
+			Binding:    binding,
+			Revision:   revision,
+			AcceptedAt: now,
+			ExpiresAt:  now.Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(postfault.HeadAcceptanceEnvelope{
+			PayloadB64: base64.StdEncoding.EncodeToString(payload),
+			SignatureB64: base64.StdEncoding.EncodeToString(
+				ed25519.Sign(acceptorPrivate, append([]byte(postfault.HeadAcceptanceDomain), payload...))),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	verify := func(raw []byte) error {
+		return consumer.VerifyAcceptedAgentDRecovery(ctx, raw, binding, acceptorPub, keys,
+			endpoint, credentials, bundle, now)
+	}
+	assertDeniedBeforeSource := func(raw []byte) {
+		t.Helper()
+		before := sourceReads.Load()
+		if err := verify(raw); !errors.Is(err, postfault.ErrHeadAcceptance) || sourceReads.Load() != before {
+			t.Fatalf("unaccepted statement reached source or passed: %v", err)
+		}
+	}
+	first := mint(1)
+	assertDeniedBeforeSource(first)
+	initial, err := ledger.Append(ctx, binding, first, postfault.HeadAcceptanceCheckpoint{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := mint(2)
+	assertDeniedBeforeSource(second)
+	current, err := ledger.Append(ctx, binding, second, initial, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDeniedBeforeSource(first)
+	before := sourceReads.Load()
+	if err := verify(second); err != nil || sourceReads.Load() != before+1 {
+		t.Fatalf("current acceptance did not verify exactly one actual source request: %v", err)
+	}
+	if err := ledger.Revoke(ctx, binding, current); err != nil {
+		t.Fatal(err)
+	}
+	assertDeniedBeforeSource(second)
+	t.Log("ACP_G05_INDEPENDENT_LEDGER_REAL_MTLS_PASS: separate PG16 reader, current acceptance one source request, missing stale revoked denied before source")
+}
