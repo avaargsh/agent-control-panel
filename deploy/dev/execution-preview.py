@@ -203,6 +203,53 @@ class Preview:
         # No ACP client credential is issued: the Runtime API stays inaccessible.
         (state / "ca.key").unlink()
 
+    def goal_database_password(self):
+        # The isolated migration owner provisions the bounded login once.
+        # Reuse the private credential on restart, never silently recreate an
+        # externally revoked role or repair a partially initialized state.
+        s = self.state
+        password_file = s / "goal-db-password"
+        marker = s / "goal-db-role-initialized"
+        if not password_file.exists() and not marker.exists():
+            private_text(password_file, secrets.token_hex(32))
+            password = password_file.read_text().strip()
+            owner_password = (s / "acp-password").read_text().strip()
+            run(["psql", "-XqAt", "-h", "127.0.0.1", "-p", str(self.pg_port),
+                 "-U", "acp_dev", "-d", "acp_dev", "-v", "ON_ERROR_STOP=1",
+                 "-v", "goal_schema=public", "-v", "goal_role=acp_goal_dev",
+                 "-f", str(ROOT / "deploy/dev/goal-db-role.sql")],
+                env={**self.env, "PGPASSWORD": owner_password,
+                     "ACP_PREVIEW_DB_ROLE_PASSWORD": password})
+            private_text(marker, "acp_goal_dev")
+        if not password_file.is_file() or not marker.is_file() or marker.read_text().strip() != "acp_goal_dev":
+            raise RuntimeError("Goal database role initialization incomplete; use a fresh preview state")
+        password = password_file.read_text().strip()
+        # Check the role actually connects as a non-owner with the expected
+        # non-escalating posture. Never pass the migration owner's DSN.
+        role_ok = self.psql("acp_dev", """
+            SELECT current_user = 'acp_goal_dev'
+              AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit)
+              AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = pg_roles.oid)
+              AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
+              AND NOT has_table_privilege(current_user, 'schema_migrations', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+              AND has_table_privilege(current_user, 'goal_migration_receipt', 'SELECT')
+              AND row_security_active('admission_tenants')
+              AND row_security_active('admission_projects')
+              AND row_security_active('admission_principals')
+              AND row_security_active('admission_memberships')
+              AND row_security_active('admission_releases')
+              AND row_security_active('admission_sessions')
+              AND row_security_active('run_intents')
+              AND row_security_active('outbox_events')
+              AND NOT has_table_privilege(current_user, 'run_intents', 'UPDATE,DELETE,TRUNCATE')
+              AND NOT has_table_privilege(current_user, 'outbox_events', 'UPDATE,DELETE,TRUNCATE')
+              AND NOT has_table_privilege(current_user, 'admission_memberships', 'INSERT,DELETE,TRUNCATE')
+            FROM pg_roles WHERE rolname = current_user
+        """, user="acp_goal_dev", password=password)
+        if role_ok != "t":
+            raise RuntimeError("Goal database role failed privilege checks")
+        return password
+
     def start_goal(self):
         s = self.state
         cert, key = s / "goal-server.crt", s / "goal-server.key"
@@ -218,12 +265,12 @@ class Preview:
         url = f"https://{address}"
         context = ssl.create_default_context(cafile=str(cert))
         context.minimum_version = ssl.TLSVersion.TLSv1_3
-        # This is the isolated development bootstrap owner, never a production
-        # service role. A per-launch file avoids persisting a stale port/DSN.
-        password = (s / "acp-password").read_text().strip()
+        # A per-launch file avoids persisting a stale port/DSN. Only the
+        # restricted Goal role credential is passed into the service.
+        password = self.goal_database_password()
         with tempfile.TemporaryDirectory(prefix="goal-config-", dir=s) as directory:
             dsn = Path(directory) / "dsn"
-            private_text(dsn, f"postgres://acp_dev:{password}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable")
+            private_text(dsn, f"postgres://acp_goal_dev:{password}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable")
             self.spawn("goal-api", [str(s / "bin/acp-goal-api")], {
                 **self.goal, "ACP_GOAL_LISTEN_ADDR": address,
                 "ACP_GOAL_TLS_CERT_FILE": str(cert), "ACP_GOAL_TLS_KEY_FILE": str(key),
@@ -241,7 +288,7 @@ class Preview:
 
             self.wait("Goal API unauthenticated rejection", denied)
         print(f"ACP_GOAL_PREVIEW_READY url={url} ca={cert} postgres=127.0.0.1:{self.pg_port} "
-              "catalog_bootstrap=false oauth_probed=false dispatch=false", flush=True)
+              "db_role=acp_goal_dev catalog_bootstrap=false oauth_probed=false dispatch=false", flush=True)
 
     def start(self, fresh):
         s = self.state

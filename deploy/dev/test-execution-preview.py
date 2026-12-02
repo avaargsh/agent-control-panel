@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +36,35 @@ class PreviewContracts(unittest.TestCase):
             del os.environ["ACP_GOAL_OAUTH_ISSUER"]
             with self.assertRaisesRegex(RuntimeError, "ACP_GOAL_OAUTH_ISSUER"):
                 preview.goal_settings()
+
+    def test_goal_role_provision_once_and_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "acp-password").write_text("disposable-owner")
+            instance = preview.Preview(state, state)
+            with patch.object(preview, "run") as provision, patch.object(instance, "psql", return_value="t") as probe:
+                password = instance.goal_database_password()
+                self.assertNotEqual(password, "disposable-owner")
+                self.assertEqual(instance.goal_database_password(), password)
+                provision.assert_called_once()
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(probe.call_args.kwargs, {"user": "acp_goal_dev", "password": password})
+                probe.return_value = "f"
+                with self.assertRaisesRegex(RuntimeError, "failed privilege checks"):
+                    instance.goal_database_password()
+                provision.assert_called_once()
+
+    def test_goal_role_partial_provision_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "acp-password").write_text("disposable-owner")
+            instance = preview.Preview(state, state)
+            with patch.object(preview, "run", side_effect=RuntimeError("fixture failure")) as provision:
+                with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                    instance.goal_database_password()
+                with self.assertRaisesRegex(RuntimeError, "initialization incomplete"):
+                    instance.goal_database_password()
+                provision.assert_called_once()
 
     def test_deployment_settings_are_not_inherited(self):
         original = {"PATH": "/bin", "GOCACHE": "/cache", "PGHOST": "production",

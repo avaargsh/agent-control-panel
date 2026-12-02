@@ -12,6 +12,7 @@ on:
       - 'internal/issuegoal/**'
       - 'internal/runintent/**'
       - 'migrations/**'
+      - 'deploy/dev/goal-db-role.sql'
       - 'scripts/test-real-oidc-admission.sh'
       - 'docs/examples/issue-goal.example.json'
       - '.github/workflows/real-oidc-admission.yml'

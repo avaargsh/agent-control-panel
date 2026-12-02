@@ -170,10 +170,22 @@ An administrator must independently configure the trusted issuer, client
 audience/scope, and the ACP catalog (tenant, project, issuer subject,
 principal, client membership, release and session). The preview never
 creates or enables those grants and does not mint credentials. Without a
-matching catalog grant, a real scoped token is denied. For disposable
-local development only, the Goal API uses the same database bootstrap owner
-as the migration job; a separately reviewed least-privilege service role
-and enterprise IAM provisioning are required before production consideration.
+matching catalog grant, a real scoped token is denied. The Goal API uses
+a distinct `acp_goal_dev` login, provisioned once by the isolated migration
+owner with a private random password. Its credential is reused on restart;
+a partially initialized or invalid role fails startup rather than being
+automatically repaired. The readiness line reports `db_role=acp_goal_dev`.
+
+The [development ACL](goal-db-role.sql) permits catalog reads and the row
+locks needed to serialize admission with revocation, but rejects actual
+catalog mutations using row-level security. An owner-bound read-only view exposes
+the migration receipt without granting access to the migration ledger itself.
+It permits initial PENDING
+RunIntent and creation-outbox inserts, not state transitions, outbox delivery
+or schema administration. Catalog reads are not tenant-isolated by this
+database role; application authorization remains required. This disposable
+role assumes a trusted database administrator and is not a production IAM
+or separately reviewed production database policy.
 For an authorized local catalog administrator, connect while the stack is
 running using the printed PostgreSQL port (replace `PORT`):
 
@@ -193,6 +205,6 @@ Hosted CI additionally starts the real disposable Keycloak issuer using the
 existing fixture and exercises the actual co-started Goal API: no token and
 invalid token yield 401, selected scoped token with no catalog grant yields
 403, and PostgreSQL retains zero grants, intents and outbox events. The
-separate live Goal provider/installation gate covers authenticated acceptance
-and recovery. This native preview does not dispatch accepted RunIntents to
+separate live Goal provider/installation gate covers authenticated acceptance,
+recovery and direct database privilege denials under the same restricted role. This native preview does not dispatch accepted RunIntents to
 Runtime or enable model/tool execution.

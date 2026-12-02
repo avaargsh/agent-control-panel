@@ -208,6 +208,8 @@ if [[ "$mode" == oidc ]]; then
   # t.Helper() attributes the installed-process log to the named live test's call site.
   grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_BINDING: run_intent_id=[^[:space:]]+ status=PENDING$' "$root/goal-acceptance.log"
   grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_PASS: same RunIntent after SIGKILL; HOLD preserved; submit/status revoked \(HTTP 404\); one outbox; no dispatch$' "$root/goal-acceptance.log"
+  grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_RESTRICTED_DB_ROLE_PASS: Catalog mutation, DDL, Run transition and forged event rejected$' "$root/goal-acceptance.log"
+  grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_RESTRICTED_CATALOG_LOCK_PASS: administrator revocation serialized by Goal row lock$' "$root/goal-acceptance.log"
   (cd "$root"; sha256sum --check --strict goal-install.tar.gz.sha256)
   printf 'ACP_GOAL_INSTALL_PACKAGE_PASS source_commit=%s api=installed cli=installed production=false dispatch=false\n' "$revision"
   if [[ -n "${ACP_GOAL_INSTALL_PREVIEW_DIR:-}" ]]; then

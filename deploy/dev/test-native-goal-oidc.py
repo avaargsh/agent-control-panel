@@ -94,7 +94,7 @@ def main():
                 text = log.read_text()
                 if "ACP_EXECUTION_PREVIEW_READY " in text:
                     match = re.search(r"ACP_GOAL_PREVIEW_READY url=(https://127\.0\.0\.1:\d+) .* postgres=127\.0\.0\.1:(\d+) ", text)
-                    if match is None:
+                    if match is None or "db_role=acp_goal_dev " not in text:
                         raise RuntimeError("Goal endpoint is missing from preview readiness")
                     break
                 time.sleep(1)
@@ -112,8 +112,18 @@ def main():
             # Mint only after native startup; Keycloak tokens live 30 seconds.
             if status(opener, endpoint, prepared, mint(issuer, ca)) != 403:
                 raise RuntimeError("real scoped token without a catalog grant was not denied")
-            # The launcher must not create a principal, permission, intent or outbox.
+            # Independently check the preview login, then inspect state as owner.
             pg_env = {k: v for k, v in env.items() if not k.startswith("PG")}
+            pg_env["PGPASSWORD"] = (state / "goal-db-password").read_text().strip()
+            role = subprocess.check_output(
+                ["psql", "-XAt", "-h", "127.0.0.1", "-p", pg_port, "-U", "acp_goal_dev",
+                 "-d", "acp_dev", "-v", "ON_ERROR_STOP=1", "-c",
+                 "SELECT current_user, NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls "
+                 "OR rolreplication OR rolinherit) FROM pg_roles WHERE rolname=current_user"],
+                env=pg_env, text=True).strip()
+            if role != "acp_goal_dev|t":
+                raise RuntimeError("native Goal preview login is not restricted")
+            print("ACP_NATIVE_GOAL_RESTRICTED_LOGIN_PASS: acp_goal_dev non-owner posture")
             pg_env["PGPASSWORD"] = (state / "acp-password").read_text().strip()
             counts = subprocess.check_output(["psql", "-XAt", "-h", "127.0.0.1", "-p", pg_port,
                                                "-U", "acp_dev", "-d", "acp_dev", "-v", "ON_ERROR_STOP=1",
@@ -124,10 +134,25 @@ def main():
                 raise RuntimeError("native Goal preview created unauthorized catalog or intent state")
             print("ACP_NATIVE_GOAL_REAL_OIDC_DENIAL_PASS: missing/invalid=401 scoped-without-catalog=403 grants=0 intents=0 outbox=0")
         finally:
+            failed = sys.exc_info()[0] is not None
             if process.poll() is None:
                 process.terminate()
-            if process.wait(timeout=60) != 0:
+            if process.wait(timeout=60) != 0 and not failed:
                 raise RuntimeError("native Goal preview did not shut down cleanly")
+
+        # Restart the complete stack with the same role, database and issuer
+        # configuration. The full migration verifier must still pass; the
+        # launcher must neither recreate the login nor rotate its credential.
+        credential = (state / "goal-db-password").read_bytes()
+        restart = subprocess.run([sys.executable, "-B", str(ROOT / "deploy/dev/execution-preview.py"),
+                                  "--runtime-source", str(runtime), "--state", str(state),
+                                  "--enable-goal", "--check"], env=env, capture_output=True,
+                                 text=True, timeout=300)
+        if (restart.returncode != 0 or "ACP_EXECUTION_PREVIEW_READY " not in restart.stdout
+                or "db_role=acp_goal_dev " not in restart.stdout
+                or (state / "goal-db-password").read_bytes() != credential):
+            raise RuntimeError("native Goal preview role reuse failed")
+        print("ACP_NATIVE_GOAL_ROLE_REUSE_PASS: same role and credential after full stack restart")
 
 
 if __name__ == "__main__":

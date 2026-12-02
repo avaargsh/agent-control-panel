@@ -258,8 +258,14 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 		}
 	}
 	if os.Getenv("ACP_REAL_GOAL_PROCESS") == "1" {
+		roleDSN := previewGoalRoleDSN(t, ctx, dsn, schema)
+		goalPool, err := pgxpool.New(ctx, roleDSN)
+		if err != nil {
+			t.Fatal("restricted Goal role connection failed")
+		}
+		defer goalPool.Close()
 		runLiveGoalProcessCLI(t, ctx, liveGoalProcessInput{
-			DSN: dsn, Schema: schema, Issuer: issuer, IssuerCA: issuerCA,
+			DSN: roleDSN, Schema: schema, Issuer: issuer, IssuerCA: issuerCA,
 			ResourceSecret: clientSecret, Bearer: bearer,
 			RefreshBearer: func() string {
 				t.Helper()
@@ -275,6 +281,7 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 			Manifest:        manifest, Prepared: preparedJSON,
 			RequestDigest: proposal.RequestDigest, Pool: pool,
 		})
+		assertPreviewGoalRoleDenials(t, ctx, goalPool, pool)
 		return
 	}
 	factory, err := NewCatalogGoalServiceFactory(runpg.New(pool), auth)
