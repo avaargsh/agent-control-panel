@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: f81267aea20ce2e094502b3ca18e5a41fe87b227
+          ref: b5e2a7473189c7be5f27ccd6a17642c5b75e2459
           path: runtime-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned

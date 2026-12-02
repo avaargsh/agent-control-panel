@@ -66,7 +66,7 @@ PostgreSQL databases `acp72_disposable` and `runtime72_disposable` and the
 isolated HTTPS Keycloak realm `acp-ci` used by the existing Issue fixture.
 Build the ACP runtimeinspect test binary from this candidate, and the Runtime
 API and postgres test binary from the verified Runtime candidate
-`f81267aea20ce2e094502b3ca18e5a41fe87b227`. Supply the existing fixture
+`b5e2a7473189c7be5f27ccd6a17642c5b75e2459`. Supply the existing fixture
 environment variables ACP_DATABASE_URL, ACP_RUNTIME_DATABASE_URL,
 ACP_RUNTIME_API_BIN, ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN,
 ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI, ACP_REAL_IDP_ISSUER, ACP_REAL_IDP_CA,
@@ -102,8 +102,18 @@ call. ACP independently reads the v22 receipt and checkpoint back,
 verifies the binding and proves that revocation causes the mTLS catalog
 endpoint to deny continuation. A provider-side call count must be exactly one.
 An unconfirmed reserved tool read stays UNKNOWN; retrying the Activity
-cannot reclaim the reservation or reissue a provider call. No reconciliation
-of an UNKNOWN provider outcome is implemented.
+cannot reclaim the reservation or reissue a provider call. The pinned
+Runtime's separate Temporal CI gate executes
+`TestCodingWorkerPersistsIssueObservationWithLocalHTTPFixture` for both
+receipt-committed and receipt-unknown failure points. In the latter it kills
+the second Worker after a successful synthetic tool response but before the
+receipt write; the third Worker must return non-retryable
+`MCP_RECEIPT_UNKNOWN`, retain the reservation ID, and leave the receipt absent.
+Both lanes require exactly one model request, one tool request, three current
+authority reads, unchanged Run/Attempt/Turn identity and no execution outbox
+effects. They use real PostgreSQL, Temporal, process SIGKILL and mTLS but
+synthetic model, tool and authority responses (not real MCP interoperability).
+No reconciliation of an UNKNOWN provider outcome is implemented.
 
 The subsequent diagnostic model and separate synthetic read-only MCP call
 use the domain-separated trace ID derived from the verified Run UUID (the

@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "f81267aea20ce2e094502b3ca18e5a41fe87b227"
+RUNTIME_SHA = "b5e2a7473189c7be5f27ccd6a17642c5b75e2459"
 RUNTIME_SCHEMA_VERSION = 22
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 QUEUE = "agent-runtime-v1"
