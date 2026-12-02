@@ -31,6 +31,7 @@ import (
 	"github.com/avaargsh/agent-control-panel/internal/postfault"
 	"github.com/avaargsh/agent-control-panel/services/sandbox-journal/agentd"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -131,6 +132,17 @@ func newTenantEvidenceReader(t *testing.T, owner *pgxpool.Pool, tenant string) *
 	if err := reader.QueryRow(ctx, "SELECT session_user").Scan(&identity); err != nil || identity != role {
 		t.Fatalf("evidence query did not use distinct authenticated LOGIN: %q %v", identity, err)
 	}
+	// The evidence reader must not create TEMP objects that shadow trusted
+	// source objects. Exercise the actual database privilege, not just role metadata.
+	if _, err := reader.Exec(ctx, "CREATE TEMP TABLE acp_g05_temp_probe (id integer)"); err == nil {
+		t.Fatal("AgentD evidence reader unexpectedly created a TEMP table")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("TEMP creation did not fail with insufficient privilege: %v", err)
+		}
+	}
+	t.Log("ACP_AGENTD_SOURCE_TEMP_FENCE_PASS: independent LOGIN cannot create TEMP objects")
 	return reader
 }
 
