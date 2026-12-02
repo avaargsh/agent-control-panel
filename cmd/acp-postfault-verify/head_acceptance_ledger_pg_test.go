@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/avaargsh/agent-control-panel/internal/postfault"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -172,6 +174,77 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if err := postfault.VerifyHeadAcceptanceAtCheckpoint(raw, binding, pub, keys, now, current); err == nil {
 		t.Fatal("old signed acceptance passed current checkpoint")
 	}
+	// Provision a distinct authenticated read-only LOGIN in the disposable
+	// database only. The trusted writer remains the owner fixture.
+	readerName := "acp_head_reader_" + hex.EncodeToString(nonce[:])
+	readerIdent := pgx.Identifier{readerName}.Sanitize()
+	password := hex.EncodeToString(nonce[:])
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+readerIdent+" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := fresh.Exec(cleanup, "DROP OWNED BY "+readerIdent); err != nil {
+			t.Errorf("drop disposable reader grants: %v", err)
+		}
+		if _, err := admin.Exec(cleanup, "DROP ROLE "+readerIdent); err != nil {
+			t.Errorf("drop disposable reader: %v", err)
+		}
+	}()
+	for _, sql := range []string{
+		"REVOKE TEMPORARY ON DATABASE " + identifier + " FROM PUBLIC",
+		"REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+		"GRANT CONNECT ON DATABASE " + identifier + " TO " + readerIdent,
+		"GRANT USAGE ON SCHEMA public TO " + readerIdent,
+		"GRANT SELECT ON public.acp_g05_head_acceptance_ledger TO " + readerIdent,
+	} {
+		if _, err := fresh.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readerConfig := cfg.Copy()
+	readerConfig.ConnConfig.Database = database
+	readerConfig.ConnConfig.User = readerName
+	readerConfig.ConnConfig.Password = password
+	readerDB, err := pgxpool.NewWithConfig(ctx, readerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readerDB.Close()
+	reader := postfault.NewHeadAcceptanceReader(readerDB)
+	if got, err := reader.Current(ctx, binding); err != nil || got != current {
+		t.Fatalf("independent reader cannot see exact checkpoint: %v", err)
+	}
+	if _, err := postfault.NewHeadAcceptanceReader(fresh).Current(ctx, binding); err == nil {
+		t.Fatal("privileged owner accepted as read-only reader")
+	}
+	for _, sql := range []string{
+		"INSERT INTO public.acp_g05_head_acceptance_ledger SELECT * FROM public.acp_g05_head_acceptance_ledger WHERE false",
+		"UPDATE public.acp_g05_head_acceptance_ledger SET revoked=true",
+		"DELETE FROM public.acp_g05_head_acceptance_ledger",
+		"TRUNCATE public.acp_g05_head_acceptance_ledger",
+		"CREATE TEMP TABLE acp_head_shadow (id integer)",
+	} {
+		_, err := readerDB.Exec(ctx, sql)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("reader mutation not denied with insufficient privilege: %v", err)
+		}
+	}
+	// Column-only write grants must also invalidate the reader preflight.
+	if _, err := fresh.Exec(ctx, "GRANT UPDATE (revoked) ON public.acp_g05_head_acceptance_ledger TO "+readerIdent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Current(ctx, binding); err == nil {
+		t.Fatal("column-only writer grant escaped reader boundary")
+	}
+	if _, err := fresh.Exec(ctx, "REVOKE UPDATE (revoked) ON public.acp_g05_head_acceptance_ledger FROM "+readerIdent); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.Current(ctx, binding); err != nil || got != current {
+		t.Fatalf("reader did not recover after grant removal: %v", err)
+	}
 	if err := reopened.Revoke(ctx, binding, initial); err == nil {
 		t.Fatal("stale checkpoint revoked a newer acceptance")
 	}
@@ -181,10 +254,23 @@ func TestHeadAcceptanceLedgerPostgresCASAndRevocation(t *testing.T) {
 	if _, err := reopened.Current(ctx, binding); err == nil {
 		t.Fatal("revoked ledger exposed current acceptance")
 	}
-	statement.Revision = 4
+	if _, err := reader.Current(ctx, binding); err == nil {
+		t.Fatal("read-only consumer exposed revoked checkpoint")
+	}
+	// Test both a correctly consecutive stale expected revision and a
+	// correctly consecutive tombstone revision. A revision-gap failure
+	// would not prove that the terminal revoked state is enforced.
+	statement.Revision = 3
 	if _, err := reopened.Append(ctx, binding, signAcceptedHead(t, statement, private), current, now); err == nil {
+		t.Fatal("revoked scope accepted stale expected revision")
+	}
+	tombstone := current
+	tombstone.Revision++
+	statement.Revision = 4
+	if _, err := reopened.Append(ctx, binding, signAcceptedHead(t, statement, private), tombstone, now); err == nil {
 		t.Fatal("revoked original scope resurrected")
 	}
+	t.Log("ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial")
 	var count int
 	if err := fresh.QueryRow(ctx, "SELECT count(*) FROM public.acp_g05_head_acceptance_ledger").Scan(&count); err != nil || count != 3 {
 		t.Fatalf("expected exactly two accepts and one revocation: %d %v", count, err)
