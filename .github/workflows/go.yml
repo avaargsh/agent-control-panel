@@ -283,6 +283,84 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      - name: Require actual PostgreSQL Head acceptance ledger CAS and revocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-g05-head-ledger.log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceLedgerPostgresCASAndRevocation        run: go test -race -count=1 ./...
+      # The regular PR checkout above tests GitHub's synthetic merge commit.
+      # Security approval additionally needs the literal immutable PR source:
+      # do not pass synthetic-merge tests off as source HEAD evidence.
+      - name: Checkout exact pull request source SHA
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify literal source HEAD security regression and race
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          printf 'VERIFIED_SOURCE_ONLY_HEAD=%s\n' "$EXPECTED_SOURCE_SHA"
+          go test -count=1 -v -run '^TestAuthorityDatabaseRoleFailClosed$' ./cmd/acp-authority-api | tee source-head-role.log
+          grep -F -- '--- PASS: TestAuthorityDatabaseRoleFailClosed' source-head-role.log
+          if grep -F -- '--- SKIP: TestAuthorityDatabaseRoleFailClosed' source-head-role.log; then
+            echo 'source HEAD real PostgreSQL role security test was skipped' >&2
+            exit 1
+          fi
+          # Unratified trace-read policy must never compile into the normal service.
+          go list -f '{{range .GoFiles}}{{println .}}{{end}}' ./internal/admission > source-admission-gofiles.log
+          if grep -E '^trace_read_.*\.go$' source-admission-gofiles.log; then
+            echo 'unratified trace-read policy in ordinary build' >&2
+            exit 1
+          fi
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestTraceReadPreflight(LiveCatalog|Boundary)$' ./internal/admission | tee source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightLiveCatalog (' source-trace-read.log
+          grep -F -- '--- PASS: TestTraceReadPreflightBoundary (' source-trace-read.log
+          if grep -E -- '--- SKIP: TestTraceReadPreflight(LiveCatalog|Boundary)' source-trace-read.log; then
+            echo 'source HEAD trace-read catalog test was skipped' >&2
+            exit 1
+          fi
+          go test -race -count=1 ./cmd/acp-authority-api
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestAuthorityCutoverPostgres(DrainPrimitive|GenerationCAS|StoreContract|Migration|LedgerACL)$' ./cmd/acp-authority-api | tee cutover-probes.log
+          for probe in TestAuthorityCutoverPostgresDrainPrimitive TestAuthorityCutoverPostgresGenerationCAS TestAuthorityCutoverPostgresStoreContract TestAuthorityCutoverPostgresMigration TestAuthorityCutoverPostgresLedgerACL; do
+            grep -F -- "--- PASS: $probe (" cutover-probes.log
+            if grep -F -- "--- SKIP: $probe" cutover-probes.log; then
+              echo "Required cutover probe skipped: $probe" >&2
+              exit 1
+            fi
+          done
+          go test -race -count=1 -v -run '^TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS$' ./internal/authorityhttp | tee guard-cancel.log
+          for probe in capability protected_workspace; do
+            grep -F -- "--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS/$probe (" guard-cancel.log
+          done
+          grep -F -- '--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS (' guard-cancel.log
+          if grep -F -- '--- SKIP: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS' guard-cancel.log; then
+            echo 'Guard cancellation regression skipped' >&2
+            exit 1
+          fi
+      # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store verified offline preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-offline-preview-${{ github.sha }}-linux-amd64
+          path: |
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+ ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
