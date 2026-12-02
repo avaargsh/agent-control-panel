@@ -69,6 +69,9 @@ def failure_stage(output):
         match = re.match(r'^\s*[a-zA-Z0-9_]+_test\.go:[0-9]+: (.*)$', line)
         if match:
             diagnostic = match.group(1)
+            cli = re.fullmatch(r'installed Goal CLI failed: (HOLD_DIRECTORY|SUBMIT_TRANSPORT|SUBMIT_HTTP_[45][0-9]{2}|PREPARE|SUBMIT|STATUS|UNKNOWN)', diagnostic)
+            if cli:
+                return f'INSTALLED_GOAL_CLI_{cli[1]}'
             issue_prefix = ('disposable public Issue identity unavailable: '
                             'GitHub Issue source unavailable: issue ')
             if diagnostic == issue_prefix + 'transport':

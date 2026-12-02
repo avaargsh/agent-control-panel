@@ -70,6 +70,9 @@ class SameIssueRecoveryTest(unittest.TestCase):
             ('actual issuer token creation failed: 401 private-data', 'ISSUER_TOKEN'),
             ('real identity admission binding failed: private-data', 'ISSUER_IDENTITY'),
             ('GoalSubmit HTTP 403, want 201 private-data', 'GOAL_SUBMIT'),
+            ('installed Goal CLI failed: HOLD_DIRECTORY', 'INSTALLED_GOAL_CLI_HOLD_DIRECTORY'),
+            ('installed Goal CLI failed: SUBMIT_HTTP_403', 'INSTALLED_GOAL_CLI_SUBMIT_HTTP_403'),
+            ('installed Goal CLI failed: SUBMIT_HTTP_403 private-data', 'INSTALLED_GOAL'),
             ('external Issue Temporal probe failed: private-data', 'RUNTIME_RECOVERY'),
             ('unrecognized private-data', 'UNCLASSIFIED'),
         ):

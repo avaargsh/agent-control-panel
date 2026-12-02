@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,70 @@ type disposableGoalProcess struct {
 	hold    string
 }
 
+// testing.TempDir creates its numbered subdirectory with 0777 masked
+// by the ambient umask. Explicit owner-only mode is required by the shipped
+// CLI's HOLD precondition and also protects all local fixture credentials.
+func privateDisposableGoalWorkspace(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal("installed Goal could not secure the fixture workspace")
+	}
+	return dir
+}
+
+func TestDisposableGoalWorkspacePrivate(t *testing.T) {
+	dir := privateDisposableGoalWorkspace(t)
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("installed Goal HOLD directory must be owner-private")
+	}
+}
+
+// Return a bounded diagnostic category only, never arbitrary child stderr.
+func installedGoalCLIFailure(action, diagnostic string) string {
+	line := strings.TrimSpace(diagnostic)
+	if line == "acp-goal: hold record requires an existing private directory" {
+		return "HOLD_DIRECTORY"
+	}
+	if line == "acp-goal: GoalSubmit transport failed; outcome unknown, inspect ACP before retrying" {
+		return "SUBMIT_TRANSPORT"
+	}
+	if action == "submit" {
+		for code := 400; code < 600; code++ {
+			if line == fmt.Sprintf("acp-goal: GoalSubmit not accepted (HTTP %d); inspect ACP before retrying", code) ||
+				line == fmt.Sprintf("acp-goal: GoalSubmit returned HTTP %d; outcome unknown, inspect ACP before retrying", code) {
+				return fmt.Sprintf("SUBMIT_HTTP_%d", code)
+			}
+		}
+	}
+	switch action {
+	case "prepare":
+		return "PREPARE"
+	case "submit":
+		return "SUBMIT"
+	case "status":
+		return "STATUS"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func TestInstalledGoalCLIFailureBounded(t *testing.T) {
+	for _, tc := range []struct{ action, diagnostic, want string }{
+		{"submit", "acp-goal: hold record requires an existing private directory", "HOLD_DIRECTORY"},
+		{"submit", "acp-goal: GoalSubmit not accepted (HTTP 403); inspect ACP before retrying", "SUBMIT_HTTP_403"},
+		{"submit", "acp-goal: GoalSubmit returned HTTP 503; outcome unknown, inspect ACP before retrying", "SUBMIT_HTTP_503"},
+		{"submit", "acp-goal: GoalSubmit not accepted (HTTP 403); inspect ACP before retrying\nprivate-data", "SUBMIT"},
+		{"status", "private-data", "STATUS"},
+		{"unknown", "private-data", "UNKNOWN"},
+	} {
+		if got := installedGoalCLIFailure(tc.action, tc.diagnostic); got != tc.want {
+			t.Fatalf("unexpected category %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func startDisposableGoalProcess(t *testing.T, ctx context.Context, manifest issuegoal.Manifest, raw, prepared []byte, token string) *disposableGoalProcess {
 	t.Helper()
 	api, cli, acl := os.Getenv("ACP_DISPOSABLE_ISSUE_GOAL_API_BIN"), os.Getenv("ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN"), os.Getenv("ACP_DISPOSABLE_ISSUE_GOAL_ROLE_SQL")
@@ -104,7 +169,7 @@ func startDisposableGoalProcess(t *testing.T, ctx context.Context, manifest issu
 		}
 	}
 	dsn := disposableGoalRoleDSN(t, ctx, os.Getenv("ACP_DATABASE_URL"), acl)
-	dir := t.TempDir()
+	dir := privateDisposableGoalWorkspace(t)
 	write := func(name string, data []byte) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -130,7 +195,7 @@ func startDisposableGoalProcess(t *testing.T, ctx context.Context, manifest issu
 			t.Fatal("installed Goal CLI leaked bearer")
 		}
 		if err != nil {
-			t.Fatalf("installed Goal CLI %s failed: %v", args[0], err)
+			t.Fatalf("installed Goal CLI failed: %s", installedGoalCLIFailure(args[0], diagnostics.String()))
 		}
 		return out.Bytes()
 	}
