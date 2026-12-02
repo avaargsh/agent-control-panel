@@ -76,17 +76,25 @@ def failure_stage(output):
     return 'UNCLASSIFIED'
 
 
+def validate_database_urls(source_env):
+    for key, name in (('ACP_DATABASE_URL', 'acp72_disposable'),
+                      ('ACP_RUNTIME_DATABASE_URL', 'runtime72_disposable')):
+        try:
+            url = urlsplit(source_env.get(key, ''))
+            valid = (url.scheme == 'postgres' and url.hostname == '127.0.0.1' and url.port
+                     and url.path == '/' + name and url.query == 'sslmode=disable' and not url.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError('same-Run stage requires dedicated loopback databases')
+
+
 def run_same_issue(binary, endpoint, source_env):
     if not binary.is_absolute() or any(not source_env.get(key) for key in REQUIRED_ENV):
         raise ValueError('same-Run stage requires the preprovisioned disposable fixture')
     if any(not pathlib.Path(source_env[key]).is_absolute() for key in (*BINARY_ENV, 'ACP_REAL_IDP_CA')):
         raise ValueError('same-Run fixture paths must be absolute')
-    for key, name in (('ACP_DATABASE_URL', 'acp72_disposable'),
-                      ('ACP_RUNTIME_DATABASE_URL', 'runtime72_disposable')):
-        url = urlsplit(source_env[key])
-        if (url.scheme != 'postgres' or url.hostname != '127.0.0.1' or not url.port
-                or url.path != '/' + name or url.query != 'sslmode=disable' or url.fragment):
-            raise ValueError('same-Run stage requires dedicated loopback databases')
+    validate_database_urls(source_env)
     issuer = urlsplit(source_env['ACP_REAL_IDP_ISSUER'])
     if (issuer.scheme != 'https' or issuer.hostname != '127.0.0.1' or not issuer.port
             or issuer.path != '/realms/acp-ci' or issuer.username is not None

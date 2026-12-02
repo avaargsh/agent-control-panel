@@ -29,6 +29,8 @@ jobs:
         run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_worker_recovery.py -v
       - name: Verify opt-in same-Run stage offline
         run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_same_issue_recovery.py -v
+      - name: Verify reusable same-Run launcher offline
+        run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_prepare_same_issue_issuer.py -v
       - name: Start, verify, restart, and remove isolated Compose project
         run: bash experiments/agentgateway-standalone/docker_smoke.sh
 
@@ -210,18 +212,20 @@ jobs:
         env:
           ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp72_disposable?sslmode=disable
           ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime72_disposable?sslmode=disable
-          PGTEST_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/acp72_disposable?sslmode=disable
         shell: bash
         run: |
           set -euo pipefail
+          lab="$RUNNER_TEMP/acp-native-worker"
           export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/same-issue-runtime-api"
           export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN="$RUNNER_TEMP/same-issue-runtime.test"
           export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$RUNNER_TEMP/same-issue-temporal/temporal"
+          export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
+          export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
+          export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"
+          export ACP_RECOVERY_WEIGHTS="$lab/model.gguf"
+          export ACP_RECOVERY_TEST_BIN="$RUNNER_TEMP/same-issue-acp.test"
           test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
-          test "$(git hash-object issuer-fixture/scripts/test-real-oidc-admission.sh)" = '3b1fb44c4335b69a9a6caa9e5a340e01bf46ae61'
-          python3 experiments/agentgateway-standalone/prepare_same_issue_issuer.py issuer-fixture/scripts/test-real-oidc-admission.sh "$RUNNER_TEMP/same-issue-issuer.sh"
-          bash -n "$RUNNER_TEMP/same-issue-issuer.sh"
-          bash "$RUNNER_TEMP/same-issue-issuer.sh"
+          python3 -B experiments/agentgateway-standalone/prepare_same_issue_issuer.py issuer-fixture/scripts/test-real-oidc-admission.sh
 
   data-agent-catalog-validator:
     runs-on: ubuntu-24.04

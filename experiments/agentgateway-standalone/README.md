@@ -99,6 +99,47 @@ runs this opt-in live stage; Docker smoke and offline parser tests remain
 separate. Missing prerequisites are NOT_RUN, not acceptance. No business MCP,
 production authorization, Issue coding execution, terminal business write or billing.
 
+### Reuse the same-Run acceptance entry point outside CI
+
+The existing same-Run Hosted job and a local operator use the same launcher.
+On an authorized non-root disposable Linux host, provision the **fresh** named
+loopback databases above, a local Unix Docker context (no Docker environment
+overrides), and the exact prebuilt binaries and CPU-only model assets used in the
+[same-run-live-model job](../../.github/workflows/agentgateway-standalone-docker.yml).
+Port 8443 must be free. Verify the immutable checkout and asset identities before
+running; this command does not install Docker, PostgreSQL or build the binaries.
+
+From the ACP checkout, export the following with absolute paths to the verified
+fixture files and dedicated database DSNs (do not use live or shared databases):
+
+```sh
+export ACP_RUNTIME_API_BIN=/absolute/same-issue-runtime-api
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN=/absolute/same-issue-runtime.test
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI=/absolute/temporal
+export ACP_RECOVERY_TEST_BIN=/absolute/same-issue-acp.test
+export ACP_RECOVERY_PYTHON=/absolute/venv/bin/python
+export ACP_RECOVERY_GATEWAY=/absolute/agentgateway
+export ACP_RECOVERY_LLAMA_SERVER=/absolute/llama-server
+export ACP_RECOVERY_WEIGHTS=/absolute/model.gguf
+# ACP_DATABASE_URL and ACP_RUNTIME_DATABASE_URL must already be set.
+# Obtain the pinned issuer fixture from the existing source (not current HEAD).
+issuer=$(mktemp)
+trap 'rm -f -- "$issuer"' EXIT
+git show 5b0109cbafcf659f2230f7a38fc560b8644332a9:scripts/test-real-oidc-admission.sh > "$issuer"
+python3 -B experiments/agentgateway-standalone/prepare_same_issue_issuer.py "$issuer"
+```
+
+The launcher verifies the issuer source blob, required asset paths and disposable
+database names before starting the issuer, rejects remote Docker contexts and
+derives PGTEST_DSN from the ACP database. It ignores unrelated inherited
+environment secrets. The reused issuer fixture creates and cleans up its own
+temporary Keycloak instance; the existing smoke verifies a real CPU model,
+Runtime recovery and a separate synthetic read-only MCP request with the same
+diagnostic trace. Require the **`ACP_SAME_RUN_GATEWAY_MCP_TRACE_LOG_PASS`**
+marker and exit zero. This is a single acceptance entry point, not a persistent
+Agent installation, real business MCP dispatch, or production authorization.
+The databases belong to the operator; the launcher never drops them.
+
 ### Optional recovered Runtime Run correlation
 
 On a disposable integration host with the two-database mTLS fixture already configured, supply absolute paths in `ACP_GATEWAY_BIN`, `ACP_LLAMA_SERVER_BIN` and `ACP_GGUF_WEIGHTS`. Use `ACP_GATEWAY_PYTHONPATH` only if dependencies live outside the selected Python environment. Then run:
