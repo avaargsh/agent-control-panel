@@ -157,9 +157,12 @@ grep -Fq -- "--- PASS: $test_name " "$root/acceptance.log"
 if [[ "$mode" == oidc ]]; then
   # Stage, archive, and install only the two existing non-dispatch commands.
   # The payload is separate from generated realm, token and TLS fixtures;
-  # do not publish this test package, its configuration, or the job secrets.
+  # retain only this archive and its checksum on explicit preview opt-in.
+  # Never retain its surrounding configuration or the job secrets.
   revision="$(git rev-parse --verify HEAD)"
   [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+  goos="$(go env GOOS)"
+  goarch="$(go env GOARCH)"
   payload="$root/goal-payload"
   install_dir="$root/goal-install"
   archive="$root/goal-install.tar.gz"
@@ -170,10 +173,16 @@ if [[ "$mode" == oidc ]]; then
     grep -Fxq "$(printf '\tbuild\tvcs.revision=%s' "$revision")" <<<"$metadata"
     grep -Fxq $'\tbuild\tvcs.modified=false' <<<"$metadata"
     grep -Fxq $'\tbuild\tCGO_ENABLED=0' <<<"$metadata"
+    grep -Fxq "$(printf '\tbuild\tGOOS=%s' "$goos")" <<<"$metadata"
+    grep -Fxq "$(printf '\tbuild\tGOARCH=%s' "$goarch")" <<<"$metadata"
   done
-  printf 'source_commit=%s\nproduction=false\ndispatch=false\n' "$revision" > "$payload/BUILD-INFO.txt"
+  printf 'source_commit=%s\ngoos=%s\ngoarch=%s\nproduction=false\ndispatch=false\n' \
+    "$revision" "$goos" "$goarch" > "$payload/BUILD-INFO.txt"
   (cd "$payload"; sha256sum BUILD-INFO.txt bin/acp-goal-api bin/acp-goal > SHA256SUMS)
   tar -C "$payload" -czf "$archive" BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal
+  # Bind the exact archive before the installed process acceptance, not a rebuild.
+  diff -u <(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal) <(tar -tzf "$archive")
+  (cd "$root"; sha256sum goal-install.tar.gz > goal-install.tar.gz.sha256)
   tar -C "$install_dir" -xzf "$archive"
   (cd "$install_dir"; sha256sum --check --strict SHA256SUMS)
   test "$(find "$install_dir" -type f | wc -l)" -eq 4
@@ -191,5 +200,14 @@ if [[ "$mode" == oidc ]]; then
   # t.Helper() attributes the installed-process log to the named live test's call site.
   grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_BINDING: run_intent_id=[^[:space:]]+ status=PENDING$' "$root/goal-acceptance.log"
   grep -Eq '^[[:space:]]+live_provider_e2e_test\.go:[0-9]+: ACP_GOAL_INSTALLED_RECOVERY_PASS: same RunIntent after SIGKILL; HOLD preserved; submit/status revoked \(HTTP 404\); one outbox; no dispatch$' "$root/goal-acceptance.log"
+  (cd "$root"; sha256sum --check --strict goal-install.tar.gz.sha256)
   printf 'ACP_GOAL_INSTALL_PACKAGE_PASS source_commit=%s api=installed cli=installed production=false dispatch=false\n' "$revision"
+  if [[ -n "${ACP_GOAL_INSTALL_PREVIEW_DIR:-}" ]]; then
+    # Require a fresh private directory; no stale or unrelated files may be uploaded.
+    mkdir -m 0700 -- "$ACP_GOAL_INSTALL_PREVIEW_DIR"
+    cp -- "$archive" "$root/goal-install.tar.gz.sha256" "$ACP_GOAL_INSTALL_PREVIEW_DIR/"
+    (cd "$ACP_GOAL_INSTALL_PREVIEW_DIR"; sha256sum --check --strict goal-install.tar.gz.sha256)
+    printf 'ACP_GOAL_INSTALL_PREVIEW_PASS tested_commit=%s platform=%s/%s production=false dispatch=false\n' \
+      "$revision" "$goos" "$goarch"
+  fi
 fi

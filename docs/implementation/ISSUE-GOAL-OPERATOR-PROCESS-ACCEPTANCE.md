@@ -9,7 +9,7 @@ The command in `scripts/test-real-oidc-admission.sh` builds **two real executabl
 - Build the existing `acp-goal-api` and `acp-goal` commands with CGO disabled, VCS stamping enabled, and an exact clean source revision.
 - Stage a four-file payload (two binaries, BUILD-INFO.txt and SHA256SUMS), archive it, extract it into a fresh temporary installation directory, and verify every checksum.
 - Run the existing live named test with the extracted binaries. The script requires the test's PASS and prints `ACP_GOAL_INSTALL_PACKAGE_PASS` with the source commit only after successful process acceptance.
-- Neither the ephemeral archive nor generated credentials are uploaded. This is not a release, production deployment or general-purpose installer.
+- The live workflow stores only the **same tested archive** and its outer SHA-256 checksum after the installed recovery gate passes. It never uploads the surrounding disposable job root, generated credentials, test database or TLS material. This is not a release, production deployment or general-purpose installer.
 
 ```sh
 # Executed only in the disposable CI job that supplies PGTEST_DSN.
@@ -38,6 +38,36 @@ postfault proof, or permission to retry.
 
 The ordinary non-live `go test -race -count=1 ./...` workflow compiles these tests, but **does not run** the live process path unless `ACP_REAL_GOAL_PROCESS=1` and the disposable CI environment and binaries exist. The dedicated live-issuer workflow must report `--- PASS: TestRealGoalHTTPKeycloakGitHubPostgres`; zero tests or skipped tests are failures in its shell harness.
 
+## Download and verify the non-production Linux/amd64 preview
+
+Open a successful [Live OIDC service-account admission workflow run](https://github.com/avaargsh/agent-control-panel/actions/workflows/real-oidc-admission.yml). For a PR, confirm **both** `live-issuer (source)` and `live-issuer (merge)` passed at the intended exact revisions. Download the artifact matching the desired checkout and SHA:
+
+- `acp-goal-install-source-<source-head-sha>-linux-amd64-attempt-<n>`
+- `acp-goal-install-merge-<synthetic-merge-sha>-linux-amd64-attempt-<n>`
+
+Each job uploads its own archive only after its own live gate passes; an artifact from one passing job is not proof of the other checkout. The artifacts expire after seven days. They are CI previews, not versioned releases or signed provenance.
+
+Unzip the downloaded Actions artifact, then from that directory on a Linux/amd64 machine:
+
+```sh
+set -euo pipefail # Bash
+sha256sum --check --strict goal-install.tar.gz.sha256
+# Reject unexpected paths or non-regular-file members before extraction.
+test "$(tar -tzf goal-install.tar.gz)" = "$(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal)"
+tar -tvzf goal-install.tar.gz | awk 'substr($1,1,1) != "-" { exit 1 }'
+install_dir="$(mktemp -d)"
+tar -C "$install_dir" -xzf goal-install.tar.gz
+(
+  cd "$install_dir"
+  sha256sum --check --strict SHA256SUMS
+  cat BUILD-INFO.txt
+)
+```
+
+Verify `source_commit` in BUILD-INFO.txt equals the artifact's exact **tested checkout** SHA (the merge SHA for a merge artifact), `goos=linux`, `goarch=amd64`, `production=false` and `dispatch=false`. The two executables were built with CGO disabled; no Go SDK is needed to run them. SHA-256 verifies integrity when compared with the trusted CI artifact, not independent publisher identity.
+
+Follow [Goal TLS host prerequisites and commands](ISSUE-GOAL-TLS-HOST.md): supply your own already-migrated PostgreSQL 16 authority, catalog membership, verified OAuth introspection issuer, direct loopback TLS and private secrets. Replace `go run ./cmd/acp-goal-api` with `"$install_dir/bin/acp-goal-api"` and `go run ./cmd/acp-goal` with `"$install_dir/bin/acp-goal"` in those commands. No database installer, provider configuration, Runtime dispatch, or protected-effect authority is included. On ambiguous admission results preserve the original HOLD and use the existing authenticated status lookup, never an automatic re-POST.
+
 ## What this does *not* prove
 
 - No main branch protection: the demo's `RequireProtectedBranch=false` exception is valid **only** under explicit `ACP_GOAL_ENV=test`; production remains fail-closed.
@@ -47,4 +77,4 @@ The ordinary non-live `go test -race -count=1 ./...` workflow compiles these tes
 - A test-local self-signed certificate and disposable Keycloak realm do not establish enterprise PKI/IAM operational readiness.
 - The test covers a **first real submission**, API-process SIGKILL and read-only reconciliation, plus role-revoked **denied submit/status**. It does not guarantee that re-observing live public GitHub repeatedly will always succeed: see the distinct live-provider replay success and HTTP 503 uncertainty in [live acceptance evidence](ISSUE-GOAL-LIVE-ACCEPTANCE.md).
 
-**Approval boundary:** #86 remains Draft on the stacked #82 → #85 → #86 path. No merge or full-M1 production claim without exact-HEAD hosted CI, independent review and protected-source/signed-rule evidence.
+**Approval boundary:** The original #86 host was integrated; the ACP product integration candidate [#186](https://github.com/avaargsh/agent-control-panel/pull/186) remains Draft/HOLD. No merge or full-M1 production claim without exact-HEAD hosted CI, independent review and protected-source/signed-rule evidence.
