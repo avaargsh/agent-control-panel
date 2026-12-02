@@ -130,9 +130,11 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		}
 		return raw
 	}
+	started := time.Now()
+	clock := func() time.Time { return now.Add(time.Since(started)) }
 	verify := func(raw []byte) error {
 		return consumer.VerifyAcceptedAgentDRecovery(ctx, raw, binding, acceptorPub, keys,
-			endpoint, credentials, bundle, now)
+			endpoint, credentials, bundle, clock())
 	}
 	assertDeniedBeforeSource := func(raw []byte) {
 		t.Helper()
@@ -141,20 +143,47 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 			t.Fatalf("unaccepted statement reached source or passed: %v", err)
 		}
 	}
-	first := mint(1)
-	assertDeniedBeforeSource(first)
-	initial, err := ledger.Append(ctx, binding, first, postfault.HeadAcceptanceCheckpoint{}, now)
+	publisher, err := postfault.NewHeadAcceptancePublisher(ledger, acceptorPrivate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := mint(2)
-	assertDeniedBeforeSource(second)
-	current, err := ledger.Append(ctx, binding, second, initial, now)
-	if err != nil {
-		t.Fatal(err)
+	_, wrongSigner := sourcePublicPrivate(t)
+	if _, err := postfault.NewHeadAcceptancePublisher(ledger, wrongSigner); err == nil {
+		t.Fatal("foreign signing key accepted")
 	}
-	assertDeniedBeforeSource(first)
+	assertDeniedBeforeSource(mint(1))
+	var empty postfault.HeadAcceptanceCheckpoint
+	invalid := bundle
+	invalid.Receipts = nil
 	before := sourceReads.Load()
+	if raw, _, err := publisher.Publish(ctx, binding, empty, invalid, endpoint, credentials, clock(), time.Minute); err == nil ||
+		len(raw) != 0 || sourceReads.Load() != before {
+		t.Fatal("publisher signed an invalid source bundle")
+	}
+	if _, err := ledger.Current(ctx, binding); err == nil {
+		t.Fatal("failed publication mutated ledger")
+	}
+	first, initial, err := publisher.Publish(ctx, binding, empty, bundle, endpoint, credentials, clock(), time.Minute)
+	if err != nil || initial.Revision != 1 || sourceReads.Load() != before+1 {
+		t.Fatalf("initial publisher must verify one real source before commit: %v", err)
+	}
+	assertDeniedBeforeSource(mint(2))
+	higher := binding
+	advanced := head
+	advanced.InspectCount++
+	advanced.JournalVersion++
+	higher.AgentDHead = &advanced
+	before = sourceReads.Load()
+	if raw, _, err := publisher.Publish(ctx, higher, initial, bundle, endpoint, credentials, clock(), time.Minute); err == nil ||
+		len(raw) != 0 || sourceReads.Load() != before {
+		t.Fatal("publisher advanced Inspect head without independent extension proof")
+	}
+	second, current, err := publisher.Publish(ctx, binding, initial, bundle, endpoint, credentials, clock(), time.Minute)
+	if err != nil || current.Revision != 2 || sourceReads.Load() != before+1 {
+		t.Fatalf("same-head renewal must verify real source before commit: %v", err)
+	}
+	assertDeniedBeforeSource(first)
+	before = sourceReads.Load()
 	if err := verify(second); err != nil || sourceReads.Load() != before+1 {
 		t.Fatalf("current acceptance did not verify exactly one actual source request: %v", err)
 	}
@@ -162,5 +191,11 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 		t.Fatal(err)
 	}
 	assertDeniedBeforeSource(second)
+	before = sourceReads.Load()
+	if raw, _, err := publisher.Publish(ctx, binding, current, bundle, endpoint, credentials, clock(), time.Minute); err == nil ||
+		len(raw) != 0 || sourceReads.Load() != before {
+		t.Fatal("revoked scope reached publisher source verification")
+	}
 	t.Log("ACP_G05_INDEPENDENT_LEDGER_REAL_MTLS_PASS: separate PG16 reader, current acceptance one source request, missing stale revoked denied before source")
+	t.Log("ACP_G05_HEAD_PUBLISHER_SOURCE_GATE_PASS: source before signing, invalid bundle and foreign key denied, same-head renewal, revoked publication denied")
 }
