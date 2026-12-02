@@ -230,10 +230,22 @@ func verifyIndependentAcceptance(t *testing.T, ctx context.Context, bundle postf
 	if err := verify(second); err != nil || sourceReads.Load() != before+1 {
 		t.Fatalf("current acceptance did not verify exactly one actual source request: %v", err)
 	}
+	// Run the installed executable using the actual wall clock, rather than
+	// the library fixture's one-second-ahead clock.
+	if delay := time.Until(clock()); delay > 0 {
+		time.Sleep(delay)
+	}
+	installed := newInstalledCLI(t, binding, bundle, keys, acceptorPub, endpoint, credentials, role, password, sourceReads)
+	installed(first, false, true, false)
+	installed(second, false, false, false)
+	installed(second, false, true, true)
+	installed(second, true, true, false)
 	if err := ledger.Revoke(ctx, binding, current); err != nil {
 		t.Fatal(err)
 	}
 	assertDeniedBeforeSource(second)
+	installed(second, false, true, false)
+	t.Log("ACP_G05_INSTALLED_CLI_TLS_PASS: current one source request, stale missing config foreign CA revoked denied")
 	if raw, err := consumer.RecoverCurrent(ctx, binding, current, acceptorPub, keys, clock()); err == nil || len(raw) != 0 {
 		t.Fatal("revoked receipt recovered")
 	}

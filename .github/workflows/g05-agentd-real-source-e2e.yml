@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'integration/agentdsourcee2e/**'
+      - 'cmd/acp-postfault-verify/**'
       - 'internal/postfault/**'
       - 'migrations/head-acceptance/**'
       - 'services/sandbox-journal/**'
@@ -83,6 +84,35 @@ jobs:
           fi
           go mod verify
           (cd source-pinned/services/sandbox-journal && go mod verify)
+      - name: Provision independent disposable PostgreSQL TLS and install exact CLI
+        shell: bash
+        env:
+          ACCEPTANCE_CONTAINER: ${{ job.services.acceptance-postgres.id }}
+        run: |
+          set -euo pipefail
+          tls_dir="$(mktemp -d "$RUNNER_TEMP/g05-db-tls.XXXXXX")"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=acceptance-ci-ca -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.pem" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -keyout "$tls_dir/server.key" -out "$tls_dir/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$tls_dir/server.ext"
+          openssl x509 -req -in "$tls_dir/server.csr" -CA "$tls_dir/ca.pem" -CAkey "$tls_dir/ca.key" -CAcreateserial -days 1 -extfile "$tls_dir/server.ext" -out "$tls_dir/server.crt" >/dev/null 2>&1
+          test -n "$ACCEPTANCE_CONTAINER"
+          docker cp "$tls_dir/server.crt" "$ACCEPTANCE_CONTAINER:/var/lib/postgresql/data/server.crt"
+          docker cp "$tls_dir/server.key" "$ACCEPTANCE_CONTAINER:/var/lib/postgresql/data/server.key"
+          docker exec "$ACCEPTANCE_CONTAINER" sh -ec 'chown postgres:postgres "$PGDATA/server.crt" "$PGDATA/server.key"; chmod 600 "$PGDATA/server.key"'
+          docker exec "$ACCEPTANCE_CONTAINER" psql -v ON_ERROR_STOP=1 -U acceptance_ci -d g05_acceptance -c "ALTER SYSTEM SET ssl = 'on'"
+          docker exec "$ACCEPTANCE_CONTAINER" psql -v ON_ERROR_STOP=1 -U acceptance_ci -d g05_acceptance -c "SELECT pg_reload_conf()"
+          for attempt in $(seq 1 20); do
+            if docker exec "$ACCEPTANCE_CONTAINER" psql -At -U acceptance_ci -d g05_acceptance -c "SHOW ssl" | grep -Fxq on; then break; fi
+            sleep 1
+          done
+          docker exec "$ACCEPTANCE_CONTAINER" psql -At -U acceptance_ci -d g05_acceptance -c "SHOW ssl" | grep -Fxq on
+          build_dir="$(mktemp -d "$RUNNER_TEMP/g05-cli-build.XXXXXX")"
+          install_dir="$(mktemp -d "$RUNNER_TEMP/g05-cli-install.XXXXXX")"
+          CGO_ENABLED=0 go build -o "$build_dir/acp-postfault-verify" ./cmd/acp-postfault-verify
+          install -m 0755 "$build_dir/acp-postfault-verify" "$install_dir/acp-postfault-verify"
+          cmp "$build_dir/acp-postfault-verify" "$install_dir/acp-postfault-verify"
+          printf 'G05_INSTALLED_CLI=%s\nG05_ACCEPTANCE_CA=%s\n' "$install_dir/acp-postfault-verify" "$tls_dir/ca.pem" >> "$GITHUB_ENV"
+          rm -f "$tls_dir/ca.key" "$tls_dir/server.key" "$tls_dir/server.csr"
       - name: Compose real ACP and pinned source Go modules WITHOUT modifying checked-in deps
         run: go work init . ./integration/agentdsourcee2e ./source-pinned/services/sandbox-journal
       - name: Real PG16 journal, Linux Wait, mTLS source Handler and ACP G05
@@ -98,5 +128,6 @@ jobs:
           grep -Fq 'ACP_G05_HEAD_PUBLISHER_SOURCE_GATE_PASS: source before signing, invalid bundle and foreign key denied, same-head renewal, revoked publication denied' "$log"
           grep -Fq 'ACP_G05_PUBLISHER_RECEIPT_READBACK_PASS: exact signed bytes recovered without another source call; revoked denied' "$log"
           grep -Fq 'ACP_G05_HEAD_OPERATION_READBACK_PASS: whole response discarded, exact operation recovered, replay reuse stale revoked denied' "$log"
+          grep -Fq 'ACP_G05_INSTALLED_CLI_TLS_PASS: current one source request, stale missing config foreign CA revoked denied' "$log"
       - name: Vet complete two-module integration
         run: go vet ./integration/agentdsourcee2e
