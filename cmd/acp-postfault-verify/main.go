@@ -43,7 +43,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "POSTFAULT RECOVERY BLOCKED:", err)
 		os.Exit(1)
 	}
-	fmt.Println("POSTFAULT RECOVERY VERIFIED: signed cross-authority continuity and original AgentD source chain satisfied")
+	fmt.Println("POSTFAULT RECOVERY VERIFIED: independent current checkpoint and signed original AgentD source chain satisfied")
 }
 
 func run(args []string) error {
@@ -52,6 +52,7 @@ func run(args []string) error {
 	bundlePath := flags.String("bundle", "", "externally signed recovery bundle")
 	expectedPath := flags.String("expected", "", "original ACP/Runtime/AgentD same-Run binding and pinned Inspect Head")
 	headAcceptancePath := flags.String("head-acceptance", "", "independently signed Run/Guard/AgentD Head acceptance envelope")
+	readerConfigPath := flags.String("head-reader-config", "", "private independently provisioned PostgreSQL reader configuration")
 	trustDir := flags.String("trust-dir", "", "out-of-band trusted authority public keys")
 	agentDEndpoint := flags.String("agentd-evidence-endpoint", "", "trusted HTTPS AgentD evidence endpoint")
 	agentDClientCert := flags.String("agentd-client-cert", "", "per-tenant mTLS client certificate PEM")
@@ -131,16 +132,26 @@ func run(args []string) error {
 	if err != nil {
 		return errors.New("per-tenant AgentD mTLS client configuration unavailable")
 	}
-	expectedWait := postfault.ExpectedAgentDWait{
-		Ref: *expected.AgentDRef, GuardOperationID: expected.AgentDGuardOperationID,
+	endpoint, err := canonicalAgentDEvidenceEndpoint(*agentDEndpoint)
+	if err != nil {
+		return err
 	}
-	trustedHead := postfault.TrustedAgentDInspectHead{
-		InspectCount:   expected.AgentDHead.InspectCount,
-		JournalVersion: expected.AgentDHead.JournalVersion,
-		Digest:         expected.AgentDHead.Digest,
+	config, err := loadHeadReaderConfig(*readerConfigPath)
+	if err != nil {
+		return err
 	}
-	return verifyBoundAgentDEvidence(context.Background(), *agentDEndpoint,
-		credentials, bundle, keys, expectedWait, trustedHead, now)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	pool, err := openHeadReaderPool(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	// No signature-only fallback: the independently authenticated database
+	// must confirm this exact signed checkpoint both before and after source.
+	return postfault.NewHeadAcceptanceReader(pool).VerifyAcceptedAgentDRecovery(ctx,
+		acceptanceBytes, expected, ed25519.PublicKey(headKey), keys, endpoint,
+		credentials, bundle, time.Now().UTC())
 }
 
 // verifyBoundAgentDEvidence preserves the original CLI base-URL contract,
@@ -150,16 +161,24 @@ func verifyBoundAgentDEvidence(ctx context.Context, endpoint string, credentials
 	bundle postfault.Bundle, keys map[string]ed25519.PublicKey,
 	expected postfault.ExpectedAgentDWait, head postfault.TrustedAgentDInspectHead,
 	now time.Time) error {
+	canonical, err := canonicalAgentDEvidenceEndpoint(endpoint)
+	if err != nil {
+		return err
+	}
+	return postfault.FetchAndVerifyAgentDEvidence(ctx, canonical, credentials,
+		bundle, keys, expected, head, now)
+}
+
+func canonicalAgentDEvidenceEndpoint(endpoint string) (string, error) {
 	uri, err := url.Parse(endpoint)
 	if err != nil || uri.Scheme != "https" || uri.Host == "" || uri.Hostname() == "" ||
 		uri.User != nil || uri.RawQuery != "" || uri.ForceQuery ||
 		uri.Fragment != "" || uri.Opaque != "" || uri.RawPath != "" ||
 		(uri.Path != "" && uri.Path != "/" && uri.Path != postfault.AgentDEvidenceReadPath) {
-		return errors.New("untrusted AgentD evidence endpoint")
+		return "", errors.New("untrusted AgentD evidence endpoint")
 	}
 	uri.Path = postfault.AgentDEvidenceReadPath
-	return postfault.FetchAndVerifyAgentDEvidence(ctx, uri.String(), credentials,
-		bundle, keys, expected, head, now)
+	return uri.String(), nil
 }
 
 func newAgentDEvidenceTLSConfig(certPath, keyPath, caPath, serverName string) (*tls.Config, error) {

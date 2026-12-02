@@ -91,3 +91,44 @@ The dedicated root CI tests both the canonical verifier and scoped mTLS adapter 
 This Draft copies the genuinely additional tests/CI/docs and the real source integration from #114/#115 onto the **latest #112** source tree. The two conflicting `internal/postfault/agentd_evidence_client*.go` files are NOT overwritten or concatenated. The only new production file is `agentd_evidence_mtls_client.go` implementing identity-checked, proxy-free TLS transport that delegates to existing canonical `AgentDEvidenceClient.Verify`, and the original #114 test suite now directly uses canonical source wire types and `inspectSourceDigest`. Old Draft #114 remains separate/unmerged until review resolution.
 
 The complete signed-evidence Golden Path stays **BLOCKED** for production until independently authenticated source proof exists. Development PR CI explicitly reports the full gate as **NOT_RUN**, never PASS.
+
+
+## Independent checkpoint reader — product CLI candidate
+
+A signed acceptance file alone is no longer sufficient for the CLI success
+path. Supply the existing evidence and trust inputs plus
+`--head-reader-config /absolute/operator-owned/reader.json`. This private
+regular JSON file (mode 0600) must be independently provisioned, never
+generated from the AgentD response. Its strict schema is:
+
+```json
+{
+  "schema": "acp.g05-head-reader-config/v1",
+  "host": "acceptance-db.example.internal",
+  "port": 5432,
+  "database": "g05_acceptance",
+  "user": "acceptance_reader",
+  "password": "<operator-provisioned-secret>",
+  "server_ca": "/absolute/operator-owned/acceptance-ca.pem"
+}
+```
+
+The CLI uses one explicit TCP endpoint, independent CA and hostname verified
+TLS 1.3, no plaintext or secondary-host fallback. It requires the separate
+acceptance database with migrations 0001, 0002 and 0003 applied by its
+owner, and an independently authenticated LOGIN with SELECT on the ledger,
+no write, schema/database CREATE, TEMP, membership or elevated privileges.
+Do not apply these migrations or privilege restrictions to the AgentD source
+database. No database credentials belong in command-line arguments, bundles,
+logs, source control or generated example artifacts.
+
+The reader validates the current revision and digest before and after the
+same canonical mTLS source verification. Missing configuration, database
+failure, stale/revoked checkpoint or invalid evidence fails closed; no
+signature-only mode is exposed by the CLI. The earlier consumer-only section
+describes the historical signature preflight, not the final success path.
+This is still a non-production candidate: the operator must independently
+provision database TLS, the reader LOGIN and trust roots, and the deployed
+ACP/Guard-aware acceptance publisher/PEP is not delivered by this CLI.
+The pre/post snapshots are not an atomic authorization lease. No execution,
+retry, Permit issuance, physical release or production readiness is inferred.

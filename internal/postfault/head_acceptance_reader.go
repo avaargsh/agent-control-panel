@@ -165,7 +165,7 @@ func (r *HeadAcceptanceReader) VerifyCurrentAcceptance(ctx context.Context, raw 
 // VerifyAcceptedAgentDRecovery is the concrete read-only recovery consumer.
 // It uses the existing canonical AgentD mTLS verifier, not a second parser
 // or a new dispatch path. The operator-provisioned independent Reader is
-// mandatory. This candidate is not connected to the CLI or a deployed issuer.
+// mandatory. This is also the CLI verification path; no deployed issuer is provided.
 func (r *HeadAcceptanceReader) VerifyAcceptedAgentDRecovery(ctx context.Context,
 	raw []byte, binding HeadAcceptanceBinding, acceptor ed25519.PublicKey,
 	keys map[string]ed25519.PublicKey, endpoint string, credentials *tls.Config,

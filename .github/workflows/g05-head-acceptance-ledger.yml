@@ -74,6 +74,14 @@ jobs:
           for scenario in older_revision newer_unaccepted_revision same_revision_equivocation; do
             grep -Fq -- "--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint/$scenario " "$log"
           done
+      - name: Require independent CLI reader configuration boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/g05-cli-reader.log"
+          go test -race -count=1 -v -run '^TestPostfaultCLIIndependentReaderConfig$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestPostfaultCLIIndependentReaderConfig ' "$log"
+          grep -Fq 'ACP_G05_CLI_HEAD_READER_CONFIG_PASS: pinned TLS13 and CA, missing insecure or unsafe configuration denied' "$log"
       - name: Require actual disposable PostgreSQL CAS and reader privilege denial
         shell: bash
         run: |
