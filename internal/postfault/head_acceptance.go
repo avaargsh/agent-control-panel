@@ -53,11 +53,12 @@ type HeadAcceptanceEnvelope struct {
 // exist in this Draft; the verifier refuses unsigned or altered claims but
 // cannot establish that this is the latest acceptance revision.
 type HeadAcceptanceStatement struct {
-	Schema     string                `json:"schema"`
-	Binding    HeadAcceptanceBinding `json:"binding"`
-	Revision   uint64                `json:"revision"`
-	AcceptedAt time.Time             `json:"accepted_at"`
-	ExpiresAt  time.Time             `json:"expires_at"`
+	Schema     string                   `json:"schema"`
+	Binding    HeadAcceptanceBinding    `json:"binding"`
+	Revision   uint64                   `json:"revision"`
+	AcceptedAt time.Time                `json:"accepted_at"`
+	ExpiresAt  time.Time                `json:"expires_at"`
+	Operation  *HeadAcceptanceOperation `json:"operation,omitempty"`
 }
 
 var ErrHeadAcceptance = errors.New("independent signed AgentD Head acceptance unavailable or untrusted")
@@ -108,7 +109,8 @@ func VerifyHeadAcceptance(raw []byte, expected HeadAcceptanceBinding,
 	if err != nil || !bytes.Equal(payload, canonicalPayload) ||
 		accepted.Schema != HeadAcceptanceSchema ||
 		accepted.Binding.Schema != HeadAcceptanceBindingVersion ||
-		accepted.Revision == 0 || !reflect.DeepEqual(accepted.Binding, expected) ||
+		accepted.Revision == 0 || (accepted.Operation != nil && !accepted.Operation.valid()) ||
+		!reflect.DeepEqual(accepted.Binding, expected) ||
 		expected.AgentDRef.TenantID != expected.Subject.TenantID ||
 		expected.AgentDRef.RunID != expected.Subject.RunID ||
 		expected.AgentDGuardOperationID != expected.Subject.GuardOperationID ||
@@ -148,4 +150,59 @@ func VerifyHeadAcceptanceAtCheckpoint(raw []byte, expected HeadAcceptanceBinding
 		return ErrHeadAcceptance
 	}
 	return nil
+}
+
+// HeadAcceptanceOperation is a caller-held reconciliation identity. Its
+// digest covers the exact original publication request, not the response.
+// It is signed as part of the acceptance statement and never grants authority.
+type HeadAcceptanceOperation struct {
+	ID            string `json:"id"`
+	RequestDigest string `json:"request_digest"`
+}
+
+func (o HeadAcceptanceOperation) valid() bool {
+	return safeID(o.ID) && validDigest(o.RequestDigest)
+}
+
+// NewHeadAcceptanceOperation constructs a stable request identity before
+// publication. The endpoint, credentials and clock are trusted deployment
+// configuration, not request arguments. Receipt order and the exact binding
+// representation are part of the request identity.
+func NewHeadAcceptanceOperation(id string, binding HeadAcceptanceBinding,
+	expected HeadAcceptanceCheckpoint, bundle Bundle, lifetime time.Duration) (HeadAcceptanceOperation, error) {
+	if !safeID(id) || lifetime <= 0 || lifetime > 5*time.Minute {
+		return HeadAcceptanceOperation{}, ErrHeadAcceptance
+	}
+	if _, err := acceptanceLedgerScope(binding); err != nil {
+		return HeadAcceptanceOperation{}, err
+	}
+	raw, err := json.Marshal(struct {
+		Binding  HeadAcceptanceBinding    `json:"binding"`
+		Expected HeadAcceptanceCheckpoint `json:"expected"`
+		Bundle   Bundle                   `json:"bundle"`
+		Lifetime int64                    `json:"lifetime_ns"`
+	}{binding, expected, bundle, int64(lifetime)})
+	if err != nil || len(raw) > 256<<10 {
+		return HeadAcceptanceOperation{}, ErrHeadAcceptance
+	}
+	digest := sha256.Sum256(append([]byte("acp.g05-head-publication-request/v1\x00"), raw...))
+	return HeadAcceptanceOperation{ID: id, RequestDigest: "sha256:" + hex.EncodeToString(digest[:])}, nil
+}
+
+// Only inspect operation metadata AFTER the entire envelope has passed the
+// canonical signature and binding verifier. Never trust this parser alone.
+func verifiedAcceptanceOperation(raw []byte) (*HeadAcceptanceOperation, error) {
+	var envelope HeadAcceptanceEnvelope
+	if !StrictDecode(bytes.TrimSpace(raw), &envelope) {
+		return nil, ErrHeadAcceptance
+	}
+	payload, err := base64.StdEncoding.Strict().DecodeString(envelope.PayloadB64)
+	if err != nil {
+		return nil, ErrHeadAcceptance
+	}
+	var statement HeadAcceptanceStatement
+	if !StrictDecode(payload, &statement) || (statement.Operation != nil && !statement.Operation.valid()) {
+		return nil, ErrHeadAcceptance
+	}
+	return statement.Operation, nil
 }

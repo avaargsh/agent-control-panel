@@ -97,5 +97,6 @@ jobs:
           grep -Fq 'ACP_G05_INDEPENDENT_LEDGER_REAL_MTLS_PASS: separate PG16 reader, current acceptance one source request, missing stale revoked denied before source' "$log"
           grep -Fq 'ACP_G05_HEAD_PUBLISHER_SOURCE_GATE_PASS: source before signing, invalid bundle and foreign key denied, same-head renewal, revoked publication denied' "$log"
           grep -Fq 'ACP_G05_PUBLISHER_RECEIPT_READBACK_PASS: exact signed bytes recovered without another source call; revoked denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_OPERATION_READBACK_PASS: whole response discarded, exact operation recovered, replay reuse stale revoked denied' "$log"
       - name: Vet complete two-module integration
         run: go vet ./integration/agentdsourcee2e

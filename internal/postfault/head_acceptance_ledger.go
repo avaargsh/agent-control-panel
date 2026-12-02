@@ -74,11 +74,12 @@ func acceptanceLedgerScope(b HeadAcceptanceBinding) (string, error) {
 var ErrHeadAcceptanceCommitUnknown = errors.New("Head acceptance commit outcome unknown")
 
 type ledgerRow struct {
-	checkpoint HeadAcceptanceCheckpoint
-	count      uint64
-	head       string
-	revoked    bool
-	envelope   []byte
+	checkpoint  HeadAcceptanceCheckpoint
+	count       uint64
+	head        string
+	revoked     bool
+	envelope    []byte
+	operationID string
 }
 
 type ledgerQueryer interface {
@@ -88,9 +89,9 @@ type ledgerQueryer interface {
 func readAcceptanceLedger(ctx context.Context, q ledgerQueryer, scope string) (ledgerRow, error) {
 	var row ledgerRow
 	var revision, count int64
-	err := q.QueryRow(ctx, `SELECT revision,payload_digest,inspect_count,head_digest,revoked,envelope
+	err := q.QueryRow(ctx, `SELECT revision,payload_digest,inspect_count,head_digest,revoked,envelope,COALESCE(operation_id,'')
 		FROM public.acp_g05_head_acceptance_ledger WHERE scope_digest=$1
-		ORDER BY revision DESC LIMIT 1`, scope).Scan(&revision, &row.checkpoint.PayloadDigest, &count, &row.head, &row.revoked, &row.envelope)
+		ORDER BY revision DESC LIMIT 1`, scope).Scan(&revision, &row.checkpoint.PayloadDigest, &count, &row.head, &row.revoked, &row.envelope, &row.operationID)
 	if err != nil {
 		return ledgerRow{}, err
 	}
@@ -143,6 +144,14 @@ func (s *HeadAcceptanceLedger) Append(ctx context.Context, binding HeadAcceptanc
 		expected.Revision >= math.MaxInt64 || candidate.Revision != expected.Revision+1 {
 		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
 	}
+	operation, err := verifiedAcceptanceOperation(raw)
+	if err != nil {
+		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
+	}
+	var operationID string
+	if operation != nil {
+		operationID = operation.ID
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
@@ -162,7 +171,7 @@ func (s *HeadAcceptanceLedger) Append(ctx context.Context, binding HeadAcceptanc
 			return HeadAcceptanceCheckpoint{}, ErrHeadAcceptance
 		}
 	}
-	if err := insertAcceptanceLedger(ctx, tx, scope, candidate, binding.AgentDHead.InspectCount, binding.AgentDHead.Digest, false, raw); err != nil {
+	if err := insertAcceptanceLedger(ctx, tx, scope, candidate, binding.AgentDHead.InspectCount, binding.AgentDHead.Digest, false, raw, operationID); err != nil {
 		return HeadAcceptanceCheckpoint{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -193,7 +202,7 @@ func (s *HeadAcceptanceLedger) Revoke(ctx context.Context, binding HeadAcceptanc
 	}
 	tombstone := prior.checkpoint
 	tombstone.Revision++
-	if err := insertAcceptanceLedger(ctx, tx, scope, tombstone, prior.count, prior.head, true, nil); err != nil {
+	if err := insertAcceptanceLedger(ctx, tx, scope, tombstone, prior.count, prior.head, true, nil, ""); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -202,11 +211,11 @@ func (s *HeadAcceptanceLedger) Revoke(ctx context.Context, binding HeadAcceptanc
 	return nil
 }
 
-func insertAcceptanceLedger(ctx context.Context, tx pgx.Tx, scope string, checkpoint HeadAcceptanceCheckpoint, count uint64, head string, revoked bool, envelope []byte) error {
+func insertAcceptanceLedger(ctx context.Context, tx pgx.Tx, scope string, checkpoint HeadAcceptanceCheckpoint, count uint64, head string, revoked bool, envelope []byte, operationID string) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO public.acp_g05_head_acceptance_ledger
-		(scope_digest,revision,payload_digest,inspect_count,head_digest,revoked,envelope)
-		VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(scope_digest,revision) DO NOTHING`,
-		scope, int64(checkpoint.Revision), checkpoint.PayloadDigest, int64(count), head, revoked, envelope)
+		(scope_digest,revision,payload_digest,inspect_count,head_digest,revoked,envelope,operation_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')) ON CONFLICT DO NOTHING`,
+		scope, int64(checkpoint.Revision), checkpoint.PayloadDigest, int64(count), head, revoked, envelope, operationID)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrHeadAcceptance
 	}

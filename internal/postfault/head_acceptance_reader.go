@@ -73,6 +73,31 @@ func (r *HeadAcceptanceReader) RecoverCurrent(ctx context.Context, binding HeadA
 	return row.envelope, nil
 }
 
+// RecoverOperation resolves a caller-held request identity, not a guessed
+// revision. Only the exact current, nonrevoked, unexpired signed operation
+// can be returned. Older operations cannot be used to renew acceptance.
+func (r *HeadAcceptanceReader) RecoverOperation(ctx context.Context, binding HeadAcceptanceBinding,
+	operation HeadAcceptanceOperation, acceptor ed25519.PublicKey, keys map[string]ed25519.PublicKey,
+	now time.Time) ([]byte, HeadAcceptanceCheckpoint, error) {
+	var empty HeadAcceptanceCheckpoint
+	if !operation.valid() || now.IsZero() {
+		return nil, empty, ErrHeadAcceptance
+	}
+	started := time.Now()
+	row, err := r.currentRow(ctx, binding)
+	if err != nil || row.operationID != operation.ID || ctx.Err() != nil {
+		return nil, empty, ErrHeadAcceptance
+	}
+	if err := VerifyHeadAcceptanceAtCheckpoint(row.envelope, binding, acceptor, keys, now.Add(time.Since(started)), row.checkpoint); err != nil {
+		return nil, empty, ErrHeadAcceptance
+	}
+	signed, err := verifiedAcceptanceOperation(row.envelope)
+	if err != nil || signed == nil || *signed != operation || ctx.Err() != nil {
+		return nil, empty, ErrHeadAcceptance
+	}
+	return row.envelope, row.checkpoint, nil
+}
+
 func (r *HeadAcceptanceReader) currentRow(ctx context.Context, binding HeadAcceptanceBinding) (ledgerRow, error) {
 	if r == nil || r.pool == nil || ctx == nil {
 		return ledgerRow{}, ErrHeadAcceptance
