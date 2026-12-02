@@ -17,6 +17,36 @@ A RunIntent records ACP's acceptance of an execution request. Agent Runtime crea
 
 The operations HTTP service exposes GET endpoints only. The table describes repository components and does not establish production deployment or authorize Runtime dispatch, protected effects, or provider mutations.
 
+## Choose an installation path
+
+All three prebuilt packages are short-lived, unsigned Linux/amd64 CI previews,
+not production releases. Choose the smallest package that meets your purpose.
+
+| Installation | Use it for | Local prerequisites | What is not enabled |
+|---|---|---|---|
+| [Offline preview](docs/operations/OFFLINE-PREVIEW.md) | Inspect Operations and prepare a synthetic Goal | Linux/amd64, archive and checksum utilities | Admission, database, Runtime, model and tool calls |
+| [Goal install preview](docs/implementation/ISSUE-GOAL-OPERATOR-PROCESS-ACCEPTANCE.md#download-and-verify-the-non-production-linuxamd64-preview) | Prepare a Goal; optionally test authenticated, non-dispatch admission | Linux/amd64; for admission, separately configured PostgreSQL, trusted OAuth issuer and catalog | Runtime dispatch and protected effects |
+| [Native application install preview](deploy/dev/EXECUTION-INSTALL.md) | Start real local Operations, Runtime API and Temporal Worker without a Go SDK | Trusted non-root Linux/amd64 host, Python, OpenSSL, PostgreSQL and verified Temporal CLI | Dispatch, model/tool egress and protected effects |
+| [Local Compose stack](deploy/dev/README.md) | Develop and verify Operations and PostgreSQL from source | Linux, Docker Engine/Compose v2, OpenSSL and curl | Runtime, Goal admission and business execution |
+
+For prebuilt packages, select the successful workflow run for the intended
+source and integration revision: [Go/PG](.github/workflows/go.yml) for
+Offline, [OIDC](.github/workflows/real-oidc-admission.yml) for Goal, and
+[development Compose](.github/workflows/acp-dev-compose.yml) for Native.
+Check the downloaded ZIP SHA-256 against GitHub artifact metadata, follow the
+package-specific archive and file checksum instructions, and compare BUILD-INFO
+with the accepted checkout. A PR merge artifact can have a different commit
+from the literal source head; do not mix artifacts or evidence from unrelated
+revisions. Checksums are integrity checks, not publisher signatures.
+
+The bundled Goal manifest can be prepared offline with the installed CLI in
+each prebuilt package. This produces a proposal, not an accepted RunIntent or
+a completed Run. For a native install without Git or Go, follow the prebuilt
+guide above; the native source-build instructions below are an alternative.
+The native package still requires local infrastructure and separate operator
+configuration for optional Goal admission. No preview provides a complete
+authorized business execution stack.
+
 ## Local development
 
 ### Quick start with Docker Compose (Linux)
