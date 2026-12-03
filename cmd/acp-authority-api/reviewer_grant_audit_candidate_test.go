@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avaargsh/agent-control-panel/internal/admission"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,6 +28,7 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 	if err := setup.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	defer owner.Exec(context.Background(), "DROP FUNCTION "+pgx.Identifier{schema, "guard_reviewer_audit_candidate_mutation"}.Sanitize()+"()")
 	defer owner.Exec(context.Background(), "DROP TABLE "+pgx.Identifier{schema, "reviewer_grant_audit_candidate"}.Sanitize())
 	if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, login); err == nil {
 		t.Fatal("trial audit relation accepted by legacy role gate")
@@ -138,8 +141,33 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		"DELETE FROM " + rel,
 		"TRUNCATE " + rel,
 	} {
-		if _, err := owner.Exec(ctx, stmt); err == nil {
-			t.Errorf("owner-side audit history mutation accepted: %s", stmt)
+		var pgErr *pgconn.PgError
+		if _, err := owner.Exec(ctx, stmt); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Errorf("owner-side audit mutation not rejected by terminal guard: %s: %v", stmt, err)
+		}
+	}
+	assertCounts(1, 2)
+	for _, probe := range []struct {
+		name, mutate, restore string
+	}{
+		{"disabled_row", "ALTER TABLE " + rel + " DISABLE TRIGGER reviewer_audit_candidate_row_guard", "ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER reviewer_audit_candidate_row_guard"},
+		{"replica_only", "ALTER TABLE " + rel + " ENABLE REPLICA TRIGGER reviewer_audit_candidate_truncate_guard", "ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER reviewer_audit_candidate_truncate_guard"},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := owner.Exec(ctx, probe.restore); err != nil {
+					t.Errorf("restore audit trigger: %v", err)
+				}
+			}()
+			if _, err := apply(revoke, revokeEvidence); err == nil {
+				t.Fatal("audit replay accepted drifted terminal authority")
+			}
+		})
+		if _, err := apply(revoke, revokeEvidence); err != nil {
+			t.Fatalf("restored audit trigger rejected: %v", err)
 		}
 	}
 	for _, stmt := range []string{"UPDATE " + rel + " SET issuer_principal='forged'", "DELETE FROM " + rel, "TRUNCATE " + rel} {

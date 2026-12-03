@@ -16,6 +16,12 @@ import (
 
 var reviewerAuditTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
+const reviewerAuditTerminalBody = `
+BEGIN
+    RAISE EXCEPTION 'reviewer grant audit history is append-only' USING ERRCODE = '23514';
+END;
+`
+
 type reviewerAuditEvidenceCandidate struct {
 	RequestID       string
 	IssuerPrincipal string
@@ -47,6 +53,7 @@ func installReviewerGrantAuditCandidate(ctx context.Context, tx pgx.Tx, schema, 
 	}
 	rel := pgx.Identifier{schema, "reviewer_grant_audit_candidate"}.Sanitize()
 	grant := pgx.Identifier{schema, "admission_reviewer_grants"}.Sanitize()
+	guard := pgx.Identifier{schema, "guard_reviewer_audit_candidate_mutation"}.Sanitize()
 	role := pgx.Identifier{login}.Sanitize()
 	predicate := fmt.Sprintf("tenant_id='%s' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", tenant, login, oid)
 	stmts := []string{
@@ -69,6 +76,12 @@ func installReviewerGrantAuditCandidate(ctx context.Context, tx pgx.Tx, schema, 
 			FOREIGN KEY (tenant_id,principal_id,operation_id,action_hash,permission)
 				REFERENCES ` + grant + `(tenant_id,principal_id,operation_id,action_hash,permission)
 		)`,
+		"CREATE FUNCTION " + guard + "() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $audit$" + reviewerAuditTerminalBody + "$audit$",
+		"REVOKE ALL ON FUNCTION " + guard + "() FROM PUBLIC",
+		"CREATE TRIGGER reviewer_audit_candidate_row_guard BEFORE UPDATE OR DELETE ON " + rel + " FOR EACH ROW EXECUTE FUNCTION " + guard + "()",
+		"CREATE TRIGGER reviewer_audit_candidate_truncate_guard BEFORE TRUNCATE ON " + rel + " FOR EACH STATEMENT EXECUTE FUNCTION " + guard + "()",
+		"ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER reviewer_audit_candidate_row_guard",
+		"ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER reviewer_audit_candidate_truncate_guard",
 		"REVOKE ALL ON " + rel + " FROM PUBLIC",
 		"GRANT SELECT,INSERT ON " + rel + " TO " + role,
 		"ALTER TABLE " + rel + " ENABLE ROW LEVEL SECURITY",
@@ -79,6 +92,50 @@ func installReviewerGrantAuditCandidate(ctx context.Context, tx pgx.Tx, schema, 
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return err
 		}
+	}
+	return verifyReviewerAuditTerminalCandidate(ctx, tx, schema)
+}
+
+// verifyReviewerAuditTerminalCandidate is a point-in-time catalog check.
+// It shares the installed function source; it does not authorize a Writer
+// or fence privileged concurrent DDL.
+func verifyReviewerAuditTerminalCandidate(ctx context.Context, tx pgx.Tx, schema string) error {
+	if ctx == nil || tx == nil || !reviewerMutationSchema.MatchString(schema) ||
+		strings.HasPrefix(schema, "pg_") || schema == "information_schema" {
+		return errors.New("invalid reviewer audit schema")
+	}
+	rel := pgx.Identifier{schema, "reviewer_grant_audit_candidate"}.Sanitize()
+	var safe bool
+	err := tx.QueryRow(ctx, `
+		WITH relation AS (
+		  SELECT oid,relowner,relnamespace FROM pg_catalog.pg_class
+		  WHERE oid=pg_catalog.to_regclass($1) AND relkind='r' AND relpersistence='p'
+		), fn AS (
+		  SELECT p.oid FROM pg_catalog.pg_proc p
+		  JOIN relation r ON p.pronamespace=r.relnamespace AND p.proowner=r.relowner
+		  JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+		  WHERE p.proname='guard_reviewer_audit_candidate_mutation' AND p.pronargs=0
+		    AND p.prorettype='pg_catalog.trigger'::regtype AND l.lanname='plpgsql'
+		    AND NOT p.prosecdef AND p.provolatile='v' AND p.prokind='f'
+		    AND p.proconfig=ARRAY['search_path=pg_catalog'] AND p.prosrc=$2
+		    AND NOT EXISTS (
+		      SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+		      WHERE a.grantee<>p.proowner
+		    )
+		), expected(name,kind) AS (
+		  VALUES ('reviewer_audit_candidate_row_guard',27),('reviewer_audit_candidate_truncate_guard',34)
+		)
+		SELECT (SELECT count(*) FROM fn)=1
+		  AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN relation r ON r.oid=t.tgrelid WHERE NOT t.tgisinternal)=2
+		  AND (SELECT count(*) FROM expected e
+		    JOIN pg_catalog.pg_trigger t ON t.tgname=e.name AND t.tgtype=e.kind
+		    JOIN relation r ON r.oid=t.tgrelid JOIN fn f ON f.oid=t.tgfoid
+		    WHERE NOT t.tgisinternal AND t.tgenabled='A' AND t.tgnargs=0
+		      AND t.tgqual IS NULL AND t.tgconstraint=0 AND NOT t.tgdeferrable
+		      AND NOT t.tginitdeferred AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL)=2
+	`, rel, reviewerAuditTerminalBody).Scan(&safe)
+	if err != nil || !safe {
+		return fmt.Errorf("reviewer audit terminal authority drift: %v", err)
 	}
 	return nil
 }
@@ -98,6 +155,9 @@ func applyReviewerGrantAuditCandidate(ctx context.Context, tx pgx.Tx, schema str
 	var serializable bool
 	if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_isolation')='serializable' AND pg_catalog.current_setting('transaction_read_only')='off'").Scan(&serializable); err != nil || !serializable {
 		return out, errors.New("reviewer audit operation requires a writable serializable transaction")
+	}
+	if err := verifyReviewerAuditTerminalCandidate(ctx, tx, schema); err != nil {
+		return out, err
 	}
 	q.ExpiresAt = q.ExpiresAt.UTC()
 	raw, err := json.Marshal(struct {
