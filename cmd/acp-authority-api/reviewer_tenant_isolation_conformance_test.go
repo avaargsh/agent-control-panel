@@ -797,6 +797,64 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				t.Run("formal_audit_writer_profile", func(t *testing.T) {
 					testReviewerFormalAuditProfile(t, ctx, owner, writer, schema, bindings)
 				})
+				t.Run("versioned_audit_writer_activation", func(t *testing.T) {
+					var before, after string
+					const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=19"
+					if err := owner.QueryRow(ctx, history).Scan(&before); err != nil {
+						t.Fatal(err)
+					}
+					// A manual permission change must not be adopted as a
+					// versioned activation.
+					execOwner("GRANT SELECT ON reviewer_grant_audit TO " + role)
+					err := runpg.MigrateWithReviewerAuditWriter(ctx, owner, schema, bindings)
+					execOwner("REVOKE SELECT ON reviewer_grant_audit FROM " + role)
+					if !errors.Is(err, runpg.ErrSchemaDrift) {
+						t.Fatalf("v20 adopted unversioned ACL: %v", err)
+					}
+					var clean bool
+					if err := owner.QueryRow(ctx, "SELECT to_regclass('reviewer_audit_writer_activation') IS NULL AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=20)").Scan(&clean); err != nil || !clean {
+						t.Fatalf("failed v20 left activation state: %v", err)
+					}
+					if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); err != nil {
+						t.Fatalf("v19 replay after failed activation: %v", err)
+					}
+					if err := runpg.MigrateWithReviewerAuditWriter(ctx, owner, schema, bindings); err != nil {
+						t.Fatalf("activate v20: %v", err)
+					}
+					if err := owner.QueryRow(ctx, history).Scan(&after); err != nil || before != after {
+						t.Fatalf("v20 changed historical checksums: %v", err)
+					}
+					var versions int
+					if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 20 {
+						t.Fatalf("expected v20 history: %d %v", versions, err)
+					}
+					if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+						t.Fatalf("v19 entry accepted v20: %v", err)
+					}
+					if err := runpg.MigrateWithReviewerAuditWriter(ctx, owner, schema, []runpg.ReviewerTenantPolicyBinding{bindings[1], bindings[0]}); err != nil {
+						t.Fatalf("canonical v20 replay: %v", err)
+					}
+					var digest string
+					if err := owner.QueryRow(ctx, "SELECT binding_sha256 FROM reviewer_audit_writer_activation").Scan(&digest); err != nil {
+						t.Fatal(err)
+					}
+					execOwner("UPDATE reviewer_audit_writer_activation SET binding_sha256=repeat('f',64)")
+					err = runpg.MigrateWithReviewerAuditWriter(ctx, owner, schema, bindings)
+					execOwner("UPDATE reviewer_audit_writer_activation SET binding_sha256='" + digest + "'")
+					if !errors.Is(err, runpg.ErrSchemaDrift) {
+						t.Fatalf("v20 accepted marker tamper: %v", err)
+					}
+					if err := runpg.MigrateWithReviewerAuditWriter(ctx, owner, schema, bindings); err != nil {
+						t.Fatalf("restored v20 marker rejected: %v", err)
+					}
+					var own, foreign int
+					if err := writer.QueryRow(ctx, "SELECT count(*) FILTER (WHERE tenant_id='tenant-a'),count(*) FILTER (WHERE tenant_id='tenant-b') FROM reviewer_grant_audit").Scan(&own, &foreign); err != nil || own != 1 || foreign != 0 {
+						t.Fatalf("activated audit tenant scope: %d/%d %v", own, foreign, err)
+					}
+					if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, role); err == nil {
+						t.Fatal("legacy serving role accepted v20")
+					}
+				})
 			})
 		})
 		legacyCfg := cfg.Copy()
