@@ -347,7 +347,7 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 		reviewerRequest := authorityhttp.GuardReviewerPermissionRequest{
 			SchemaVersion: authorityhttp.GuardReviewerPermissionSchema,
 			ActorID:       admitted.PrincipalSnapshot.SubjectID, OperationID: reviewerOperationID,
-			ActionHash:    reviewerActionHash, Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
+			ActionHash: reviewerActionHash, Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
 		}
 		callReviewer := func(q authorityhttp.GuardReviewerPermissionRequest, injectTenant bool, want int) {
 			t.Helper()
