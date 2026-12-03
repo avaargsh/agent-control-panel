@@ -28,7 +28,7 @@ var reviewerPolicyTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127
 // a dedicated transaction and roll it back on error. It grants no privileges.
 // Unknown ACL principals or existing RLS policies are rejected.
 func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
-	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, false)
+	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, false, false)
 }
 
 // VerifyReviewerTenantPolicyCandidate re-attests a trusted operator-supplied
@@ -36,10 +36,62 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 // owner and temporary-table privileges, not a serving Writer or Reader.
 // This is a point-in-time maintenance check, not a per-request DCL fence.
 func VerifyReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
-	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, true)
+	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, true, false)
 }
 
-func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding, verify bool) error {
+// InstallReviewerCatalogLockCandidate is an owner-side trial upgrade from
+// the exact v17 profile. The caller must roll back the entire transaction
+// on error. It is not a registered migration or a serving authorization.
+func InstallReviewerCatalogLockCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if err := VerifyReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
+		return err
+	}
+	hasWriter := false
+	for _, b := range bindings {
+		if !b.Writer {
+			continue
+		}
+		hasWriter = true
+		role := pgx.Identifier{b.Login}.Sanitize()
+		for _, table := range []string{"admission_tenants", "admission_projects", "admission_principals", "admission_memberships"} {
+			relation := pgx.Identifier{schema, table}.Sanitize()
+			if _, err := tx.Exec(ctx, "GRANT UPDATE(enabled) ON "+relation+" TO "+role); err != nil {
+				return err
+			}
+			for _, stmt := range reviewerCatalogLockStatements(relation, b) {
+				if _, err := tx.Exec(ctx, stmt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !hasWriter {
+		return errors.New("catalog lock candidate requires a dedicated Writer")
+	}
+	return VerifyReviewerCatalogLockCandidate(ctx, tx, schema, bindings)
+}
+
+// VerifyReviewerCatalogLockCandidate attests the exact trial profile.
+// Ordinary v17 replay deliberately rejects this unversioned upgrade.
+func VerifyReviewerCatalogLockCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, true, true)
+}
+
+func reviewerTenantPredicate(b ReviewerTenantPolicyBinding) string {
+	return fmt.Sprintf("tenant_id='%s' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", b.Tenant, b.Login, b.RoleOID)
+}
+
+func reviewerCatalogLockStatements(target string, b ReviewerTenantPolicyBinding) []string {
+	role := pgx.Identifier{b.Login}.Sanitize()
+	prefix := fmt.Sprintf("reviewer_tenant_%d", b.RoleOID)
+	predicate := reviewerTenantPredicate(b)
+	return []string{
+		"CREATE POLICY " + prefix + "_catalog_lock ON " + target + " FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)",
+		"CREATE POLICY " + prefix + "_catalog_no_write ON " + target + " AS RESTRICTIVE FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)",
+	}
+}
+
+func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding, verify, catalogLock bool) error {
 	if ctx == nil || tx == nil || !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
 		return errors.New("invalid reviewer policy installation input")
 	}
@@ -81,9 +133,15 @@ func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string
 	for i, relation := range relations {
 		allowed := all
 		allowedWriters := []uint32{}
+		allowedColumnWriters := []uint32{}
+		updateColumn := "revoked_at"
 		if i == len(relations)-1 {
 			allowed = review
 			allowedWriters = writers
+			allowedColumnWriters = writers
+		} else if catalogLock {
+			allowedColumnWriters = writers
+			updateColumn = "enabled"
 		}
 		var safe bool
 		if err := tx.QueryRow(ctx, `
@@ -108,8 +166,8 @@ func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string
 			      CROSS JOIN LATERAL pg_catalog.aclexplode(CASE WHEN pg_catalog.array_ndims(a.attacl)=1 THEN a.attacl ELSE NULL::pg_catalog.aclitem[] END) acl
 			      WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
 			        AND acl.grantee<>c.relowner AND (
-			          NOT (acl.grantee=ANY($4::oid[])) OR acl.is_grantable
-			          OR a.attname<>'revoked_at' OR acl.privilege_type<>'UPDATE'
+			          NOT (acl.grantee=ANY($6::oid[])) OR acl.is_grantable
+			          OR a.attname<>$7 OR acl.privilege_type<>'UPDATE'
 			        )
 			    )
 			    AND NOT EXISTS (
@@ -119,15 +177,18 @@ func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string
 			    AND NOT EXISTS (
 			      SELECT 1 FROM pg_catalog.unnest($4::oid[]) AS login(oid)
 			       WHERE NOT pg_catalog.has_table_privilege(login.oid,c.oid,'INSERT')
-			          OR NOT EXISTS (
+			    )
+			    AND NOT EXISTS (
+			      SELECT 1 FROM pg_catalog.unnest($6::oid[]) AS login(oid)
+			       WHERE NOT EXISTS (
 			            SELECT 1 FROM pg_catalog.pg_attribute a
 			             WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-			               AND a.attname='revoked_at'
+			               AND a.attname=$7
 			               AND pg_catalog.has_column_privilege(login.oid,c.oid,a.attnum,'UPDATE')
 			          )
 			    )
 			)
-		`, schema, tables[i], allowed, allowedWriters, verify).Scan(&safe); err != nil || !safe {
+		`, schema, tables[i], allowed, allowedWriters, verify, allowedColumnWriters, updateColumn).Scan(&safe); err != nil || !safe {
 			return fmt.Errorf("reviewer policy preflight rejected %s: %v", relation, err)
 		}
 	}
@@ -149,12 +210,15 @@ func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string
 			}
 			role := pgx.Identifier{b.Login}.Sanitize()
 			prefix := fmt.Sprintf("reviewer_tenant_%d", b.RoleOID)
-			predicate := fmt.Sprintf("tenant_id='%s' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", b.Tenant, b.Login, b.RoleOID)
+			predicate := reviewerTenantPredicate(b)
 			stmts := []string{"CREATE POLICY " + prefix + "_select ON " + target + " FOR SELECT TO " + role + " USING (" + predicate + ")"}
 			if isGrant && b.Writer {
 				stmts = append(stmts,
 					"CREATE POLICY "+prefix+"_insert ON "+target+" FOR INSERT TO "+role+" WITH CHECK ("+predicate+")",
 					"CREATE POLICY "+prefix+"_update ON "+target+" FOR UPDATE TO "+role+" USING ("+predicate+") WITH CHECK ("+predicate+")")
+			}
+			if !isGrant && catalogLock && b.Writer {
+				stmts = append(stmts, reviewerCatalogLockStatements(target, b)...)
 			}
 			for _, stmt := range stmts {
 				if _, err := tx.Exec(ctx, stmt); err != nil {
