@@ -17,6 +17,8 @@ func TestReviewerGrantV15ForwardMigration(t *testing.T) {
 	}
 	for _, stmt := range []string{
 		"DROP TABLE admission_reviewer_grants",
+		"DROP FUNCTION guard_reviewer_grant_mutation()",
+		"DELETE FROM schema_migrations WHERE version=16",
 		"DELETE FROM schema_migrations WHERE version=15",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
@@ -31,7 +33,7 @@ func TestReviewerGrantV15ForwardMigration(t *testing.T) {
 	}
 	var version, grants int
 	var checksum string
-	if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM schema_migrations),(SELECT count(*) FROM admission_reviewer_grants),(SELECT checksum FROM schema_migrations WHERE version=14)").Scan(&version, &grants, &checksum); err != nil || version != 15 || grants != 0 || checksum != oldChecksum {
+	if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM schema_migrations),(SELECT count(*) FROM admission_reviewer_grants),(SELECT checksum FROM schema_migrations WHERE version=14)").Scan(&version, &grants, &checksum); err != nil || version != 16 || grants != 0 || checksum != oldChecksum {
 		t.Fatalf("v15 history or empty authority: %d %d %v", version, grants, err)
 	}
 }

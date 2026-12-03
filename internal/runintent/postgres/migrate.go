@@ -58,6 +58,9 @@ const guardRunLookupMigrationName = "0014_guard_accepted_run_lookup.sql"
 const reviewerGrantMigrationVersion int64 = 15
 const reviewerGrantMigrationName = "0015_admission_reviewer_grants.sql"
 
+const reviewerRevocationMigrationVersion int64 = 16
+const reviewerRevocationMigrationName = "0016_reviewer_grant_terminal.sql"
+
 var (
 	ErrSchemaDrift       = errors.New("RunIntent schema migration checksum or relation drift")
 	ErrUnversionedSchema = errors.New("RunIntent schema exists without migration history")
@@ -292,12 +295,17 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("read reviewer grants migration: %w", err)
 	}
 	reviewerGrantChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerGrantSource))
+	reviewerRevocationSource, err := migrations.FS.ReadFile(reviewerRevocationMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer revocation migration: %w", err)
+	}
+	reviewerRevocationChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerRevocationSource))
 
 	rows, err := tx.Query(ctx, "SELECT version, name, checksum FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("read schema migration history: %w", err)
 	}
-	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied bool
+	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied bool
 	for rows.Next() {
 		var version int64
 		var name, appliedChecksum string
@@ -396,6 +404,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 				return ErrSchemaDrift
 			}
 			reviewerGrantApplied = true
+		case reviewerRevocationMigrationVersion:
+			if name != reviewerRevocationMigrationName || appliedChecksum != reviewerRevocationChecksum || reviewerRevocationApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerRevocationApplied = true
 		default:
 			rows.Close()
 			return ErrSchemaDrift
@@ -419,7 +433,8 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		admissionOriginApplied && !admissionCatalogApplied ||
 		optimizationAttemptApplied && !admissionOriginApplied ||
 		guardRunLookupApplied && !optimizationAttemptApplied ||
-		reviewerGrantApplied && !guardRunLookupApplied {
+		reviewerGrantApplied && !guardRunLookupApplied ||
+		reviewerRevocationApplied && !reviewerGrantApplied {
 		return ErrSchemaDrift
 	}
 
@@ -467,6 +482,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			return err
 		}
 		if err := ensureReviewerGrantMigration(ctx, tx, reviewerGrantApplied, reviewerGrantSource, reviewerGrantChecksum); err != nil {
+			return err
+		}
+		if err := ensureReviewerRevocationMigration(ctx, tx, reviewerRevocationApplied, reviewerRevocationSource, reviewerRevocationChecksum); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -569,6 +587,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	if err := ensureReviewerGrantMigration(ctx, tx, false, reviewerGrantSource, reviewerGrantChecksum); err != nil {
+		return err
+	}
+	if err := ensureReviewerRevocationMigration(ctx, tx, false, reviewerRevocationSource, reviewerRevocationChecksum); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

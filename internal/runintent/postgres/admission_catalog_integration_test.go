@@ -153,6 +153,8 @@ func dropAdmissionCatalogMigrationForTest(t *testing.T, pool *pgxpool.Pool) {
 	// deleting v11-v13 history is correctly rejected as schema drift.
 	for _, stmt := range []string{
 		"DROP TABLE admission_reviewer_grants",
+		"DROP FUNCTION guard_reviewer_grant_mutation()",
+		"DELETE FROM schema_migrations WHERE version=16",
 		"DELETE FROM schema_migrations WHERE version=15",
 		"DROP INDEX run_intents_guard_accepted_runtime_lookup",
 		"DELETE FROM schema_migrations WHERE version=14",

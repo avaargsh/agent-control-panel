@@ -51,6 +51,8 @@ func TestGuardAcceptedRunLookupMigrationUpgradesV13WithoutMutatingHistory(t *tes
 	// historical SQL bytes; remove the future v15 grant table and ledger first.
 	for _, stmt := range []string{
 		"DROP TABLE admission_reviewer_grants",
+		"DROP FUNCTION guard_reviewer_grant_mutation()",
+		"DELETE FROM schema_migrations WHERE version=16",
 		"DELETE FROM schema_migrations WHERE version=15",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
