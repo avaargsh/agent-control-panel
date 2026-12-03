@@ -113,6 +113,49 @@ func TestReviewerIssuerTransactionPreflight(t *testing.T) {
 			}
 		})
 	}
+	// A SERIALIZABLE snapshot is not a real-time authorization fence.
+	// Establish it before an independent connection commits revocation.
+	// The future writer must reject this stale snapshot before Action
+	// authorization, rather than merely serializing the grant before revoke.
+	for _, probe := range []struct {
+		name, mutate, restore string
+	}{
+		{"issuer", "UPDATE admission_principals SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='issuer-a'", "UPDATE admission_principals SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='issuer-a'"},
+		{"recipient", "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'", "UPDATE admission_memberships SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'"},
+		{"project", "UPDATE admission_projects SET policy_revision='policy-2' WHERE tenant_id='tenant-a'", "UPDATE admission_projects SET policy_revision='policy-1' WHERE tenant_id='tenant-a'"},
+		{"tenant", "UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'", "UPDATE admission_tenants SET enabled=true WHERE tenant_id='tenant-a'"},
+	} {
+		t.Run("committed_revocation_"+probe.name, func(t *testing.T) {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			var snapshot string
+			if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_current_snapshot()::text").Scan(&snapshot); err != nil || snapshot == "" {
+				t.Fatalf("establish original snapshot: %v", err)
+			}
+			// Independent, autocommitted owner connection in the same schema.
+			tag, err := pool.Exec(ctx, probe.mutate)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("commit independent catalog mutation: %v", err)
+			}
+			defer func() {
+				_ = tx.Rollback(context.Background())
+				if _, err := pool.Exec(ctx, probe.restore); err != nil {
+					t.Errorf("restore independent mutation: %v", err)
+				}
+			}()
+			calls := 0
+			err = p.PreflightInTransaction(ctx, tx, schema, "token", q, func(context.Context, pgx.Tx, ReviewerGrantIntent) error {
+				calls++
+				return nil
+			})
+			if (!errors.Is(err, ErrPolicyDenied) && !errors.Is(err, ErrPolicyUnavailable)) || calls != 0 {
+				t.Fatalf("stale authorization crossed committed revocation: err=%v action_calls=%d", err, calls)
+			}
+		})
+	}
 	if m.calls != 0 {
 		t.Fatal("transaction preflight fell back to pool membership")
 	}
