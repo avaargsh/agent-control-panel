@@ -168,8 +168,7 @@ SELECT COALESCE((
                       -- Writer is INSERT-only plus UPDATE(revoked_at). The
                       -- v16 trigger enforces the single terminal transition.
                       has_table_privilege(c.oid, 'INSERT')
-                      AND NOT has_table_privilege(c.oid,
-                          'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      AND NOT (has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER'))
                       AND has_column_privilege(c.oid, 'revoked_at', 'UPDATE')
                       AND NOT EXISTS (
                         SELECT 1 FROM pg_catalog.pg_attribute ca
@@ -185,8 +184,7 @@ SELECT COALESCE((
                            AND has_column_privilege(c.oid, ca.attnum, 'UPDATE')
                       )
                     ELSE
-                      NOT has_table_privilege(c.oid,
-                          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      NOT (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER'))
                       AND NOT has_any_column_privilege(c.oid, 'INSERT,UPDATE,REFERENCES')
                   END
                   AND NOT pg_has_role(a.oid, c.relowner, 'MEMBER')
@@ -211,8 +209,7 @@ SELECT COALESCE((
               AND c.relkind IN ('r','p','v','m','f')
               AND (
                   has_table_privilege(c.oid, 'SELECT')
-                  OR has_table_privilege(c.oid,
-                      'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                  OR has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER')
                   OR has_any_column_privilege(c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
               )
        )
