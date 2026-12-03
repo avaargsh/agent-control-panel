@@ -326,18 +326,64 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if _, err := locked("tenant-a"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 				t.Fatalf("SELECT-only role did not reject row locking: %v", err)
 			}
-			predicate := fmt.Sprintf("tenant_id='tenant-a' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", role, oid)
+			upgrade, err := owner.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upgrade.Rollback(context.Background())
+			if err := runpg.InstallReviewerCatalogLockCandidate(ctx, upgrade, schema, bindings); err != nil {
+				t.Fatal(err)
+			}
+			if err := upgrade.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
 			for _, table := range tables[:4] {
 				relation := schema + "." + table
-				exec("GRANT UPDATE(enabled) ON " + relation + " TO " + role)
-				exec("CREATE POLICY trial_catalog_lock ON " + relation + " FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
-				exec("CREATE POLICY trial_catalog_no_write ON " + relation + " AS RESTRICTIVE FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
 				defer func() {
-					exec("DROP POLICY trial_catalog_no_write ON " + relation)
-					exec("DROP POLICY trial_catalog_lock ON " + relation)
+					exec(fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_no_write ON %s", oid, relation))
+					exec(fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_lock ON %s", oid, relation))
 					exec("REVOKE UPDATE(enabled) ON " + relation + " FROM " + role)
 				}()
 			}
+			verify := func() {
+				t.Helper()
+				check, err := owner.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer check.Rollback(context.Background())
+				if err := runpg.VerifyReviewerCatalogLockCandidate(ctx, check, schema, bindings); err != nil {
+					t.Fatal(err)
+				}
+			}
+			verify()
+			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+				t.Fatalf("ordinary v17 replay adopted unversioned lock profile: %v", err)
+			}
+			for _, probe := range []struct {
+				name, sql string
+			}{
+				{"missing restrictive policy", fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_no_write ON admission_tenants", oid)},
+				{"weakened restrictive check", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_catalog_no_write ON admission_projects WITH CHECK (true)", oid)},
+				{"extra column ACL", "GRANT UPDATE(policy_revision) ON admission_projects TO " + role},
+				{"missing lock ACL", "REVOKE UPDATE(enabled) ON admission_principals FROM " + role},
+				{"reader widened", "GRANT UPDATE(enabled) ON admission_memberships TO " + legacy},
+			} {
+				t.Run("lock_attestation_"+probe.name, func(t *testing.T) {
+					check, err := owner.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer check.Rollback(context.Background())
+					if _, err := check.Exec(ctx, probe.sql); err != nil {
+						t.Fatal(err)
+					}
+					if err := runpg.VerifyReviewerCatalogLockCandidate(ctx, check, schema, bindings); err == nil {
+						t.Fatal("drifted lock profile accepted")
+					}
+				})
+			}
+			verify()
 			if got, err := locked("tenant-a"); err != nil || got != "tenant-a" {
 				t.Fatalf("lock-only role could not lock its own catalog: %q %v", got, err)
 			}
