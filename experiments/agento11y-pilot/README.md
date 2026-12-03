@@ -1,0 +1,64 @@
+# Agento11y local observation acceptance — ACP #231
+
+**Non-production, synthetic only.** This isolated experiment does not mount an
+ACP API, start a second telemetry receiver or create Runtime IDs. Ingest and
+query authority for shared telemetry remains in the existing
+[LLM telemetry pipeline](https://github.com/avaargsh/llm-telemetry-pipeline);
+ACP's eventual view must be read-only and scoped by authenticated tenant/project.
+
+## Pinned source and scope
+
+- [Grafana agento11y source](https://github.com/grafana/agento11y/tree/a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7),
+  Apache-2.0 root LICENSE, upstream Go module built with the ACP CI toolchain
+  Go 1.27.4, GOWORK=off, module checksums verified. The latest changelog section
+  at this source is 0.58.0, but the source pin is not a released binary.
+- Reuse the original upstream Codex golden recording and OTLP execute_tool
+  fixture rather than copying vendor source or decoding OTLP in ACP.
+- The build is allowed dependency fetches. Runtime verification executes in
+  a dedicated network namespace with only loopback, unprivileged user, clean
+  HOME/environment, disabled usage stats and updates, and no real credentials.
+  The runner must fail rather than fall back to a non-isolated network.
+- The harness starts the compiled upstream daemon in a disposable XDG home,
+  captures a synthetic generation and a separate synthetic tool span joined
+  by the external conversation/tool call IDs, verifies exact token values,
+  checks missing-vs-zero ambiguity in the viewer against source presence,
+  and demonstrates that the local generation still retains a synthetic secret
+  even in metadata-only forwarding mode. The tool-sidecar projection must not
+  retain arguments or results. No arbitrary raw session content is uploaded.
+- Enable actual bundled local Guard Packs through the daemon; submit only
+  synthetic strings to the real `guards test` CLI as argv (never execute them).
+  Assert file/Git/delete/permission/disk deny, benign allow, secret transform,
+  unchanged rules, and invalid-file diagnostic. Upstream regression executables
+  separately exercise default-off forwarding, relay redaction/failure, malformed
+  rules fail-open, tool-span metadata and dedupe, SDK roundtrip, and the Codex
+  golden hook sequence. No real host guard enforcement is claimed.
+
+Run the workflow **Agento11y isolated observation pilot (non-production)** on a
+PR containing this experiment. The checked-in workflow is the reproduction
+recipe: source verification, build and checksum, isolated runner, and exact
+named tests. Outside a GitHub runner, use equivalent Linux namespace isolation,
+disposable directories and the same pinned toolchain; do not point the pilot at
+a real local agent installation.
+
+## Interpretation and remaining gates
+
+- A model-requested tool call is not execution; join observed IDs, do not invent
+  canonical Runtime Run/Attempt/Step/Permit/Receipt identifiers. The golden
+  record and synthetic span demonstrate the join shape, not a real completed
+  Codex or Claude Code turn.
+- Local-only forwarding does not mean no full local content. The browser UI can
+  make independent network requests (the upstream CSP permits models.dev).
+  The CI experiment disables cloud relay and restricts process networking; it does
+  not open a browser or attest all possible host environments.
+- The local API's token fields are scalar integers: absent usage can become
+  zero. Preserve source presence in the next projection, not an inferred zero
+  from the UI. Likewise, cost is not a billing ledger.
+- Guard dry runs are diagnostic, and malformed/unreadable/empty policies can
+  fail open in the daemon. Host hook coverage is limited. Even a local allow
+  is never authorization; EngageGuard remains the authoritative protected-effect
+  owner, production gates unchanged.
+- Pending: verified real user-authorized agent turn in an isolated installation;
+  authenticated tenant-bound ingestion/query via the telemetry owner, strict
+  metadata-only ACP timeline, missing-vs-zero semantics, cross-tenant negatives,
+  resource/cost limits, and CI review. No production readiness or main protection
+  exception is implied.
