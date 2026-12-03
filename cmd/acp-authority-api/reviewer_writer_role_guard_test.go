@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 )
 
 func TestReviewerWriterRoleIsolatedAndTerminal(t *testing.T) {
@@ -32,7 +32,7 @@ func TestReviewerWriterRoleIsolatedAndTerminal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("CREATE SCHEMA "+schema)
+	exec("CREATE SCHEMA " + schema)
 	defer admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -63,20 +63,20 @@ func TestReviewerWriterRoleIsolatedAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := fmt.Sprintf("%x", passwordBytes)
-	exec("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'")
+	exec("CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "'")
 	defer func() {
 		_, _ = admin.Exec(context.Background(), "DROP OWNED BY "+role)
 		if _, err := admin.Exec(context.Background(), "DROP ROLE "+role); err != nil {
 			t.Error(err)
 		}
 	}()
-	exec("GRANT USAGE ON SCHEMA "+schema+" TO "+role)
-	exec("GRANT SELECT ON "+schema+"."+strings.Join([]string{
+	exec("GRANT USAGE ON SCHEMA " + schema + " TO " + role)
+	exec("GRANT SELECT ON " + schema + "." + strings.Join([]string{
 		"admission_tenants", "admission_projects", "admission_principals",
 		"admission_memberships", "admission_reviewer_grants",
-	}, ", "+schema+".")+" TO "+role)
-	exec("GRANT INSERT ON "+schema+".admission_reviewer_grants TO "+role)
-	exec("GRANT UPDATE(revoked_at) ON "+schema+".admission_reviewer_grants TO "+role)
+	}, ", "+schema+".") + " TO " + role)
+	exec("GRANT INSERT ON " + schema + ".admission_reviewer_grants TO " + role)
+	exec("GRANT UPDATE(revoked_at) ON " + schema + ".admission_reviewer_grants TO " + role)
 	writerConfig := cfg.Copy()
 	writerConfig.ConnConfig.User, writerConfig.ConnConfig.Password = role, password
 	writer, err := pgxpool.NewWithConfig(ctx, writerConfig)
