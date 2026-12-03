@@ -27,7 +27,7 @@ func reviewerBindingDigest(schema string, bindings []ReviewerTenantPolicyBinding
 // ensureReviewerPolicyActivation is called only after the existing v1-v16
 // checksum, structure and terminal-trigger checks. Both the policies and
 // their activation marker must commit in the migration runner transaction.
-func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool, source []byte, checksum, schema string, bindings []ReviewerTenantPolicyBinding) error {
+func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool, source []byte, checksum, schema string, bindings []ReviewerTenantPolicyBinding, catalogLockApplied bool) error {
 	if !applied {
 		var clean bool
 		if err := tx.QueryRow(ctx, `
@@ -77,13 +77,28 @@ func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool
 			return err
 		}
 	}
-	expected := strings.ReplaceAll(sql, "reviewer_tenant_policy_activation", "acp_expected_reviewer_tenant_policy_activation")
+	if err := verifyReviewerActivationMarker(ctx, tx, sql, "reviewer_tenant_policy_activation", digest); err != nil {
+		return err
+	}
+	if catalogLockApplied {
+		return VerifyReviewerCatalogLockCandidate(ctx, tx, schema, bindings)
+	}
+	if err := VerifyReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
+		return fmt.Errorf("%w: %v", ErrSchemaDrift, err)
+	}
+	return nil
+}
+
+// Both activation markers are owner-only, exact structural and digest receipts.
+// relation is a fixed internal migration constant, never request input.
+func verifyReviewerActivationMarker(ctx context.Context, tx pgx.Tx, sql, relation, digest string) error {
+	expected := strings.ReplaceAll(sql, relation, "acp_expected_"+relation)
 	expected = strings.ReplaceAll(expected, "CREATE TABLE ", "CREATE TEMP TABLE ")
 	expected = strings.ReplaceAll(expected, "\n);", "\n) ON COMMIT DROP;")
 	if _, err := tx.Exec(ctx, expected, pgx.QueryExecModeSimpleProtocol); err != nil {
 		return err
 	}
-	if err := verifyAdmissionRelation(ctx, tx, "reviewer_tenant_policy_activation", "pg_temp.acp_expected_reviewer_tenant_policy_activation"); err != nil {
+	if err := verifyAdmissionRelation(ctx, tx, relation, "pg_temp.acp_expected_"+relation); err != nil {
 		return err
 	}
 	var safe bool
@@ -91,7 +106,7 @@ func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool
 		SELECT EXISTS (
 		  SELECT 1 FROM pg_catalog.pg_class c
 		  JOIN pg_catalog.pg_class m ON m.oid=to_regclass('schema_migrations')
-		  WHERE c.oid=to_regclass('reviewer_tenant_policy_activation')
+		  WHERE c.oid=to_regclass($1)
 		    AND c.relowner=m.relowner AND c.relnamespace=m.relnamespace
 		    AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
 		    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid)
@@ -107,15 +122,12 @@ func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool
 		      WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped AND a.grantee<>c.relowner
 		    )
 		)
-	`).Scan(&safe); err != nil || !safe {
+	`, relation).Scan(&safe); err != nil || !safe {
 		return fmt.Errorf("%w: reviewer policy activation marker drift: %v", ErrSchemaDrift, err)
 	}
 	var stored string
-	if err := tx.QueryRow(ctx, "SELECT binding_sha256 FROM reviewer_tenant_policy_activation WHERE singleton").Scan(&stored); err != nil || stored != digest {
+	if err := tx.QueryRow(ctx, "SELECT binding_sha256 FROM "+pgx.Identifier{relation}.Sanitize()+" WHERE singleton").Scan(&stored); err != nil || stored != digest {
 		return fmt.Errorf("%w: reviewer tenant binding digest mismatch: %v", ErrSchemaDrift, err)
-	}
-	if err := VerifyReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
-		return fmt.Errorf("%w: %v", ErrSchemaDrift, err)
 	}
 	return nil
 }
