@@ -27,6 +27,10 @@ type ReviewerActionPreflight func(context.Context, pgx.Tx, ReviewerGrantIntent) 
 // attestation is performed here. Serialization alone does not guarantee
 // real-time revocation ordering against an external authority.
 func (p *ReviewerIssuerPolicy) PreflightInTransaction(ctx context.Context, tx pgx.Tx, schema, bearer string, requested ReviewerGrantIntent, action ReviewerActionPreflight) error {
+	return p.preflightInTransaction(ctx, tx, schema, bearer, requested, action, nil)
+}
+
+func (p *ReviewerIssuerPolicy) preflightInTransaction(ctx context.Context, tx pgx.Tx, schema, bearer string, requested ReviewerGrantIntent, action ReviewerActionPreflight, observe func(runpg.CatalogClaims, runpg.ProjectMembershipSnapshot)) error {
 	if p == nil || ctx == nil || ctx.Err() != nil || reviewerIssuerNil(tx) || action == nil ||
 		!reviewerTransactionSchema.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" {
 		return ErrPolicyUnavailable
@@ -38,7 +42,11 @@ func (p *ReviewerIssuerPolicy) PreflightInTransaction(ctx context.Context, tx pg
 	var identityExpiry time.Time
 	err := p.authorizeWithMembership(ctx, bearer, requested, func(ctx context.Context, tenant, project string, claims runpg.CatalogClaims) (runpg.ProjectMembershipSnapshot, error) {
 		identityExpiry = claims.ExpiresAt
-		return runpg.ResolveProjectMembershipInTransaction(ctx, tx, schema, tenant, project, claims)
+		current, err := runpg.ResolveProjectMembershipInTransaction(ctx, tx, schema, tenant, project, claims)
+		if err == nil && observe != nil {
+			observe(claims, current)
+		}
+		return current, err
 	})
 	if err != nil {
 		return err
