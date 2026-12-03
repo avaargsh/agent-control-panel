@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 
+	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -85,6 +86,9 @@ func verifyReviewerLockWriterOnTransaction(ctx context.Context, tx pgx.Tx, schem
 	}
 	if actual != expected {
 		return errors.New("reviewer runtime catalog profile drift")
+	}
+	if err := runpg.VerifyReviewerTerminalAuthority(ctx, tx, schema); err != nil {
+		return err
 	}
 	return nil
 }

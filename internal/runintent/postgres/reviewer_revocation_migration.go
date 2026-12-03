@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/avaargsh/agent-control-panel/migrations"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -34,11 +35,33 @@ func ensureReviewerRevocationMigration(ctx context.Context, tx pgx.Tx, applied b
 			return fmt.Errorf("record reviewer revocation v16: %w", err)
 		}
 	}
+	return verifyReviewerTerminalAuthority(ctx, tx, pgx.Identifier{"admission_reviewer_grants"}.Sanitize(), parts[1])
+}
+
+// VerifyReviewerTerminalAuthority verifies the embedded v16 source and
+// trigger semantics on an explicitly schema-bound serving transaction.
+// It performs no DDL and does not require an owner or temporary tables.
+func VerifyReviewerTerminalAuthority(ctx context.Context, tx pgx.Tx, schema string) error {
+	if ctx == nil || tx == nil || !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" {
+		return ErrSchemaDrift
+	}
+	source, err := migrations.FS.ReadFile(reviewerRevocationMigrationName)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(strings.TrimSpace(string(source)), "$reviewer$")
+	if len(parts) != 3 {
+		return ErrSchemaDrift
+	}
+	return verifyReviewerTerminalAuthority(ctx, tx, pgx.Identifier{schema, "admission_reviewer_grants"}.Sanitize(), parts[1])
+}
+
+func verifyReviewerTerminalAuthority(ctx context.Context, tx pgx.Tx, relation, body string) error {
 	var safe bool
 	if err := tx.QueryRow(ctx, `
 		WITH relation AS (
 			SELECT oid, relowner, relnamespace FROM pg_catalog.pg_class
-			WHERE oid=to_regclass('admission_reviewer_grants')
+			WHERE oid=pg_catalog.to_regclass($2) AND relkind='r' AND relpersistence='p'
 		), fn AS (
 			SELECT p.oid FROM pg_catalog.pg_proc p
 			JOIN relation r ON p.pronamespace=r.relnamespace AND p.proowner=r.relowner
@@ -49,7 +72,7 @@ func ensureReviewerRevocationMigration(ctx context.Context, tx pgx.Tx, applied b
 			  AND p.proconfig=ARRAY['search_path=pg_catalog'] AND p.prosrc=$1
 			  AND NOT EXISTS (
 				SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
-				WHERE a.grantee=0
+				WHERE a.grantee<>p.proowner
 			  )
 		), expected(name,kind) AS (
 			VALUES ('reviewer_grant_row_guard',31), ('reviewer_grant_truncate_guard',34)
@@ -63,7 +86,7 @@ func ensureReviewerRevocationMigration(ctx context.Context, tx pgx.Tx, applied b
 			WHERE NOT t.tgisinternal AND t.tgenabled='A' AND t.tgnargs=0
 			  AND t.tgqual IS NULL AND t.tgconstraint=0 AND NOT t.tgdeferrable
 			  AND NOT t.tginitdeferred AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL)=2
-	`, parts[1]).Scan(&safe); err != nil || !safe {
+	`, body, relation).Scan(&safe); err != nil || !safe {
 		return fmt.Errorf("%w: reviewer revocation catalog drift: %v", ErrSchemaDrift, err)
 	}
 	return nil
