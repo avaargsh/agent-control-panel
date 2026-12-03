@@ -28,6 +28,18 @@ var reviewerPolicyTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127
 // a dedicated transaction and roll it back on error. It grants no privileges.
 // Unknown ACL principals or existing RLS policies are rejected.
 func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, false)
+}
+
+// VerifyReviewerTenantPolicyCandidate re-attests a trusted operator-supplied
+// binding set against installed policies and ACLs. It requires the migration
+// owner and temporary-table privileges, not a serving Writer or Reader.
+// This is a point-in-time maintenance check, not a per-request DCL fence.
+func VerifyReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	return reviewerTenantPolicyCandidate(ctx, tx, schema, bindings, true)
+}
+
+func reviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema string, bindings []ReviewerTenantPolicyBinding, verify bool) error {
 	if ctx == nil || tx == nil || !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
 		return errors.New("invalid reviewer policy installation input")
 	}
@@ -81,8 +93,8 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 			  JOIN pg_catalog.pg_roles o ON o.oid=c.relowner
 			  WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'
 			    AND c.relpersistence='p' AND o.rolname=current_user AND current_user=session_user
-			    AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
-			    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid)
+			    AND c.relrowsecurity=$5 AND NOT c.relforcerowsecurity
+			    AND ($5 OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid))
 			    AND NOT EXISTS (
 			      SELECT 1 FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) acl
 			       WHERE acl.grantee<>c.relowner AND (
@@ -115,26 +127,34 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 			          )
 			    )
 			)
-		`, schema, tables[i], allowed, allowedWriters).Scan(&safe); err != nil || !safe {
+		`, schema, tables[i], allowed, allowedWriters, verify).Scan(&safe); err != nil || !safe {
 			return fmt.Errorf("reviewer policy preflight rejected %s: %v", relation, err)
 		}
 	}
 	for i, relation := range relations {
+		target := relation
+		if verify {
+			// Compile the expected policy expressions on the same PostgreSQL
+			// server. A temporary table is sufficient because every predicate
+			// references only the identically typed tenant_id column.
+			if _, err := tx.Exec(ctx, "CREATE TEMP TABLE reviewer_policy_expected (tenant_id text NOT NULL) ON COMMIT DROP"); err != nil {
+				return err
+			}
+			target = "pg_temp.reviewer_policy_expected"
+		}
 		for _, b := range bindings {
 			isGrant := i == len(relations)-1
 			if isGrant && b.CatalogOnly {
 				continue
 			}
-			// Restricted ASCII values and separately quoted identifiers.
-			// Never trust a caller-supplied session GUC.
 			role := pgx.Identifier{b.Login}.Sanitize()
 			prefix := fmt.Sprintf("reviewer_tenant_%d", b.RoleOID)
 			predicate := fmt.Sprintf("tenant_id='%s' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", b.Tenant, b.Login, b.RoleOID)
-			stmts := []string{"CREATE POLICY " + prefix + "_select ON " + relation + " FOR SELECT TO " + role + " USING (" + predicate + ")"}
+			stmts := []string{"CREATE POLICY " + prefix + "_select ON " + target + " FOR SELECT TO " + role + " USING (" + predicate + ")"}
 			if isGrant && b.Writer {
 				stmts = append(stmts,
-					"CREATE POLICY "+prefix+"_insert ON "+relation+" FOR INSERT TO "+role+" WITH CHECK ("+predicate+")",
-					"CREATE POLICY "+prefix+"_update ON "+relation+" FOR UPDATE TO "+role+" USING ("+predicate+") WITH CHECK ("+predicate+")")
+					"CREATE POLICY "+prefix+"_insert ON "+target+" FOR INSERT TO "+role+" WITH CHECK ("+predicate+")",
+					"CREATE POLICY "+prefix+"_update ON "+target+" FOR UPDATE TO "+role+" USING ("+predicate+") WITH CHECK ("+predicate+")")
 			}
 			for _, stmt := range stmts {
 				if _, err := tx.Exec(ctx, stmt); err != nil {
@@ -142,8 +162,34 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 				}
 			}
 		}
-		if _, err := tx.Exec(ctx, "ALTER TABLE "+relation+" ENABLE ROW LEVEL SECURITY"); err != nil {
-			return err
+		if verify {
+			var matches bool
+			if err := tx.QueryRow(ctx, `
+				WITH policies AS (
+				  SELECT polrelid, polname, polcmd, polpermissive, polroles,
+				         pg_catalog.pg_get_expr(polqual,polrelid,false) AS using_expr,
+				         pg_catalog.pg_get_expr(polwithcheck,polrelid,false) AS check_expr
+				  FROM pg_catalog.pg_policy
+				  WHERE polrelid IN (pg_catalog.to_regclass($1),pg_catalog.to_regclass($2))
+				), actual AS (
+				  SELECT polname,polcmd,polpermissive,polroles,using_expr,check_expr
+				  FROM policies WHERE polrelid=pg_catalog.to_regclass($1)
+				), expected AS (
+				  SELECT polname,polcmd,polpermissive,polroles,using_expr,check_expr
+				  FROM policies WHERE polrelid=pg_catalog.to_regclass($2)
+				)
+				SELECT NOT EXISTS(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+				   AND NOT EXISTS(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+			`, relation, target).Scan(&matches); err != nil || !matches {
+				return fmt.Errorf("reviewer policy catalog drift on %s: %v", relation, err)
+			}
+			if _, err := tx.Exec(ctx, "DROP TABLE "+target); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, "ALTER TABLE "+relation+" ENABLE ROW LEVEL SECURITY"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
