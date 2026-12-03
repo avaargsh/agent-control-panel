@@ -55,6 +55,9 @@ const optimizationAttemptMigrationName = "0013_optimization_verification_attempt
 const guardRunLookupMigrationVersion int64 = 14
 const guardRunLookupMigrationName = "0014_guard_accepted_run_lookup.sql"
 
+const reviewerGrantMigrationVersion int64 = 15
+const reviewerGrantMigrationName = "0015_admission_reviewer_grants.sql"
+
 var (
 	ErrSchemaDrift       = errors.New("RunIntent schema migration checksum or relation drift")
 	ErrUnversionedSchema = errors.New("RunIntent schema exists without migration history")
@@ -284,12 +287,17 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("read guarded Run lookup index migration: %w", err)
 	}
 	guardRunLookupChecksum := fmt.Sprintf("%x", sha256.Sum256(guardRunLookupSource))
+	reviewerGrantSource, err := migrations.FS.ReadFile(reviewerGrantMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer grants migration: %w", err)
+	}
+	reviewerGrantChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerGrantSource))
 
 	rows, err := tx.Query(ctx, "SELECT version, name, checksum FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("read schema migration history: %w", err)
 	}
-	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied bool
+	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied bool
 	for rows.Next() {
 		var version int64
 		var name, appliedChecksum string
@@ -382,6 +390,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 				return ErrSchemaDrift
 			}
 			guardRunLookupApplied = true
+		case reviewerGrantMigrationVersion:
+			if name != reviewerGrantMigrationName || appliedChecksum != reviewerGrantChecksum || reviewerGrantApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerGrantApplied = true
 		default:
 			rows.Close()
 			return ErrSchemaDrift
@@ -404,7 +418,8 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		admissionCatalogApplied && !executionInputApplied ||
 		admissionOriginApplied && !admissionCatalogApplied ||
 		optimizationAttemptApplied && !admissionOriginApplied ||
-		guardRunLookupApplied && !optimizationAttemptApplied {
+		guardRunLookupApplied && !optimizationAttemptApplied ||
+		reviewerGrantApplied && !guardRunLookupApplied {
 		return ErrSchemaDrift
 	}
 
@@ -451,6 +466,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if err := ensureGuardRunLookupMigration(ctx, tx, guardRunLookupApplied, guardRunLookupSource, guardRunLookupChecksum); err != nil {
 			return err
 		}
+		if err := ensureReviewerGrantMigration(ctx, tx, reviewerGrantApplied, reviewerGrantSource, reviewerGrantChecksum); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit schema verification: %w", err)
 		}
@@ -481,6 +499,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		OR to_regclass('admission_releases') IS NOT NULL
 		OR to_regclass('admission_sessions') IS NOT NULL
 		OR to_regclass('optimization_verification_attempts') IS NOT NULL
+		OR to_regclass('admission_reviewer_grants') IS NOT NULL
 	`).Scan(&anySchemaExists); err != nil {
 		return fmt.Errorf("inspect existing RunIntent schema: %w", err)
 	}
@@ -547,6 +566,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	if err := ensureGuardRunLookupMigration(ctx, tx, false, guardRunLookupSource, guardRunLookupChecksum); err != nil {
+		return err
+	}
+	if err := ensureReviewerGrantMigration(ctx, tx, false, reviewerGrantSource, reviewerGrantChecksum); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
