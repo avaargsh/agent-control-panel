@@ -157,8 +157,28 @@ func memory() {
 	must(false, "memory limit failed to terminate bounded workload")
 }
 
+// A fixed long-lived PID 1 plus a detached child, bounded even if the
+// test controller disappears. No external effect, network or secret.
+func lifecycle() {
+	pid, err := syscall.ForkExec("/probe", []string{"/probe", "lifecycle-child"}, &syscall.ProcAttr{
+		Env: []string{"GOMAXPROCS=1", "GOGC=off"}, Files: []uintptr{0, 1, 2},
+		Sys: &syscall.SysProcAttr{Setsid: true},
+	})
+	must(err == nil && pid > 1, "detached lifecycle child")
+	fmt.Println("OCI_LIFECYCLE_READY")
+	time.Sleep(75 * time.Second)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	var status syscall.WaitStatus
+	_, _ = syscall.Wait4(pid, &status, 0, nil)
+	must(false, "lifecycle fixture expired before owner recovery")
+}
+
 func main() {
 	must(len(os.Args) == 2, "fixed mode required")
+	if os.Args[1] == "lifecycle-child" {
+		time.Sleep(75 * time.Second)
+		return
+	}
 	if os.Args[1] == "hold" {
 		time.Sleep(15 * time.Second)
 		return
@@ -170,6 +190,8 @@ func main() {
 		pids()
 	case "memory":
 		memory()
+	case "lifecycle":
+		lifecycle()
 	default:
 		must(false, "unknown mode")
 	}

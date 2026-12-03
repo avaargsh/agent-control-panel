@@ -7,6 +7,11 @@ if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
   echo "OCI_TARGET_HOLD: Docker engine unavailable" >&2
   exit 2
 fi
+if [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != unix://* ]] ||
+   [[ "$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')" != unix://* ]]; then
+  echo "OCI_TARGET_HOLD: local Unix Docker endpoint required" >&2
+  exit 2
+fi
 if [[ "$(docker info --format '{{.OSType}}/{{.CgroupVersion}}')" != linux/2 ]]; then
   echo "OCI_TARGET_HOLD: Linux cgroup v2 Docker target required" >&2
   exit 2
@@ -85,3 +90,4 @@ if grep -q '_PASS' "$temp/negative.log"; then
 fi
 echo 'OCI_WRONG_PROFILE_DENIED'
 echo "SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement"
+python3 -I -B "$root/scripts/verify-oci-lifecycle.py" "$image" "$temp" -- "${flags[@]}"

@@ -107,6 +107,7 @@ jobs:
         run: |
           bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority' "$RUNNER_TEMP/sandbox-oci-kernel.log"
       - name: Smoke sandboxctl against isolated PostgreSQL (read-only)
         working-directory: services/sandbox-journal
         run: |
