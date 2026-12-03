@@ -37,7 +37,7 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		ExpiresAt: time.Now().UTC().Truncate(time.Microsecond).Add(5 * time.Minute),
 	}
 	evidence := reviewerAuditEvidenceCandidate{
-		RequestID: "88888888-8888-4888-8888-888888888888",
+		RequestID:       "88888888-8888-4888-8888-888888888888",
 		IssuerPrincipal: "fixture-issuer", AuthorityDigest: strings.Repeat("b", 64),
 	}
 	apply := func(intent admission.ReviewerGrantIntent, e reviewerAuditEvidenceCandidate) (reviewerGrantMutationResult, error) {
@@ -115,7 +115,7 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		t.Fatalf("terminal receipt replay: %+v %v", replayed, err)
 	}
 	assertCounts(1, 2)
-	for _, stmt := range []string{"UPDATE "+rel+" SET issuer_principal='forged'", "DELETE FROM "+rel, "TRUNCATE "+rel} {
+	for _, stmt := range []string{"UPDATE " + rel + " SET issuer_principal='forged'", "DELETE FROM " + rel, "TRUNCATE " + rel} {
 		if _, err := writer.Exec(ctx, stmt); err == nil {
 			t.Fatal("audit history mutation accepted")
 		}
