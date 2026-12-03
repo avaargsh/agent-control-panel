@@ -626,6 +626,62 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					t.Fatalf("v18 replay after restored drift: %v", err)
 				}
 			}
+			// Obtain the expected fingerprint only after the independent
+			// owner has verified the complete v18 activation contract.
+			expected, err := reviewerCatalogProfileFingerprint(ctx, owner, schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attest := func(login string, roleOID uint32, fingerprint string) error {
+				check, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+				if err != nil {
+					return err
+				}
+				defer check.Rollback(context.Background())
+				return verifyReviewerLockWriterOnTransaction(ctx, check, schema, login, roleOID, fingerprint)
+			}
+			if err := attest(role, oid, expected); err != nil {
+				t.Fatalf("exact activated Writer runtime profile rejected: %v", err)
+			}
+			if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, role); err == nil {
+				t.Fatal("legacy Writer profile accepted v18 column ACL")
+			}
+			if err := attest(role, oid+1, expected); err == nil {
+				t.Fatal("incorrect role OID accepted")
+			}
+			if err := attest(legacy, oid, expected); err == nil {
+				t.Fatal("incorrect LOGIN accepted")
+			}
+			if err := attest(role, oid, strings.Repeat("f", 64)); err == nil {
+				t.Fatal("incorrect trusted fingerprint accepted")
+			}
+			for _, probe := range []struct {
+				name, mutate, restore string
+			}{
+				{"lock_acl_missing", "REVOKE UPDATE(enabled) ON admission_tenants FROM " + role, "GRANT UPDATE(enabled) ON admission_tenants TO " + role},
+				{"lock_acl_delegation", "GRANT UPDATE(enabled) ON admission_tenants TO " + role + " WITH GRANT OPTION", "REVOKE GRANT OPTION FOR UPDATE(enabled) ON admission_tenants FROM " + role},
+				{"unrelated_column", "GRANT UPDATE(policy_revision) ON admission_projects TO " + role, "REVOKE UPDATE(policy_revision) ON admission_projects FROM " + role},
+				{"rls_disabled", "ALTER TABLE admission_tenants DISABLE ROW LEVEL SECURITY", "ALTER TABLE admission_tenants ENABLE ROW LEVEL SECURITY"},
+				{"restrictive_check_changed", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_catalog_no_write ON admission_projects WITH CHECK (true)", oid), fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_catalog_no_write ON admission_projects WITH CHECK (false)", oid)},
+				{"extra_permissive_policy", "CREATE POLICY runtime_rogue ON admission_tenants FOR SELECT TO " + role + " USING (true)", "DROP POLICY runtime_rogue ON admission_tenants"},
+			} {
+				t.Run("runtime_attestation_"+probe.name, func(t *testing.T) {
+					if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if _, err := owner.Exec(ctx, probe.restore); err != nil {
+							t.Errorf("restore runtime drift: %v", err)
+						}
+					}()
+					if err := attest(role, oid, expected); err == nil {
+						t.Fatal("drifted runtime profile accepted")
+					}
+				})
+				if err := attest(role, oid, expected); err != nil {
+					t.Fatalf("restored runtime profile rejected: %v", err)
+				}
+			}
 			// Prove activated permissions still provide the intended
 			// non-owner behavior, not just a successful migration receipt.
 			live, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
