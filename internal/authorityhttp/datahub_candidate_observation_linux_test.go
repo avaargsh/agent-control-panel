@@ -80,10 +80,11 @@ func TestDataHubCandidateObservationMTLSAndCatalogRevocation(t *testing.T) {
 	if _, err := newDataHubCandidateObservationHandler(reader, nil, root, os.DirFS(releases), peer, a.TenantID, inSchema, outSchema); err == nil {
 		t.Fatal("missing role guard accepted")
 	}
-	h, err := newDataHubCandidateObservationHandler(reader, guard, root, os.DirFS(releases), peer, a.TenantID, inSchema, outSchema)
+	h, closer, err := NewDataHubCandidateObservationHandler(reader, guard, enrolled, uint32(os.Geteuid()), uint32(os.Getegid()), os.DirFS(releases), peer, a.TenantID, inSchema, outSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closer.Close()
 	serverCert, clientCert, roots := testProtectedTLS(t, peer)
 	server := httptest.NewUnstartedServer(h)
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, Certificates: []tls.Certificate{serverCert}}

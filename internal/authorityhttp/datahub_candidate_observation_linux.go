@@ -83,3 +83,21 @@ func newDataHubCandidateObservationHandler(reader GuardCapabilityReader, readGua
 		}
 	}), nil
 }
+
+// NewDataHubCandidateObservationHandler opens the pinned enrollment directory
+// for an explicitly configured non-production integration listener. The caller
+// owns the returned closer and must stop the listener before closing it.
+// This does not register a route, provision identities, approve a capability,
+// or turn a filesystem observation into authorization.
+func NewDataHubCandidateObservationHandler(reader GuardCapabilityReader, readGuard func(context.Context) error, directory string, producerUID, readerGID uint32, releases fs.FS, peer, tenant string, inputSchema, outputSchema []byte) (http.Handler, io.Closer, error) {
+	root, err := openDataHubEnrollmentDirectory(directory, producerUID, readerGID)
+	if err != nil {
+		return nil, nil, ErrPublicationUnavailable
+	}
+	h, err := newDataHubCandidateObservationHandler(reader, readGuard, root, releases, peer, tenant, inputSchema, outputSchema)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	return h, root, nil
+}
