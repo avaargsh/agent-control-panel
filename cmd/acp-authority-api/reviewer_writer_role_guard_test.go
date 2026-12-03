@@ -122,6 +122,8 @@ func TestReviewerWriterRoleIsolatedAndTerminal(t *testing.T) {
 		{"extra update", "GRANT UPDATE(action_hash) ON %s.admission_reviewer_grants TO %s", "REVOKE UPDATE(action_hash) ON %s.admission_reviewer_grants FROM %s"},
 		{"delete", "GRANT DELETE ON %s.admission_reviewer_grants TO %s", "REVOKE DELETE ON %s.admission_reviewer_grants FROM %s"},
 		{"truncate", "GRANT TRUNCATE ON %s.admission_reviewer_grants TO %s", "REVOKE TRUNCATE ON %s.admission_reviewer_grants FROM %s"},
+		{"insert delegation", "GRANT INSERT ON %s.admission_reviewer_grants TO %s WITH GRANT OPTION", "REVOKE GRANT OPTION FOR INSERT ON %s.admission_reviewer_grants FROM %s"},
+		{"revocation delegation", "GRANT UPDATE(revoked_at) ON %s.admission_reviewer_grants TO %s WITH GRANT OPTION", "REVOKE GRANT OPTION FOR UPDATE(revoked_at) ON %s.admission_reviewer_grants FROM %s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exec(fmt.Sprintf(tc.change, schema, role))
