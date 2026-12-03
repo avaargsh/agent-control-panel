@@ -120,6 +120,8 @@ func TestReviewerWriterRoleIsolatedAndTerminal(t *testing.T) {
 	}{
 		{"extra insert", "GRANT INSERT ON %s.admission_tenants TO %s", "REVOKE INSERT ON %s.admission_tenants FROM %s"},
 		{"extra update", "GRANT UPDATE(action_hash) ON %s.admission_reviewer_grants TO %s", "REVOKE UPDATE(action_hash) ON %s.admission_reviewer_grants FROM %s"},
+		{"explicit column insert", "GRANT INSERT(action_hash) ON %s.admission_reviewer_grants TO %s", "REVOKE INSERT(action_hash) ON %s.admission_reviewer_grants FROM %s"},
+		{"explicit column references", "GRANT REFERENCES(action_hash) ON %s.admission_reviewer_grants TO %s", "REVOKE REFERENCES(action_hash) ON %s.admission_reviewer_grants FROM %s"},
 		{"delete", "GRANT DELETE ON %s.admission_reviewer_grants TO %s", "REVOKE DELETE ON %s.admission_reviewer_grants FROM %s"},
 		{"truncate", "GRANT TRUNCATE ON %s.admission_reviewer_grants TO %s", "REVOKE TRUNCATE ON %s.admission_reviewer_grants FROM %s"},
 		{"insert delegation", "GRANT INSERT ON %s.admission_reviewer_grants TO %s WITH GRANT OPTION", "REVOKE GRANT OPTION FOR INSERT ON %s.admission_reviewer_grants FROM %s"},
