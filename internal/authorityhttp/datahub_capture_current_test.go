@@ -40,7 +40,7 @@ func TestCurrentDataHubCandidateSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			scope := dataHubCaptureScope{ResourceRef: "datahub-source." + strings.Repeat("a", 64), Arguments: dataHubCaptureArguments{DatasetURN: "urn:li:dataset:(sales)", SnapshotDigest: "sha256:" + strings.Repeat("b", 64), CandidateDigest: "sha256:" + strings.Repeat("c", 64), EnrollmentDigest: "sha256:" + strings.Repeat("d", 64)}}
+			scope := dataHubCaptureScope{ResourceRef: "datahub-source." + strings.Repeat("a", 64), Arguments: dataHubCaptureArguments{DatasetURN: "urn:li:dataset:(销售<&>)", SnapshotDigest: "sha256:" + strings.Repeat("b", 64), CandidateDigest: "sha256:" + strings.Repeat("c", 64), EnrollmentDigest: "sha256:" + strings.Repeat("d", 64)}}
 			binding := strings.Repeat("e", 64)
 			release := dataHubCaptureRelease{SchemaVersion: "acp.protected-metadata-candidate.v1", TenantID: "tenant-1", ProjectID: "project-1", AgentID: "agent-1", AgentReleaseID: "release-1", PolicyRevision: "policy-1", IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Scope: scope, Capability: ref, ApprovalRequired: true, ToolBindingDigest: binding, Audience: "data-agent"}
 			raw, err := json.Marshal(release)
@@ -111,13 +111,16 @@ func TestCurrentDataHubCandidateSources(t *testing.T) {
 			if name == "wrong tenant" {
 				tenant = "tenant-2"
 			}
-			err = checkCurrentDataHubCandidate(ctx, reader, guard, resolve, os.DirFS(dir), tenant, f.current.Ref.RunID, inputSchema, outputSchema)
+			observation, err := observeCurrentDataHubCandidate(ctx, reader, guard, resolve, os.DirFS(dir), tenant, f.current.Ref.RunID, inputSchema, outputSchema)
 			if name == "stable" {
 				if err != nil || f.reads != 2 || enrollmentCalls != 2 || roleCalls != 4 {
 					t.Fatalf("stable observations: %v %d %d %d", err, f.reads, enrollmentCalls, roleCalls)
 				}
-			} else if err == nil {
-				t.Fatal("unexpected positive candidate check")
+				if observation.Authority.RunID != f.current.Ref.RunID || observation.Authority.ConfigDigest != "sha256:"+digest || observation.Scope != scope || observation.Capability != ref || observation.ToolBindingDigest != binding || observation.InputDigest != "sha256:689a81e9a0f76710b326fa933da1705425a662810301eab0c48692c46c195952" {
+					t.Fatalf("cross-runtime binding mismatch: %+v", observation)
+				}
+			} else if err == nil || observation != (dataHubCandidateObservation{}) {
+				t.Fatal("failed candidate check returned observation")
 			}
 			if (name == "role denied" || name == "typed nil reader") && f.reads != 0 {
 				t.Fatal("read before role/config check")

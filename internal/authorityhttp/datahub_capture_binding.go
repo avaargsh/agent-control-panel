@@ -28,7 +28,7 @@ func (s dataHubCaptureScope) valid() bool {
 	a := s.Arguments
 	return dataHubResourcePattern.MatchString(s.ResourceRef) &&
 		digestPattern.MatchString(a.SnapshotDigest) && digestPattern.MatchString(a.CandidateDigest) &&
-		digestPattern.MatchString(a.EnrollmentDigest) && len(a.DatasetURN) <= 2048 && utf8.ValidString(a.DatasetURN) &&
+		digestPattern.MatchString(a.EnrollmentDigest) && len(a.DatasetURN) <= 2048 && utf8.ValidString(a.DatasetURN) && !strings.ContainsRune(a.DatasetURN, unicode.ReplacementChar) &&
 		strings.HasPrefix(a.DatasetURN, "urn:li:dataset:(") && strings.HasSuffix(a.DatasetURN, ")") &&
 		strings.IndexFunc(a.DatasetURN, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }

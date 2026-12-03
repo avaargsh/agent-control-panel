@@ -93,6 +93,7 @@ func TestDataHubCandidateBinding(t *testing.T) {
 		{EnrollmentDigest: scope.Arguments.EnrollmentDigest},
 		{DatasetURN: "urn:li:dataset:(bad\nname)", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
 		{DatasetURN: "urn:li:dataset:(" + strings.Repeat("界", 683) + ")", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: "urn:li:dataset:(bad�name)", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
 		{DatasetURN: "not-a-urn", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
 		{DatasetURN: scope.Arguments.DatasetURN, SnapshotDigest: "sha256:" + strings.Repeat("A", 64), CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
 		{DatasetURN: scope.Arguments.DatasetURN, SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: "", EnrollmentDigest: scope.Arguments.EnrollmentDigest},

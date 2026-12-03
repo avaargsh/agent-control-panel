@@ -18,20 +18,32 @@ import (
 // implementation and its own authorization/revocation checks are required.
 type dataHubCurrentEnrollment func(context.Context, Snapshot) (dataHubCaptureScope, string, error)
 
-// checkCurrentDataHubCandidate composes the existing live Run reader with an
+// dataHubCandidateObservation is an unpublished consistency result. InputDigest
+// uses Runtime's typed metadata-input domain, not the ACP request commitment.
+// It must never be consumed as approval, current authorization or a Permit.
+type dataHubCandidateObservation struct {
+	Authority         Snapshot
+	Scope             dataHubCaptureScope
+	Capability        CapabilityRef
+	ToolBindingDigest string
+	InputDigest       string
+}
+
+// observeCurrentDataHubCandidate composes the existing live Run reader with an
 // independent enrollment source and a trusted, confined release filesystem.
 // It is intentionally not mounted or exposed. A successful check only means
 // two observations agreed; it is not atomic with any effect and grants no
 // approval, Permit, publication or dispatch. tenant is operator-pinned.
-func checkCurrentDataHubCandidate(ctx context.Context, reader GuardCapabilityReader, readGuard func(context.Context) error, enrollment dataHubCurrentEnrollment, releases fs.FS, tenant, run string, inputSchema, outputSchema []byte) error {
+func observeCurrentDataHubCandidate(ctx context.Context, reader GuardCapabilityReader, readGuard func(context.Context) error, enrollment dataHubCurrentEnrollment, releases fs.FS, tenant, run string, inputSchema, outputSchema []byte) (dataHubCandidateObservation, error) {
+	var empty dataHubCandidateObservation
 	if ctx == nil || nilReaderInterface(reader) || readGuard == nil || enrollment == nil || nilReaderInterface(releases) || !publicationID.MatchString(tenant) || !idPattern.MatchString(run) {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	ref, err := dataHubCaptureCandidateReference(inputSchema, outputSchema)
 	if err != nil {
-		return err
+		return empty, err
 	}
 	read := func() (Snapshot, []byte, error) {
 		if ctx.Err() != nil || readGuard(ctx) != nil || ctx.Err() != nil {
@@ -53,44 +65,54 @@ func checkCurrentDataHubCandidate(ctx context.Context, reader GuardCapabilityRea
 	}
 	a, input, err := read()
 	if err != nil {
-		return err
+		return empty, err
 	}
 	scope, binding, err := enrollment(ctx, a)
 	if err != nil || ctx.Err() != nil {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	if !digestPattern.MatchString(a.ConfigDigest) {
-		return ErrPublicationDenied
+		return empty, ErrPublicationDenied
 	}
 	f, err := releases.Open(strings.TrimPrefix(a.ConfigDigest, "sha256:") + ".json")
 	if err != nil {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxReleaseBytes {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxReleaseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maxReleaseBytes || ctx.Err() != nil {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	if err := checkDataHubCandidateBinding(a, input, raw, run, scope, ref, binding, time.Now().UTC()); err != nil {
-		return err
+		return empty, err
 	}
 	b, nextInput, err := read()
 	if err != nil {
-		return err
+		return empty, err
 	}
 	if a != b || !bytes.Equal(input, nextInput) {
-		return ErrPublicationDenied
+		return empty, ErrPublicationDenied
 	}
 	nextScope, nextBinding, err := enrollment(ctx, b)
 	if err != nil || ctx.Err() != nil {
-		return ErrPublicationUnavailable
+		return empty, ErrPublicationUnavailable
 	}
 	if scope != nextScope || binding != nextBinding {
-		return ErrPublicationDenied
+		return empty, ErrPublicationDenied
 	}
-	return checkDataHubCandidateBinding(b, nextInput, raw, run, nextScope, ref, nextBinding, time.Now().UTC())
+	if err := checkDataHubCandidateBinding(b, nextInput, raw, run, nextScope, ref, nextBinding, time.Now().UTC()); err != nil {
+		return empty, err
+	}
+	if ctx.Err() != nil {
+		return empty, ErrPublicationUnavailable
+	}
+	// checkDataHubCandidateBinding has verified exact canonical typed bytes
+	// against the separately resolved scope. Runtime canonicalizes the same
+	// typed fields after storage normalization, in this exact domain.
+	digest := "sha256:" + sha256Hex(append([]byte("runtime-metadata-decision-input-v1\x00"), nextInput...))
+	return dataHubCandidateObservation{Authority: b, Scope: nextScope, Capability: ref, ToolBindingDigest: nextBinding, InputDigest: digest}, nil
 }
