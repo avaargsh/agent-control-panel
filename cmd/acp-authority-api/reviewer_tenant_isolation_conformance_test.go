@@ -125,6 +125,12 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			{"unexpected PUBLIC ACL", "GRANT SELECT ON admission_tenants TO PUBLIC", false},
 			{"catalog-only grant ACL", "GRANT SELECT ON admission_reviewer_grants TO " + legacy, false},
 			{"existing policy", "CREATE POLICY unexpected ON admission_tenants USING (true)", false},
+			{"writer catalog truncate", "GRANT TRUNCATE ON admission_tenants TO " + role, false},
+			{"writer grant truncate", "GRANT TRUNCATE ON admission_reviewer_grants TO " + role, false},
+			{"writer catalog update", "GRANT UPDATE(enabled) ON admission_projects TO " + role, false},
+			{"writer immutable column update", "GRANT UPDATE(action_hash) ON admission_reviewer_grants TO " + role, false},
+			{"writer grant delegation", "GRANT INSERT ON admission_reviewer_grants TO " + role + " WITH GRANT OPTION", false},
+			{"catalog reader write", "GRANT INSERT ON admission_tenants TO " + legacy, false},
 		} {
 			t.Run(probe.name, func(t *testing.T) {
 				probeTx, err := owner.Begin(ctx)
