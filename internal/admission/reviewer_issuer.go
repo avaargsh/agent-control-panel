@@ -146,7 +146,16 @@ func hasReviewerGrantManageScope(scope string) bool {
 // Authorize authenticates each request, including retries. The result is
 // not a durable credential, grant, Permit, or permission to bypass Guard.
 func (p *ReviewerIssuerPolicy) Authorize(ctx context.Context, bearer string, requested ReviewerGrantIntent) error {
-	if p == nil || ctx == nil || ctx.Err() != nil || !p.expiresAt.After(time.Now()) {
+	if p == nil || reviewerIssuerNil(p.membership) {
+		return ErrPolicyUnavailable
+	}
+	return p.authorizeWithMembership(ctx, bearer, requested, p.membership.ResolveProjectMembership)
+}
+
+type reviewerMembershipResolver func(context.Context, string, string, runpg.CatalogClaims) (runpg.ProjectMembershipSnapshot, error)
+
+func (p *ReviewerIssuerPolicy) authorizeWithMembership(ctx context.Context, bearer string, requested ReviewerGrantIntent, resolve reviewerMembershipResolver) error {
+	if p == nil || resolve == nil || reviewerIssuerNil(p.auth) || ctx == nil || ctx.Err() != nil || !p.expiresAt.After(time.Now()) {
 		return ErrPolicyUnavailable
 	}
 	id, err := p.auth.Authenticate(ctx, bearer)
@@ -172,7 +181,7 @@ func (p *ReviewerIssuerPolicy) Authorize(ctx context.Context, bearer string, req
 	if !ok || issuer == q.PrincipalID {
 		return ErrPolicyDenied
 	}
-	current, err := p.membership.ResolveProjectMembership(ctx, q.TenantID, q.ProjectID, runpg.CatalogClaims{
+	current, err := resolve(ctx, q.TenantID, q.ProjectID, runpg.CatalogClaims{
 		Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, ExpiresAt: id.ExpiresAt,
 	})
 	if errors.Is(err, runpg.ErrCatalogDenied) {
@@ -182,7 +191,8 @@ func (p *ReviewerIssuerPolicy) Authorize(ctx context.Context, bearer string, req
 		return ErrPolicyUnavailable
 	}
 	if current.TenantID != q.TenantID || current.ProjectID != q.ProjectID ||
-		current.PrincipalID != issuer || current.PolicyRevision != q.PolicyRevision {
+		current.PrincipalID != issuer || current.PolicyRevision != q.PolicyRevision ||
+		(current.Role != "RUNNER" && current.Role != "VIEWER") {
 		return ErrPolicyDenied
 	}
 	now = time.Now()
