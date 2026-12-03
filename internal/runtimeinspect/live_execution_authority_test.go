@@ -64,6 +64,10 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 	roots, serverCert, clientCert := testSPIFFECertificatesFor(t, "spiffe://example.org/acp", peer)
 	const guardPeer = "spiffe://example.org/ns/guard/sa/engageguard"
 	liveGuard := os.Getenv("ACP_LIVE_GUARD_CAPABILITY") == "1"
+	liveReviewer := os.Getenv("ACP_LIVE_GUARD_REVIEWER") == "1"
+	if liveReviewer && !liveGuard {
+		t.Fatal("reviewer permission acceptance requires the dedicated Guard mTLS listener")
+	}
 	var guardCert tls.Certificate
 	if liveGuard {
 		// Guard uses a separate independent client CA and workload identity.
@@ -124,6 +128,83 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 		t.Fatal("authority reader obtained write privilege")
 	}
 	_ = readConn.Close(ctx)
+	reviewerRole, reviewerDSN, reviewerOperationID := "", "", ""
+	reviewerActionHash := strings.Repeat("a", 64)
+	if liveReviewer {
+		var reviewerRandom [16]byte
+		if _, err := rand.Read(reviewerRandom[:]); err != nil {
+			t.Fatal(err)
+		}
+		reviewerPassword := hex.EncodeToString(reviewerRandom[:])
+		reviewerRole = "acp_reviewer_" + reviewerPassword[:16]
+		reviewerQuoted := pgx.Identifier{reviewerRole}.Sanitize()
+		for _, stmt := range []string{
+			"CREATE ROLE " + reviewerQuoted + " LOGIN PASSWORD '" + reviewerPassword + "'",
+			"GRANT USAGE ON SCHEMA public TO " + reviewerQuoted,
+			"GRANT SELECT ON admission_tenants,admission_projects,admission_principals,admission_memberships,admission_reviewer_grants TO " + reviewerQuoted,
+		} {
+			if _, err := pool.Exec(ctx, stmt); err != nil {
+				t.Fatal("could not provision isolated reviewer reader role")
+			}
+		}
+		reviewerDBURL, err := url.Parse(dsn)
+		if err != nil || reviewerDBURL.Host == "" {
+			t.Fatal("reviewer acceptance requires isolated PostgreSQL URL")
+		}
+		reviewerDBURL.User = url.UserPassword(reviewerRole, reviewerPassword)
+		reviewerDSN = reviewerDBURL.String()
+		var principalID, clientID, policyRevision string
+		if err := pool.QueryRow(ctx, `
+			SELECT i.principal_id,m.client_id,p.policy_revision
+			FROM admission_principals i
+			JOIN admission_memberships m ON m.tenant_id=i.tenant_id AND m.principal_id=i.principal_id
+			JOIN admission_projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id
+			WHERE i.tenant_id=$1 AND i.subject_id=$2 AND m.project_id=$3
+			  AND i.enabled AND m.enabled AND p.enabled
+			ORDER BY i.principal_id,m.client_id LIMIT 1
+		`, ref.TenantID, admitted.PrincipalSnapshot.SubjectID, admitted.ProjectID).Scan(&principalID, &clientID, &policyRevision); err != nil {
+			t.Fatal("could not resolve admitted reviewer fixture")
+		}
+		reviewerRandom[6] = (reviewerRandom[6] & 0x0f) | 0x40
+		reviewerRandom[8] = (reviewerRandom[8] & 0x3f) | 0x80
+		opHex := hex.EncodeToString(reviewerRandom[:])
+		reviewerOperationID = opHex[:8] + "-" + opHex[8:12] + "-" + opHex[12:16] + "-" + opHex[16:20] + "-" + opHex[20:]
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO admission_reviewer_grants
+			(tenant_id,project_id,principal_id,client_id,operation_id,action_hash,permission,policy_revision,expires_at,revoked_at)
+			VALUES ($1,$2,$3,$4,$5::uuid,$6,'approval.decide',$7,clock_timestamp()+interval '5 minutes',NULL)
+		`, ref.TenantID, admitted.ProjectID, principalID, clientID, reviewerOperationID, reviewerActionHash, policyRevision); err != nil {
+			t.Fatal("could not seed isolated reviewer grant")
+		}
+		reviewerConn, err := pgx.Connect(ctx, reviewerDSN)
+		if err != nil {
+			t.Fatal("isolated reviewer LOGIN failed")
+		}
+		if _, err := reviewerConn.Exec(ctx, "UPDATE admission_reviewer_grants SET revoked_at=clock_timestamp() WHERE operation_id=$1::uuid", reviewerOperationID); err == nil {
+			_ = reviewerConn.Close(ctx)
+			t.Fatal("reviewer reader obtained write privilege")
+		}
+		_ = reviewerConn.Close(ctx)
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			admin, err := pgx.Connect(cleanupCtx, dsn)
+			if err != nil {
+				t.Error("could not connect for reviewer role cleanup")
+				return
+			}
+			defer admin.Close(cleanupCtx)
+			if _, err := admin.Exec(cleanupCtx, "DELETE FROM admission_reviewer_grants WHERE tenant_id=$1 AND operation_id=$2::uuid", ref.TenantID, reviewerOperationID); err != nil {
+				t.Error("could not remove reviewer fixture grant")
+			}
+			if _, err := admin.Exec(cleanupCtx, "DROP OWNED BY "+reviewerQuoted); err != nil {
+				t.Error("could not release isolated reviewer role grants")
+			}
+			if _, err := admin.Exec(cleanupCtx, "DROP ROLE "+reviewerQuoted); err != nil {
+				t.Error("could not remove isolated reviewer LOGIN")
+			}
+		})
+	}
 	dir := t.TempDir()
 	releaseDir := filepath.Join(dir, "releases")
 	if err := os.Mkdir(releaseDir, 0700); err != nil {
@@ -189,6 +270,12 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID="+guardPeer,
 			"ACP_AUTHORITY_GUARD_LISTEN_ADDR="+guardAddr)
 	}
+	if liveReviewer {
+		proc.Env = append(proc.Env,
+			"ACP_REVIEWER_DATABASE_URL="+reviewerDSN,
+			"ACP_REVIEWER_SCHEMA=public",
+			"ACP_REVIEWER_LOGIN="+reviewerRole)
+	}
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +329,75 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 	}
 	if !ready {
 		t.Fatal("actual ACP read-only authority service did not become ready")
+	}
+	if liveReviewer {
+		reviewerTransport := &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{guardCert},
+			VerifyConnection: func(state tls.ConnectionState) error {
+				if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 ||
+					len(state.PeerCertificates[0].URIs) != 1 ||
+					state.PeerCertificates[0].URIs[0].String() != "spiffe://example.org/acp" {
+					return errors.New("unexpected ACP reviewer authority identity")
+				}
+				return nil
+			},
+		}}
+		defer reviewerTransport.CloseIdleConnections()
+		reviewerHTTP := &http.Client{Transport: reviewerTransport, Timeout: 5 * time.Second}
+		reviewerURL := guardOrigin + authorityhttp.GuardReviewerPermissionPath
+		reviewerRequest := authorityhttp.GuardReviewerPermissionRequest{
+			SchemaVersion: authorityhttp.GuardReviewerPermissionSchema,
+			ActorID: admitted.PrincipalSnapshot.SubjectID, OperationID: reviewerOperationID,
+			ActionHash: reviewerActionHash, Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
+		}
+		callReviewer := func(q authorityhttp.GuardReviewerPermissionRequest, injectTenant bool, want int) {
+			t.Helper()
+			raw, err := json.Marshal(q)
+			if err != nil { t.Fatal(err) }
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, reviewerURL, bytes.NewReader(raw))
+			if err != nil { t.Fatal(err) }
+			req.Header.Set("Content-Type", "application/json")
+			if injectTenant { req.Header.Set("X-Tenant-ID", "tenant-attacker") }
+			res, err := reviewerHTTP.Do(req)
+			if err != nil { t.Fatal(err) }
+			defer res.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+			if err != nil || len(body) == 0 || len(body) > 4096 || res.StatusCode != want ||
+				res.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("live Guard reviewer permission expected %d, got %d: %v %s", want, res.StatusCode, err, body)
+			}
+			if want == http.StatusOK {
+				var receipt authorityhttp.GuardReviewerPermissionReceipt
+				if json.Unmarshal(body, &receipt) != nil || receipt.SchemaVersion != q.SchemaVersion ||
+					receipt.TenantID != ref.TenantID || receipt.ActorID != q.ActorID ||
+					receipt.OperationID != q.OperationID || receipt.ActionHash != q.ActionHash ||
+					receipt.Permission != q.Permission || receipt.Challenge != q.Challenge || receipt.Status != "VERIFIED" {
+					t.Fatalf("reviewer permission receipt not bound to exact request: %+v", receipt)
+				}
+			}
+		}
+		callReviewer(reviewerRequest, false, http.StatusOK)
+		denied := reviewerRequest
+		denied.ActorID = "unknown-reviewer"
+		callReviewer(denied, false, http.StatusForbidden)
+		denied = reviewerRequest
+		denied.Permission = "approval.revoke"
+		callReviewer(denied, false, http.StatusForbidden)
+		callReviewer(reviewerRequest, true, http.StatusBadRequest)
+		if _, err := pool.Exec(ctx, "UPDATE admission_reviewer_grants SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND operation_id=$2::uuid", ref.TenantID, reviewerOperationID); err != nil {
+			t.Fatal("could not revoke reviewer fixture")
+		}
+		callReviewer(reviewerRequest, false, http.StatusForbidden)
+		reviewerQuoted := pgx.Identifier{reviewerRole}.Sanitize()
+		if _, err := pool.Exec(ctx, "REVOKE SELECT ON admission_reviewer_grants FROM "+reviewerQuoted); err != nil {
+			t.Fatal(err)
+		}
+		callReviewer(reviewerRequest, false, http.StatusServiceUnavailable)
+		if _, err := pool.Exec(ctx, "GRANT SELECT ON admission_reviewer_grants TO "+reviewerQuoted); err != nil {
+			t.Fatal(err)
+		}
+		callReviewer(reviewerRequest, false, http.StatusForbidden)
+		t.Logf("actual ACP Guard reviewer permission mTLS endpoint verified, revoked and failed closed on reader-role drift for Run %s", ref.RunID)
 	}
 	call(h, http.MethodGet, path+"&tenant_id=foreign", http.StatusBadRequest)
 	call(h, http.MethodPost, path, http.StatusMethodNotAllowed)
