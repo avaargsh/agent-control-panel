@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avaargsh/agent-control-panel/internal/admission"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -382,6 +383,90 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
+
+			// Exercise the actual authorization function, not merely the
+			// lock SQL, using distinct issuer and recipient principals.
+			if _, err := owner.Exec(ctx, "INSERT INTO admission_principals VALUES ('tenant-a','https://id.example','issuer','issuer-principal','issuer-subject',true)"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = owner.Exec(ctx, "DELETE FROM admission_principals WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'")
+			}()
+			if _, err := owner.Exec(ctx, "INSERT INTO admission_memberships VALUES ('tenant-a','project','issuer-principal','issuer-client','RUNNER',true)"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = owner.Exec(ctx, "DELETE FROM admission_memberships WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'")
+			}()
+			now := time.Now().UTC()
+			id := admission.Identity{
+				Issuer: "https://id.example", Subject: "issuer", ClientID: "issuer-client",
+				Scope: admission.ReviewerGrantManageScope, ExpiresAt: now.Add(10 * time.Minute),
+			}
+			intent := admission.ReviewerGrantIntent{
+				TenantID: "tenant-a", ProjectID: "project", PrincipalID: "principal",
+				ClientID: "client", OperationID: "44444444-4444-4444-8444-444444444444",
+				ActionHash: strings.Repeat("d", 64), Permission: "approval.decide",
+				PolicyRevision: "policy", Command: "issue", ExpiresAt: now.Add(5 * time.Minute),
+			}
+			policy, err := admission.NewReviewerIssuerPolicy(lockOnlyIdentityFixture{id}, runpg.New(writer), now.Add(20*time.Minute), []admission.ReviewerIssuerEntry{{
+				Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, PrincipalID: "issuer-principal", Intent: intent,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, probe := range []struct {
+				name, mutate, restore string
+			}{
+				{"exact", "", ""},
+				{"issuer_revoked", "UPDATE admission_principals SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'", "UPDATE admission_principals SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'"},
+				{"recipient_revoked", "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='principal'", "UPDATE admission_memberships SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='principal'"},
+				{"policy_changed", "UPDATE admission_projects SET policy_revision='changed' WHERE tenant_id='tenant-a'", "UPDATE admission_projects SET policy_revision='policy' WHERE tenant_id='tenant-a'"},
+				{"tenant_disabled", "UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'", "UPDATE admission_tenants SET enabled=true WHERE tenant_id='tenant-a'"},
+			} {
+				t.Run(probe.name, func(t *testing.T) {
+					live, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer live.Rollback(context.Background())
+					var snapshot string
+					if err := live.QueryRow(ctx, "SELECT pg_catalog.pg_current_snapshot()::text").Scan(&snapshot); err != nil || snapshot == "" {
+						t.Fatalf("establish non-owner snapshot: %v", err)
+					}
+					if probe.mutate != "" {
+						tag, err := owner.Exec(ctx, probe.mutate)
+						if err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("commit independent catalog mutation: %v", err)
+						}
+						defer func() {
+							_ = live.Rollback(context.Background())
+							if _, err := owner.Exec(ctx, probe.restore); err != nil {
+								t.Errorf("restore catalog: %v", err)
+							}
+						}()
+					}
+					calls := 0
+					err = policy.PreflightInTransaction(ctx, live, schema, "fixture-token", intent, func(_ context.Context, actual pgx.Tx, got admission.ReviewerGrantIntent) error {
+						calls++
+						if actual != live || got != intent {
+							t.Fatal("action preflight lost transaction or intent binding")
+						}
+						return nil
+					})
+					if probe.mutate == "" {
+						if err != nil || calls != 1 {
+							t.Fatalf("non-owner exact preflight failed: %v calls=%d", err, calls)
+						}
+					} else if (!errors.Is(err, admission.ErrPolicyDenied) && !errors.Is(err, admission.ErrPolicyUnavailable)) || calls != 0 {
+						t.Fatalf("non-owner stale authorization escaped: %v calls=%d", err, calls)
+					}
+				})
+			}
+			var grantCount int
+			if err := owner.QueryRow(ctx, "SELECT count(*) FROM admission_reviewer_grants WHERE operation_id=$1::uuid", intent.OperationID).Scan(&grantCount); err != nil || grantCount != 0 {
+				t.Fatalf("preflight created grant state: %d %v", grantCount, err)
+			}
 		})
 		// The test-only ACL changes are gone; v17 must still attest.
 		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
@@ -467,4 +552,12 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Fatalf("foreign rows visible after GUC spoof: count=%d err=%v", foreign, err)
 		}
 	})
+}
+
+type lockOnlyIdentityFixture struct {
+	id admission.Identity
+}
+
+func (f lockOnlyIdentityFixture) Authenticate(context.Context, string) (admission.Identity, error) {
+	return f.id, nil
 }
