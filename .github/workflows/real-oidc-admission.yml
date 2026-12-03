@@ -3,12 +3,18 @@ name: Live OIDC service-account admission (non-production)
 on:
   pull_request:
     paths:
+      - 'cmd/acp-goal/**'
+      - 'cmd/acp-goal-api/**'
+      - 'go.mod'
+      - 'go.sum'
       - 'internal/admission/**'
       - 'internal/goalhttp/**'
       - 'internal/issuegoal/**'
       - 'internal/runintent/**'
       - 'migrations/**'
+      - 'deploy/dev/goal-db-role.sql'
       - 'scripts/test-real-oidc-admission.sh'
+      - 'docs/examples/issue-goal.example.json'
       - '.github/workflows/real-oidc-admission.yml'
   workflow_dispatch:
 
@@ -24,6 +30,12 @@ jobs:
   live-issuer:
     # Do not expose the ephemeral GitHub API token to untrusted fork PR code.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Independent disposable runners prove both the integration tree and
+    # the literal candidate source. A failure in either remains visible.
+    strategy:
+      fail-fast: false
+      matrix:
+        checkout: ${{ fromJSON(github.event_name == 'pull_request' && '["merge","source"]' || '["source"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -44,19 +56,182 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           persist-credentials: false
+          ref: ${{ matrix.checkout == 'source' && github.event.pull_request.head.sha || github.sha }}
+      - name: Assert exact live acceptance checkout
+        env:
+          EXPECTED_SHA: ${{ matrix.checkout == 'source' && github.event.pull_request.head.sha || github.sha }}
+          CHECKOUT_KIND: ${{ matrix.checkout }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ ! "$actual" =~ ^[a-f0-9]{40}$ || "$actual" != "$EXPECTED_SHA" ]]; then
+            echo 'Live acceptance checkout SHA mismatch' >&2
+            exit 1
+          fi
+          printf 'verified_live_checkout=%s sha=%s\n' "$CHECKOUT_KIND" "$actual"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
           go-version: '1.27.4'
           cache: false
       - name: Verify patched Go toolchain
-        run: test "$(go env GOVERSION)" = "go1.27.4"
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOOS)" = linux
+          test "$(go env GOARCH)" = amd64
       - name: Real Keycloak + PostgreSQL admission and live public GitHub Issue GoalSubmit
         env:
           # GitHub's automatically expiring job token; read-only scopes above.
           # Never echo or persist it in logs/artifacts.
           ACP_REAL_GITHUB_READ_TOKEN: ${{ github.token }}
           PGTEST_DSN: postgres://postgres:acp-test-only@127.0.0.1:5432/acp_oidc?sslmode=disable
+          ACP_GOAL_INSTALL_PREVIEW_DIR: ${{ runner.temp }}/acp-goal-install
         run: bash scripts/test-real-oidc-admission.sh
+      # Upload only the exact archive accepted by this checkout, never the test root.
+      # A failed live gate skips this step; both matrix jobs must pass for PR acceptance.
+      - name: Store verified Goal install preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-goal-install-${{ matrix.checkout }}-${{ matrix.checkout == 'source' && github.event.pull_request.head.sha || github.sha }}-linux-amd64-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/acp-goal-install/goal-install.tar.gz
+            ${{ runner.temp }}/acp-goal-install/goal-install.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # A separate clean runner consumes the actual uploaded bytes, with neither
+  # source checkout nor Go setup. A passing producer alone is not acceptance.
+  install-preview-consumer:
+    needs: live-issuer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      MERGE_SHA: ${{ github.sha }}
+      CHECKOUT_KINDS: ${{ github.event_name == 'pull_request' && 'source merge' || 'source' }}
+    steps:
+      - name: Download exact successful producer artifacts and verify ZIP digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/acp-goal-consumer"
+          mkdir "$work"
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$work/artifacts.json"
+          for kind in $CHECKOUT_KINDS; do
+            case "$kind" in
+              source) revision="$SOURCE_SHA";;
+              merge) revision="$MERGE_SHA";;
+              *) exit 1;;
+            esac
+            [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+            prefix="acp-goal-install-$kind-$revision-linux-amd64-attempt-"
+            # A failed-job rerun may reuse a producer from an earlier attempt.
+            # Only choose an unexpired same-run, exact-checkout artifact.
+            artifact=$(jq -ces --arg prefix "$prefix" --arg head "$SOURCE_SHA" \
+              --argjson run "$GITHUB_RUN_ID" --argjson max "$GITHUB_RUN_ATTEMPT" '
+              [.[].artifacts[]
+               | select(.expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $head)
+               | select(.name | startswith($prefix))
+               | (.name | ltrimstr($prefix)) as $attempt
+               | select($attempt | test("^[1-9][0-9]*$"))
+               | . + {attempt: ($attempt | tonumber)}
+               | select(.attempt <= $max)]
+              | sort_by(.attempt) | last // error("missing accepted artifact")' "$work/artifacts.json")
+            id=$(jq -er '.id' <<<"$artifact")
+            digest=$(jq -er '.digest' <<<"$artifact")
+            [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            # curl does not forward the authorization header across hosts on
+            # redirect; do not use --location-trusted or log the signed URL.
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-time 120 --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+              --output "$work/$kind.zip"
+            printf '%s  %s.zip\n' "${digest#sha256:}" "$kind" | (cd "$work"; sha256sum --check --strict -)
+            printf 'ACP_GOAL_DOWNLOADED_ZIP_PASS checkout=%s tested_commit=%s artifact_id=%s\n' "$kind" "$revision" "$id"
+          done
+      - name: Install and run downloaded previews without source or build tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/acp-goal-consumer"
+          for kind in $CHECKOUT_KINDS; do
+            case "$kind" in
+              source) revision="$SOURCE_SHA";;
+              merge) revision="$MERGE_SHA";;
+              *) exit 1;;
+            esac
+            dest="$work/$kind"
+            install_dir="$dest/install"
+            mkdir -p "$install_dir" "$dest/empty"
+            # Do not extract arbitrary ZIP paths from the remote artifact.
+            python3 - "$work/$kind.zip" "$dest" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          expected = ["goal-install.tar.gz", "goal-install.tar.gz.sha256"]
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              assert sorted(archive.namelist()) == expected
+              for name in expected:
+                  (Path(sys.argv[2]) / name).write_bytes(archive.read(name))
+          PY
+            (
+              cd "$dest"
+              test "$(wc -l < goal-install.tar.gz.sha256)" -eq 1
+              grep -Ex '[a-f0-9]{64}  goal-install.tar.gz' goal-install.tar.gz.sha256
+              sha256sum --check --strict goal-install.tar.gz.sha256
+              test "$(tar -tzf goal-install.tar.gz)" = "$(printf '%s\n' BUILD-INFO.txt SHA256SUMS bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json)"
+              tar -tvzf goal-install.tar.gz | awk 'substr($1,1,1) != "-" { exit 1 }'
+              tar --no-same-owner -C "$install_dir" -xzf goal-install.tar.gz
+            )
+            (
+              cd "$install_dir"
+              test "$(awk '{print $2}' SHA256SUMS)" = "$(printf '%s\n' BUILD-INFO.txt bin/acp-goal-api bin/acp-goal docs/examples/issue-goal.example.json)"
+              sha256sum --check --strict SHA256SUMS
+              printf 'source_commit=%s\ngoos=linux\ngoarch=amd64\nproduction=false\ndispatch=false\n' "$revision" | cmp - BUILD-INFO.txt
+            )
+            test -x "$install_dir/bin/acp-goal"
+            test -x "$install_dir/bin/acp-goal-api"
+            manifest="$install_dir/docs/examples/issue-goal.example.json"
+            (
+              cd "$dest/empty"
+              env -i PATH=/usr/bin:/bin "$install_dir/bin/acp-goal" prepare --file "$manifest" > "$dest/proposal.json"
+              env -i PATH=/usr/bin:/bin "$install_dir/bin/acp-goal" prepare --file - < "$manifest" > "$dest/stdin.json"
+              cmp "$dest/proposal.json" "$dest/stdin.json"
+              if printf '%s\n' '{}' | env -i PATH=/usr/bin:/bin "$install_dir/bin/acp-goal" prepare --file - > "$dest/rejected.json" 2> "$dest/rejected.err"; then
+                echo 'installed CLI accepted invalid input' >&2; exit 1
+              fi
+              test ! -s "$dest/rejected.json"
+              if timeout 5s env -i PATH=/usr/bin:/bin "$install_dir/bin/acp-goal-api" > "$dest/api.out" 2> "$dest/api.err"; then
+                echo 'installed API accepted missing configuration' >&2; exit 1
+              else
+                test "$?" -eq 1
+              fi
+              grep -Fq 'ACP Goal API configuration incomplete or invalid: missing or invalid required setting ACP_GOAL_LISTEN_ADDR' "$dest/api.err"
+              test ! -s "$dest/api.out"
+            )
+            python3 - "$manifest" "$dest/proposal.json" <<'PY'
+          import base64, json, re, sys
+          from pathlib import Path
+          manifest, proposal = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert set(proposal) == {"schema", "target", "idempotency_key", "request_digest", "execution_input_base64"}
+          assert proposal["schema"] == "acp.issue-goal-submission/v1"
+          assert proposal["target"] == manifest["target"]
+          assert proposal["idempotency_key"] == manifest["idempotency_key"]
+          assert isinstance(proposal["request_digest"], str) and re.fullmatch(r"sha256:[0-9a-f]{64}", proposal["request_digest"])
+          expected = {k: v for k, v in manifest.items() if k not in {"schema_version", "target", "idempotency_key"}}
+          expected["kind"] = "github.issue.fix.v1"
+          assert json.loads(base64.b64decode(proposal["execution_input_base64"], validate=True)) == expected
+          PY
+            printf 'ACP_GOAL_DOWNLOADED_INSTALL_PASS checkout=%s tested_commit=%s cli=offline api=fail-closed production=false dispatch=false\n' "$kind" "$revision"
+          done
 
 # Executes opt-in live public GitHub Issue #70 admission against a disposable
 # Keycloak realm and PostgreSQL schema: actual public source reads, never writes.

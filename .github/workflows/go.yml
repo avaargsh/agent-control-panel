@@ -59,6 +59,152 @@ jobs:
           go mod verify
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+      # Exercise the root Makefile. This does not replace the checks below.
+      - name: Makefile lint and build
+        run: |
+          set -euo pipefail
+          make lint
+          revision="$(git rev-parse --verify HEAD)"
+          test "$revision" = "$GITHUB_SHA"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          build_date="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          ACP_OPERATIONS_LDFLAGS="-X main.version=preview-$revision -X main.buildDate=$build_date" \
+            CGO_ENABLED=0 make build
+          printf 'ACP_PREVIEW_BUILD_DATE=%s\n' "$build_date" >> "$GITHUB_ENV"
+          for command in agent-control-panel acp-authority-api acp-goal-api acp-goal acp-evidence-verify acp-postfault-verify acp-devctl; do
+            test -x "bin/$command"
+          done
+          test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
+      - name: Verify the extracted offline preview using built executables
+        shell: bash
+        env:
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse --verify HEAD)"
+          test "$revision" = "$EXPECTED_BUILD_SHA"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$SOURCE_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(go env GOOS)/$(go env GOARCH)" = linux/amd64
+          preview_version="preview-$revision"
+          [[ "$ACP_PREVIEW_BUILD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+          demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
+          service_pid=
+          cleanup() {
+            if [[ -n "$service_pid" ]]; then
+              kill -KILL "$service_pid" 2>/dev/null || true
+              wait "$service_pid" 2>/dev/null || true
+            fi
+            rm -rf -- "$demo"
+          }
+          trap cleanup EXIT
+          root="acp-offline-preview-$revision-linux-amd64"
+          output="$RUNNER_TEMP/acp-offline-preview"
+          mkdir "$output"
+          payload="$demo/$root"
+          mkdir -p "$payload/bin" "$payload/docs/examples"
+          # Deliberate allowlist: no authority/dispatch service, credentials,
+          # database dump, migrations, source tree, or test log in this preview.
+          for command in agent-control-panel acp-goal; do
+            test -f "bin/$command" && test ! -L "bin/$command"
+            metadata="$(go version -m "bin/$command")"
+            grep -F "vcs.revision=$revision" <<<"$metadata"
+            grep -F 'vcs.modified=false' <<<"$metadata"
+            grep -F 'CGO_ENABLED=0' <<<"$metadata"
+            install -m 0755 "bin/$command" "$payload/bin/$command"
+          done
+          install -m 0644 docs/examples/issue-goal.example.json "$payload/docs/examples/issue-goal.example.json"
+          install -m 0644 docs/operations/OFFLINE-PREVIEW.md "$payload/README.md"
+          printf 'tested_commit=%s\nsource_head=%s\ntree=%s\nplatform=linux/amd64\npreview_version=%s\nbuild_date=%s\nproduction=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA" "$(git rev-parse HEAD^{tree})" "$preview_version" "$ACP_PREVIEW_BUILD_DATE" > "$payload/BUILD-INFO.txt"
+          (cd "$payload"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar -C "$demo" -czf "$output/$root.tar.gz" "$root"
+          (cd "$output"; sha256sum "$root.tar.gz" > "$root.tar.gz.sha256"; sha256sum -c "$root.tar.gz.sha256")
+          mkdir "$demo/unpacked"
+          tar -C "$demo/unpacked" -xzf "$output/$root.tar.gz"
+          cd "$demo/unpacked/$root"
+          sha256sum -c SHA256SUMS
+          test "$(find . -type f | wc -l)" -eq 6
+          test "$(find bin -type f | wc -l)" -eq 2
+          grep -Fx "tested_commit=$revision" BUILD-INFO.txt
+          grep -Fx "preview_version=$preview_version" BUILD-INFO.txt
+          grep -Fx "build_date=$ACP_PREVIEW_BUILD_DATE" BUILD-INFO.txt
+          expected_version="$(printf 'agent-control-panel version %s\ncommit: %s\nbuild date: %s\nmodified: false\n' \
+            "$preview_version" "$revision" "$ACP_PREVIEW_BUILD_DATE")"
+          for flag in -version --version; do
+            actual_version="$(env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel "$flag")"
+            test "$actual_version" = "$expected_version"
+          done
+          printf 'ACP_PREVIEW_METADATA_PASS tested_commit=%s preview_version=%s build_date=%s\n' \
+            "$revision" "$preview_version" "$ACP_PREVIEW_BUILD_DATE"
+          manifest=docs/examples/issue-goal.example.json
+          env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
+          env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"
+          cmp "$demo/proposal.json" "$demo/stdin.json"
+          python3 - "$manifest" "$demo/proposal.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          manifest, proposal = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert set(proposal) == {"schema", "target", "idempotency_key", "request_digest", "execution_input_base64"}
+          assert proposal["schema"] == "acp.issue-goal-submission/v1"
+          assert proposal["target"] == manifest["target"]
+          assert proposal["idempotency_key"] == manifest["idempotency_key"]
+          assert isinstance(proposal["request_digest"], str) and proposal["request_digest"]
+          expected = {k: v for k, v in manifest.items() if k not in {"schema_version", "target", "idempotency_key"}}
+          expected["kind"] = "github.issue.fix.v1"
+          assert json.loads(base64.b64decode(proposal["execution_input_base64"], validate=True)) == expected
+          PY
+          if printf '%s\n' '{}' | env -i PATH="$PATH" ./bin/acp-goal prepare --file - > "$demo/rejected.json" 2> "$demo/rejected.err"; then
+            echo 'invalid offline manifest was accepted' >&2
+            exit 1
+          fi
+          test ! -s "$demo/rejected.json"
+          echo ACP_OFFLINE_GOAL_DEMO_PASS
+          env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 ./bin/agent-control-panel > "$demo/operations.log" 2>&1 &
+          service_pid=$!
+          addr=
+          for ((attempt=0; attempt<100; attempt++)); do
+            addr="$(sed -nE 's/.*control plane listening.* addr=(127\.0\.0\.1:[1-9][0-9]*).*/\1/p' "$demo/operations.log")"
+            [[ -z "$addr" ]] || break
+            kill -0 "$service_pid" 2>/dev/null || { cat "$demo/operations.log" >&2; exit 1; }
+            sleep 0.1
+          done
+          [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
+          base="http://$addr"
+          http=(curl --noproxy '*' --silent --show-error --max-time 3)
+          [[ "$("${http[@]}" --fail "$base/livez")" == ok ]]
+          [[ "$("${http[@]}" --fail "$base/readyz")" == ready ]]
+          "${http[@]}" --fail "$base/api/v1/meta" | jq -e '. == {"service":"agent-control-panel","api_version":"v1"}' >/dev/null
+          "${http[@]}" --fail "$base/operations" > "$demo/operations.html"
+          grep -F 'No task admission or execution' "$demo/operations.html"
+          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/operations")" == 405 ]]
+          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/run-intents")" == 404 ]]
+          kill -TERM "$service_pid"
+          for ((attempt=0; attempt<200; attempt++)); do
+            kill -0 "$service_pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 "$service_pid" 2>/dev/null; then
+            echo 'installed Operations did not exit after SIGTERM' >&2
+            exit 1
+          fi
+          wait "$service_pid"
+          service_pid=
+          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' "$revision" "$SOURCE_HEAD_SHA"
+      - name: Reject a linked Makefile output directory
+        run: |
+          make clean
+          outside="$(mktemp -d "$RUNNER_TEMP/make-output.XXXXXX")"
+          trap 'rm -f bin; rmdir "$outside"' EXIT
+          ln -s "$outside" bin
+          for target in build-operations build run; do
+            if timeout 10s make "$target" >"$RUNNER_TEMP/make-output.log" 2>&1; then
+              echo "make $target unexpectedly accepted a symbolic link" >&2
+              exit 1
+            fi
+            grep -F 'error: bin/ must not be a symbolic link' "$RUNNER_TEMP/make-output.log"
+          done
+          test -z "$(ls -A "$outside")"
       - name: Apply PostgreSQL schema
         env:
           PGPASSWORD: agent-ci
@@ -137,6 +283,20 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      - name: Require actual PostgreSQL Head acceptance ledger CAS and revocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-g05-head-ledger.log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceLedgerPostgresCASAndRevocation$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
+          grep -Fq 'ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_RLS_DRIFT_PASS: hidden tombstone reproduced, stale checkpoint and recovery denied before source' "$log"
+          grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
@@ -196,3 +356,14 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store verified offline preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-offline-preview-${{ github.sha }}-linux-amd64
+          path: |
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

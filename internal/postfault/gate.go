@@ -152,6 +152,13 @@ func canonicalWorkspaceRoot(root string) bool {
 	return true
 }
 
+// canonicalSentinelPath requires a canonical relative file reference. Lexical
+// validation does not attest the actual file, mount or readback.
+func canonicalSentinelPath(s string) bool {
+	return safeID(s) && !strings.HasPrefix(s, "/") && !strings.Contains(s, "..") &&
+		s != "." && path.Clean(s) == s
+}
+
 func validDigest(s string) bool {
 	if len(s) != len("sha256:")+64 || !strings.HasPrefix(s, "sha256:") {
 		return false
@@ -376,7 +383,7 @@ func checkContinuity(observed map[string]Observation, faultAt, now time.Time) er
 	sa := observed["sandbox/after_recovery"].Sandbox
 	if !safeID(sb.LeaseID) || !safeID(sb.SandboxUID) || !safeID(sb.WorkspaceID) ||
 		sb.Generation == 0 || !canonicalWorkspaceRoot(sb.RootPath) ||
-		!safeID(sb.SentinelPath) || strings.HasPrefix(sb.SentinelPath, "/") || strings.Contains(sb.SentinelPath, "..") ||
+		!canonicalSentinelPath(sb.SentinelPath) ||
 		!validDigest(sb.SentinelDigest) ||
 		sb.ProviderState != "ACTIVE" || sa.ProviderState != "ACTIVE" ||
 		!sb.ReadbackVerified || !sa.ReadbackVerified ||

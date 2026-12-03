@@ -74,8 +74,7 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 	if err != nil {
 		var failure *issuegoal.PublicSourceFailure
 		if errors.As(err, &failure) {
-			t.Fatalf("live public GitHub Issue observation failed: operation=%s reason=%s http_status=%d",
-				failure.Operation, failure.Reason, failure.HTTPStatus)
+			t.Fatalf("live public GitHub Issue observation failed: %s", failure.Diagnostic())
 		}
 		t.Fatalf("live public GitHub Issue unavailable: %v", err)
 	}
@@ -211,28 +210,33 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mint the short-lived token only after all setup and public preflight.
-	form := url.Values{"grant_type": {"client_credentials"}, "scope": {admission.RunIntentCreateScope}}
-	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		issuer+"/protocol/openid-connect/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
+	mintBearer := func() string {
+		t.Helper()
+		form := url.Values{"grant_type": {"client_credentials"}, "scope": {admission.RunIntentCreateScope}}
+		tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			issuer+"/protocol/openid-connect/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenReq.SetBasicAuth("acp-ci-runner", runnerSecret)
+		tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokenResp, err := authClient.Do(tokenReq)
+		if err != nil {
+			t.Fatal("disposable Keycloak token issuance unavailable")
+		}
+		defer tokenResp.Body.Close()
+		var tokenReply struct {
+			AccessToken string `json:"access_token"`
+		}
+		if tokenResp.StatusCode != http.StatusOK ||
+			json.NewDecoder(io.LimitReader(tokenResp.Body, 65536)).Decode(&tokenReply) != nil ||
+			tokenReply.AccessToken == "" {
+			t.Fatalf("disposable Keycloak could not issue a scoped service-account token (HTTP %d)", tokenResp.StatusCode)
+		}
+		return tokenReply.AccessToken
 	}
-	tokenReq.SetBasicAuth("acp-ci-runner", runnerSecret)
-	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenResp, err := authClient.Do(tokenReq)
-	if err != nil {
-		t.Fatal("disposable Keycloak token issuance unavailable")
-	}
-	defer tokenResp.Body.Close()
-	var tokenReply struct {
-		AccessToken string `json:"access_token"`
-	}
-	if tokenResp.StatusCode != http.StatusOK ||
-		json.NewDecoder(io.LimitReader(tokenResp.Body, 65536)).Decode(&tokenReply) != nil ||
-		tokenReply.AccessToken == "" {
-		t.Fatalf("disposable Keycloak could not issue a scoped service-account token (HTTP %d)", tokenResp.StatusCode)
-	}
-	identity, err := auth.Authenticate(ctx, tokenReply.AccessToken)
+	bearer := mintBearer()
+	identity, err := auth.Authenticate(ctx, bearer)
 	if err != nil || identity.Issuer != issuer || identity.ClientID != "acp-ci-runner" {
 		t.Fatalf("live Keycloak service-account identity invalid: %v", err)
 	}
@@ -254,13 +258,30 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 		}
 	}
 	if os.Getenv("ACP_REAL_GOAL_PROCESS") == "1" {
+		roleDSN := previewGoalRoleDSN(t, ctx, dsn, schema)
+		goalPool, err := pgxpool.New(ctx, roleDSN)
+		if err != nil {
+			t.Fatal("restricted Goal role connection failed")
+		}
+		defer goalPool.Close()
 		runLiveGoalProcessCLI(t, ctx, liveGoalProcessInput{
-			DSN: dsn, Schema: schema, Issuer: issuer, IssuerCA: issuerCA,
-			ResourceSecret: clientSecret, Bearer: tokenReply.AccessToken,
+			DSN: roleDSN, Schema: schema, Issuer: issuer, IssuerCA: issuerCA,
+			ResourceSecret: clientSecret, Bearer: bearer,
+			RefreshBearer: func() string {
+				t.Helper()
+				refreshed := mintBearer()
+				current, err := auth.Authenticate(ctx, refreshed)
+				if err != nil || current.Issuer != identity.Issuer || current.Subject != identity.Subject ||
+					current.ClientID != identity.ClientID || !current.ExpiresAt.After(time.Now()) {
+					t.Fatal("refreshed Keycloak token did not preserve the original service-account identity")
+				}
+				return refreshed
+			},
 			GitHubReadToken: githubReadToken,
 			Manifest:        manifest, Prepared: preparedJSON,
 			RequestDigest: proposal.RequestDigest, Pool: pool,
 		})
+		assertPreviewGoalRoleDenials(t, ctx, goalPool, pool)
 		return
 	}
 	factory, err := NewCatalogGoalServiceFactory(runpg.New(pool), auth)
@@ -294,7 +315,7 @@ func TestRealGoalHTTPKeycloakGitHubPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+tokenReply.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+bearer)
 		res, err := server.Client().Do(req)
 		if err != nil {
 			t.Fatalf("live Go GoalSubmit host transport failed: %v", err)
