@@ -172,6 +172,46 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				}
 			}
 		}()
+		// Re-attestation must compare the installed policy semantics and the
+		// exact operator binding, rather than accepting RLS enabled alone.
+		for _, probe := range []struct {
+			name    string
+			prepare string
+		}{
+			{"disabled RLS", "ALTER TABLE admission_tenants DISABLE ROW LEVEL SECURITY"},
+			{"extra permissive policy", "CREATE POLICY unexpected ON admission_tenants FOR SELECT TO " + role + " USING (true)"},
+			{"altered policy predicate", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_select ON admission_projects USING (true)", oid)},
+			{"altered write check", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_insert ON admission_reviewer_grants WITH CHECK (true)", oid)},
+			{"missing select policy", fmt.Sprintf("DROP POLICY reviewer_tenant_%d_select ON admission_memberships", oid)},
+			{"extra writer privilege", "GRANT TRUNCATE ON admission_tenants TO " + role},
+			{"role membership drift", "GRANT " + legacy + " TO " + role},
+			{"role OID/name drift", "ALTER ROLE " + role + " RENAME TO " + role + "_renamed"},
+		} {
+			t.Run("attestation_"+probe.name, func(t *testing.T) {
+				probeTx, err := owner.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probeTx.Rollback(context.Background())
+				if _, err := probeTx.Exec(ctx, probe.prepare); err != nil {
+					t.Fatal(err)
+				}
+				if err := runpg.VerifyReviewerTenantPolicyCandidate(ctx, probeTx, schema, bindings); err == nil {
+					t.Fatal("drifted tenant policy accepted")
+				}
+			})
+		}
+		readTx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer readTx.Rollback(context.Background())
+		if err := runpg.VerifyReviewerTenantPolicyCandidate(ctx, readTx, schema, bindings); err != nil {
+			t.Fatalf("restored policy rejected: %v", err)
+		}
+		if err := readTx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
 		legacyPool, err := pgxpool.NewWithConfig(ctx, legacyCfg)
