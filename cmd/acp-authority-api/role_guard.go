@@ -185,7 +185,7 @@ SELECT COALESCE((
                       )
                     ELSE
                       NOT (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER'))
-                      AND NOT has_any_column_privilege(c.oid, 'INSERT,UPDATE,REFERENCES')
+                      AND NOT (has_any_column_privilege(c.oid, 'INSERT') OR has_any_column_privilege(c.oid, 'UPDATE') OR has_any_column_privilege(c.oid, 'REFERENCES'))
                   END
                   AND NOT pg_has_role(a.oid, c.relowner, 'MEMBER')
               ), false)
@@ -210,7 +210,7 @@ SELECT COALESCE((
               AND (
                   has_table_privilege(c.oid, 'SELECT')
                   OR has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER')
-                  OR has_any_column_privilege(c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+                  OR has_any_column_privilege(c.oid, 'SELECT') OR has_any_column_privilege(c.oid, 'INSERT') OR has_any_column_privilege(c.oid, 'UPDATE') OR has_any_column_privilege(c.oid, 'REFERENCES')
               )
        )
        AND NOT EXISTS (
