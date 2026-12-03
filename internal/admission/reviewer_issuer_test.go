@@ -129,3 +129,52 @@ func TestReviewerIssuerExactAuthority(t *testing.T) {
 		t.Fatal("empty policy authorized a grant")
 	}
 }
+
+func TestReviewerIssuerRevokeAndReplay(t *testing.T) {
+	now := time.Now().UTC()
+	q := ReviewerGrantIntent{
+		TenantID: "tenant-a", ProjectID: "project-a", PrincipalID: "reviewer-a",
+		ClientID: "review-client", OperationID: "11111111-1111-4111-8111-111111111111",
+		ActionHash: strings.Repeat("a", 64), Permission: "approval.decide",
+		PolicyRevision: "policy-1", Command: "revoke",
+	}
+	id := Identity{
+		Issuer: "https://identity.example", Subject: "issuer-subject",
+		ClientID: "issuer-client", Scope: ReviewerGrantManageScope, ExpiresAt: now.Add(10 * time.Minute),
+	}
+	a := &issuerAuthFixture{id: id}
+	m := &issuerMembershipFixture{snapshot: runpg.ProjectMembershipSnapshot{
+		TenantID: q.TenantID, ProjectID: q.ProjectID, PrincipalID: "issuer-a",
+		PolicyRevision: q.PolicyRevision, Role: "VIEWER",
+	}}
+	entries := []ReviewerIssuerEntry{{
+		Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, PrincipalID: "issuer-a", Intent: q,
+	}}
+	p, err := NewReviewerIssuerPolicy(a, m, now.Add(20*time.Minute), entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Caller-side mutation of the supplied configuration must not expand
+	// the copied policy. The same operation must reauthenticate on replay.
+	entries[0].Intent.ActionHash = strings.Repeat("b", 64)
+	if err := p.Authorize(context.Background(), "token", q); err != nil {
+		t.Fatalf("exact revocation rejected: %v", err)
+	}
+	changed := q
+	changed.ActionHash = entries[0].Intent.ActionHash
+	if err := p.Authorize(context.Background(), "token", changed); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("mutated policy expanded authorization: %v", err)
+	}
+	changed = q
+	changed.ExpiresAt = now.Add(time.Minute)
+	if err := p.Authorize(context.Background(), "token", changed); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("revocation with expiry accepted: %v", err)
+	}
+	m.err = runpg.ErrCatalogDenied
+	if err := p.Authorize(context.Background(), "token", q); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("revocation replay reused prior authorization: %v", err)
+	}
+	if a.calls != 4 || m.calls != 2 {
+		t.Fatalf("unexpected authority calls: identity=%d membership=%d", a.calls, m.calls)
+	}
+}
