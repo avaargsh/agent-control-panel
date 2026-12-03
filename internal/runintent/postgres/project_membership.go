@@ -57,10 +57,10 @@ func resolveProjectMembership(ctx context.Context, q projectMembershipQuery, pre
 	}
 	sql := `
 		SELECT t.tenant_id, p.project_id, i.principal_id, p.policy_revision, m.role
-		FROM `+prefix+`admission_tenants t
-		JOIN `+prefix+`admission_projects p ON p.tenant_id=t.tenant_id
-		JOIN `+prefix+`admission_principals i ON i.tenant_id=t.tenant_id
-		JOIN `+prefix+`admission_memberships m ON m.tenant_id=i.tenant_id
+		FROM ` + prefix + `admission_tenants t
+		JOIN ` + prefix + `admission_projects p ON p.tenant_id=t.tenant_id
+		JOIN ` + prefix + `admission_principals i ON i.tenant_id=t.tenant_id
+		JOIN ` + prefix + `admission_memberships m ON m.tenant_id=i.tenant_id
 		  AND m.principal_id=i.principal_id AND m.project_id=p.project_id
 		WHERE t.tenant_id=$1 AND p.project_id=$2 AND i.issuer=$3
 		  AND i.external_subject=$4 AND m.client_id=$5
