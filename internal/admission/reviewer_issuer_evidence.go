@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"time"
 
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
@@ -37,6 +38,40 @@ type ReviewerActionEvidenceAuthority func(context.Context, pgx.Tx, ReviewerActio
 type ReviewerIssuerEvidence struct {
 	issuerPrincipal string
 	digest          string
+	requestDigest   string
+	requestID       string
+	schema          string
+	intent          ReviewerGrantIntent
+	expiresAt       time.Time
+	tx              pgx.Tx
+}
+
+// ReviewerAuditBinding separates the stable authenticated request identity
+// from the particular successful authority verification attempt.
+type ReviewerAuditBinding struct {
+	IssuerPrincipal string
+	RequestDigest   string
+	AuthorityDigest string
+}
+
+// BindAuditInTransaction validates the exact in-process transaction, request,
+// schema and intent before exposing the storage binding. This is not a
+// commit receipt. It cannot authorize raw SQL or fence external revocation.
+func (e *ReviewerIssuerEvidence) BindAuditInTransaction(ctx context.Context, tx pgx.Tx, schema, requestID string, requested ReviewerGrantIntent) (ReviewerAuditBinding, error) {
+	if e == nil || ctx == nil || ctx.Err() != nil || reviewerIssuerNil(tx) ||
+		reviewerIssuerNil(e.tx) || !reflect.TypeOf(tx).Comparable() ||
+		!reflect.TypeOf(e.tx).Comparable() || tx != e.tx ||
+		schema != e.schema || requestID != e.requestID ||
+		normalizeReviewerGrantIntent(requested) != e.intent ||
+		!e.expiresAt.After(time.Now()) || !reviewerActionHash.MatchString(e.digest) ||
+		!reviewerActionHash.MatchString(e.requestDigest) {
+		return ReviewerAuditBinding{}, ErrPolicyDenied
+	}
+	var usable bool
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_isolation')='serializable' AND pg_catalog.current_setting('transaction_read_only')='off' AND pg_catalog.clock_timestamp() < $1::timestamptz", e.expiresAt).Scan(&usable); err != nil || !usable || ctx.Err() != nil || !e.expiresAt.After(time.Now()) {
+		return ReviewerAuditBinding{}, ErrPolicyUnavailable
+	}
+	return ReviewerAuditBinding{IssuerPrincipal: e.issuerPrincipal, RequestDigest: e.requestDigest, AuthorityDigest: e.digest}, nil
 }
 
 func (e *ReviewerIssuerEvidence) AuditBinding() (issuerPrincipal, authorityDigest string) {
@@ -104,5 +139,34 @@ func (p *ReviewerIssuerPolicy) PreflightEvidenceInTransaction(ctx context.Contex
 		return nil, ErrPolicyUnavailable
 	}
 	digest := sha256.Sum256(append([]byte("acp-reviewer-issuer-evidence-v1\x00"), raw...))
-	return &ReviewerIssuerEvidence{issuerPrincipal: issuer.PrincipalID, digest: hex.EncodeToString(digest[:])}, nil
+	// Exclude nonce, receipt expiry, token expiry and snapshot lifetime
+	// from the stable request identity. Authenticate each attempt afresh;
+	// never substitute this digest for authorization or trust a caller's
+	// precomputed digest.
+	intent := normalizeReviewerGrantIntent(requested)
+	stable, err := json.Marshal(struct {
+		Schema          string
+		Issuer          string
+		Subject         string
+		ClientID        string
+		IssuerPrincipal string
+		RequestID       string
+		Intent          ReviewerGrantIntent
+	}{schema, claims.Issuer, claims.Subject, claims.ClientID, issuer.PrincipalID, requestID, intent})
+	if err != nil {
+		return nil, ErrPolicyUnavailable
+	}
+	requestDigest := sha256.Sum256(append([]byte("acp-reviewer-request-v1\x00"), stable...))
+	limit := receipt.ExpiresAt
+	if intent.Command == "issue" && intent.ExpiresAt.Before(limit) {
+		limit = intent.ExpiresAt
+	}
+	if ctx.Err() != nil || !limit.After(time.Now()) {
+		return nil, ErrPolicyUnavailable
+	}
+	return &ReviewerIssuerEvidence{
+		issuerPrincipal: issuer.PrincipalID, digest: hex.EncodeToString(digest[:]),
+		requestDigest: hex.EncodeToString(requestDigest[:]), requestID: requestID,
+		schema: schema, intent: intent, expiresAt: limit, tx: tx,
+	}, nil
 }

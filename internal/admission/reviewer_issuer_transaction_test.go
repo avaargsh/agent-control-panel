@@ -165,6 +165,59 @@ func TestReviewerIssuerTransactionPreflight(t *testing.T) {
 			})
 		}
 	})
+	t.Run("stable_request_and_attempt_evidence", func(t *testing.T) {
+		const requestID = "abababab-abab-4bab-8bab-abababababab"
+		authority := func(_ context.Context, _ pgx.Tx, req ReviewerActionEvidenceRequest) (ReviewerActionEvidenceReceipt, error) {
+			return ReviewerActionEvidenceReceipt{Request: req, SourceDigest: strings.Repeat("b", 64), ExpiresAt: time.Now().UTC().Add(time.Minute)}, nil
+		}
+		var previousRequest, previousEvidence string
+		for i := 0; i < 2; i++ {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof, err := p.PreflightEvidenceInTransaction(ctx, tx, schema, "token", requestID, q, authority)
+			if err != nil {
+				_ = tx.Rollback(context.Background())
+				t.Fatal(err)
+			}
+			binding, err := proof.BindAuditInTransaction(ctx, tx, schema, requestID, q)
+			if err != nil || binding.IssuerPrincipal != "issuer-a" ||
+				!reviewerActionHash.MatchString(binding.RequestDigest) || !reviewerActionHash.MatchString(binding.AuthorityDigest) {
+				_ = tx.Rollback(context.Background())
+				t.Fatalf("exact audit binding: %+v %v", binding, err)
+			}
+			if i > 0 && (binding.RequestDigest != previousRequest || binding.AuthorityDigest == previousEvidence) {
+				_ = tx.Rollback(context.Background())
+				t.Fatal("stable request identity and fresh attempt evidence not separated")
+			}
+			previousRequest, previousEvidence = binding.RequestDigest, binding.AuthorityDigest
+			changed := q
+			changed.ActionHash = strings.Repeat("c", 64)
+			if _, err := proof.BindAuditInTransaction(ctx, tx, schema, requestID, changed); err == nil {
+				t.Error("different intent accepted")
+			}
+			if _, err := proof.BindAuditInTransaction(ctx, tx, schema, "99999999-9999-4999-8999-999999999999", q); err == nil {
+				t.Error("different request accepted")
+			}
+			if _, err := proof.BindAuditInTransaction(ctx, tx, "other_schema", requestID, q); err == nil {
+				t.Error("different schema accepted")
+			}
+			other, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				_ = tx.Rollback(context.Background())
+				t.Fatal(err)
+			}
+			if _, err := proof.BindAuditInTransaction(ctx, other, schema, requestID, q); err == nil {
+				t.Error("different transaction accepted")
+			}
+			_ = other.Rollback(context.Background())
+			_ = tx.Rollback(context.Background())
+			if _, err := proof.BindAuditInTransaction(ctx, tx, schema, requestID, q); err == nil {
+				t.Error("closed transaction accepted")
+			}
+		}
+	})
 	// A SERIALIZABLE snapshot is not a real-time authorization fence.
 	// Establish it before an independent connection commits revocation.
 	// The future writer must reject this stale snapshot before Action
