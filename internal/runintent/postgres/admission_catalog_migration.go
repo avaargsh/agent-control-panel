@@ -57,7 +57,6 @@ func ensureAdmissionCatalogMigration(ctx context.Context, tx pgx.Tx, applied boo
 	return nil
 }
 
-
 func verifyAdmissionRelation(ctx context.Context, tx pgx.Tx, name, expectedName string) error {
 	var bound bool
 	err := tx.QueryRow(ctx, `
