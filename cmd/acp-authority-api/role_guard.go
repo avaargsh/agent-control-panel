@@ -171,7 +171,13 @@ SELECT COALESCE((
                       AND NOT has_table_privilege(c.oid,
                           'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       AND has_column_privilege(c.oid, 'revoked_at', 'UPDATE')
-                      AND NOT has_any_column_privilege(c.oid, 'INSERT,REFERENCES')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                        CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(ca.attacl, '{}'::pg_catalog.aclitem[])) acl
+                         WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                           AND acl.grantee IN (0, a.oid)
+                           AND acl.privilege_type IN ('INSERT','REFERENCES')
+                      )
                       AND NOT EXISTS (
                         SELECT 1 FROM pg_catalog.pg_attribute ca
                          WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
