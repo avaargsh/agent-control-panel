@@ -519,16 +519,22 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Fatalf("original v17 policy not restored: %v", err)
 		}
 		t.Run("versioned_catalog_lock_activation", func(t *testing.T) {
+			execOwner := func(stmt string) {
+				t.Helper()
+				if _, err := owner.Exec(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var historyBefore, historyAfter string
 			const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=17"
 			if err := owner.QueryRow(ctx, history).Scan(&historyBefore); err != nil {
 				t.Fatal(err)
 			}
-			exec("GRANT TRUNCATE ON " + schema + ".admission_tenants TO " + role)
+			execOwner("GRANT TRUNCATE ON " + schema + ".admission_tenants TO " + role)
 			if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); err == nil {
 				t.Fatal("unsafe v18 activation accepted")
 			}
-			exec("REVOKE TRUNCATE ON " + schema + ".admission_tenants FROM " + role)
+			execOwner("REVOKE TRUNCATE ON " + schema + ".admission_tenants FROM " + role)
 			var clean bool
 			if err := owner.QueryRow(ctx, "SELECT to_regclass('reviewer_catalog_lock_activation') IS NULL AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=18)").Scan(&clean); err != nil || !clean {
 				t.Fatalf("failed v18 activation left ledger state: %v", err)
@@ -541,9 +547,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			// the new v18 marker must reject that ACL after lock installation.
 			defaultGrant := "ALTER DEFAULT PRIVILEGES IN SCHEMA " + schema + " GRANT SELECT ON TABLES TO " + legacy
 			defaultRevoke := "ALTER DEFAULT PRIVILEGES IN SCHEMA " + schema + " REVOKE SELECT ON TABLES FROM " + legacy
-			exec(defaultGrant)
+			execOwner(defaultGrant)
 			err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings)
-			exec(defaultRevoke)
+			execOwner(defaultRevoke)
 			if !errors.Is(err, runpg.ErrSchemaDrift) || !strings.Contains(err.Error(), "activation marker drift") {
 				t.Fatalf("late activation failure not observed: %v", err)
 			}
@@ -579,11 +585,11 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if err := owner.QueryRow(ctx, "SELECT binding_sha256 FROM reviewer_catalog_lock_activation").Scan(&digest); err != nil {
 				t.Fatal(err)
 			}
-			exec("UPDATE reviewer_catalog_lock_activation SET binding_sha256=repeat('f',64)")
+			execOwner("UPDATE reviewer_catalog_lock_activation SET binding_sha256=repeat('f',64)")
 			if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
 				t.Fatalf("changed v18 marker accepted: %v", err)
 			}
-			exec("UPDATE reviewer_catalog_lock_activation SET binding_sha256='" + digest + "'")
+			execOwner("UPDATE reviewer_catalog_lock_activation SET binding_sha256='" + digest + "'")
 			if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); err != nil {
 				t.Fatalf("restored v18 marker rejected: %v", err)
 			}
