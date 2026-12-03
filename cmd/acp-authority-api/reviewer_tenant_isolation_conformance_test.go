@@ -13,16 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// RED: least-privilege relation ACLs are not tenant isolation. The intended
-// future contract binds authenticated LOGIN identity to one tenant; this
-// test deliberately uses unfiltered SQL rather than trusting HTTP filters.
-func TestReviewerWriterTenantIsolationConformance(t *testing.T) {
-	testReviewerWriterTenantIsolation(t, false)
-}
-
-// Disposable, explicit per-LOGIN policies demonstrate a candidate mechanism
-// independently of the production role verifier and migration runner. They
-// are not registered migrations and must not be installed on shared catalogs.
+// The unscoped RED test is retained in #198. This candidate exercises
+// the same isolation assertions against the explicit policy installer.
 func TestReviewerWriterTenantRLSPrototype(t *testing.T) {
 	testReviewerWriterTenantIsolation(t, true)
 }
@@ -101,13 +93,10 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 	}
 	defer writer.Close()
 	if scoped {
-		// A DBA provisions the exact role name and OID in the policy;
-		// no custom GUC, caller-provided tenant, or SECURITY DEFINER.
-		var oid uint32
+		var oid, legacyOID uint32
 		if err := owner.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1", role).Scan(&oid); err != nil {
 			t.Fatal(err)
 		}
-		binding := fmt.Sprintf("tenant_id='tenant-a' AND session_user=%s::name AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", "'"+role+"'", oid)
 		legacy := "reviewer_legacy_" + suffix
 		exec("CREATE ROLE " + legacy + " LOGIN PASSWORD '" + password + "'")
 		defer func() {
@@ -117,17 +106,111 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			}
 		}()
 		exec("GRANT USAGE ON SCHEMA " + schema + " TO " + legacy)
-		// Legacy access must be explicit, never a PUBLIC allow-all policy.
-		for _, table := range tables {
-			relation := schema + "." + table
-			exec("ALTER TABLE " + relation + " ENABLE ROW LEVEL SECURITY")
-			exec("CREATE POLICY reviewer_scope ON " + relation + " FOR ALL TO " + role + " USING (" + binding + ") WITH CHECK (" + binding + ")")
-			defer admin.Exec(context.Background(), "DROP POLICY reviewer_scope ON "+relation)
-			if table != "admission_reviewer_grants" {
-				exec("GRANT SELECT ON " + relation + " TO " + legacy)
-				exec("CREATE POLICY legacy_read ON " + relation + " FOR SELECT TO " + legacy + " USING (true)")
-				defer admin.Exec(context.Background(), "DROP POLICY legacy_read ON "+relation)
+		for _, table := range tables[:4] {
+			exec("GRANT SELECT ON " + schema + "." + table + " TO " + legacy)
+		}
+		if err := owner.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1", legacy).Scan(&legacyOID); err != nil {
+			t.Fatal(err)
+		}
+		bindings := []runpg.ReviewerTenantPolicyBinding{
+			{Login: role, RoleOID: oid, Tenant: "tenant-a", Writer: true},
+			{Login: legacy, RoleOID: legacyOID, Tenant: "tenant-b", CatalogOnly: true},
+		}
+		for _, probe := range []struct {
+			name    string
+			prepare string
+			stale   bool
+		}{
+			{"stale role OID", "", true},
+			{"unexpected PUBLIC ACL", "GRANT SELECT ON admission_tenants TO PUBLIC", false},
+			{"catalog-only grant ACL", "GRANT SELECT ON admission_reviewer_grants TO " + legacy, false},
+			{"existing policy", "CREATE POLICY unexpected ON admission_tenants USING (true)", false},
+			{"writer catalog truncate", "GRANT TRUNCATE ON admission_tenants TO " + role, false},
+			{"writer grant truncate", "GRANT TRUNCATE ON admission_reviewer_grants TO " + role, false},
+			{"writer catalog update", "GRANT UPDATE(enabled) ON admission_projects TO " + role, false},
+			{"writer immutable column update", "GRANT UPDATE(action_hash) ON admission_reviewer_grants TO " + role, false},
+			{"writer grant delegation", "GRANT INSERT ON admission_reviewer_grants TO " + role + " WITH GRANT OPTION", false},
+			{"catalog reader write", "GRANT INSERT ON admission_tenants TO " + legacy, false},
+		} {
+			t.Run(probe.name, func(t *testing.T) {
+				probeTx, err := owner.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probeTx.Rollback(context.Background())
+				if probe.prepare != "" {
+					if _, err := probeTx.Exec(ctx, probe.prepare); err != nil {
+						t.Fatal(err)
+					}
+				}
+				candidate := append([]runpg.ReviewerTenantPolicyBinding(nil), bindings...)
+				if probe.stale {
+					candidate[0].RoleOID++
+				}
+				if err := runpg.InstallReviewerTenantPolicyCandidate(ctx, probeTx, schema, candidate); err == nil {
+					t.Fatal("unsafe policy installation accepted")
+				}
+			})
+		}
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if err := runpg.InstallReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			for _, table := range tables {
+				for _, roleOID := range []uint32{oid, legacyOID} {
+					for _, verb := range []string{"select", "insert", "update"} {
+						exec(fmt.Sprintf("DROP POLICY IF EXISTS reviewer_tenant_%d_%s ON %s.%s", roleOID, verb, schema, table))
+					}
+				}
 			}
+		}()
+		// Re-attestation must compare the installed policy semantics and the
+		// exact operator binding, rather than accepting RLS enabled alone.
+		for _, probe := range []struct {
+			name    string
+			prepare string
+		}{
+			{"disabled RLS", "ALTER TABLE admission_tenants DISABLE ROW LEVEL SECURITY"},
+			{"extra permissive policy", "CREATE POLICY unexpected ON admission_tenants FOR SELECT TO " + role + " USING (true)"},
+			{"altered policy predicate", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_select ON admission_projects USING (true)", oid)},
+			{"altered write check", fmt.Sprintf("ALTER POLICY reviewer_tenant_%d_insert ON admission_reviewer_grants WITH CHECK (true)", oid)},
+			{"missing select policy", fmt.Sprintf("DROP POLICY reviewer_tenant_%d_select ON admission_memberships", oid)},
+			{"extra writer privilege", "GRANT TRUNCATE ON admission_tenants TO " + role},
+			{"role membership drift", "GRANT " + legacy + " TO " + role},
+			{"role OID/name drift", "ALTER ROLE " + role + " RENAME TO " + role + "_renamed"},
+		} {
+			t.Run("attestation_"+probe.name, func(t *testing.T) {
+				probeTx, err := owner.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probeTx.Rollback(context.Background())
+				if _, err := probeTx.Exec(ctx, probe.prepare); err != nil {
+					t.Fatal(err)
+				}
+				if err := runpg.VerifyReviewerTenantPolicyCandidate(ctx, probeTx, schema, bindings); err == nil {
+					t.Fatal("drifted tenant policy accepted")
+				}
+			})
+		}
+		readTx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer readTx.Rollback(context.Background())
+		if err := runpg.VerifyReviewerTenantPolicyCandidate(ctx, readTx, schema, bindings); err != nil {
+			t.Fatalf("restored policy rejected: %v", err)
+		}
+		if err := readTx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
@@ -137,8 +220,8 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 		}
 		defer legacyPool.Close()
 		for _, table := range tables[:4] {
-			var count int
-			if err := legacyPool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 2 {
+			var count, foreign int
+			if err := legacyPool.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE tenant_id<>'tenant-b') FROM "+table).Scan(&count, &foreign); err != nil || count != 1 || foreign != 0 {
 				t.Fatalf("explicit legacy catalog access changed: table=%s count=%d err=%v", table, count, err)
 			}
 		}
