@@ -81,7 +81,10 @@ func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool
 		return err
 	}
 	if catalogLockApplied {
-		return VerifyReviewerCatalogLockCandidate(ctx, tx, schema, bindings)
+		if err := VerifyReviewerCatalogLockCandidate(ctx, tx, schema, bindings); err != nil {
+			return fmt.Errorf("%w: %v", ErrSchemaDrift, err)
+		}
+		return nil
 	}
 	if err := VerifyReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
 		return fmt.Errorf("%w: %v", ErrSchemaDrift, err)
