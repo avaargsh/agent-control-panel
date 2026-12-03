@@ -32,7 +32,7 @@ func TestGuardReviewerPermissionBoundary(t *testing.T) {
 	const tenant = "tenant-a"
 	q := GuardReviewerPermissionRequest{
 		SchemaVersion: GuardReviewerPermissionSchema,
-		ActorID: "reviewer-1", OperationID: "11111111-1111-4111-8111-111111111111",
+		ActorID:       "reviewer-1", OperationID: "11111111-1111-4111-8111-111111111111",
 		ActionHash: strings.Repeat("a", 64), Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
 	}
 	raw, err := json.Marshal(q)

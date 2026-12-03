@@ -17,9 +17,9 @@ const GuardReviewerPermissionSchema = "acp.guard-reviewer-permission.v1"
 var (
 	ErrReviewerPermissionDenied      = errors.New("reviewer permission denied")
 	ErrReviewerPermissionUnavailable = errors.New("reviewer permission authority unavailable")
-	reviewerActorPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	reviewerHashPattern             = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reviewerChallengePattern        = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	reviewerActorPattern             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	reviewerHashPattern              = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reviewerChallengePattern         = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 type GuardReviewerPermissionRequest struct {
