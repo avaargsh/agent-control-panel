@@ -65,6 +65,8 @@ const reviewerPolicyMigrationVersion int64 = 17
 const reviewerPolicyMigrationName = "0017_reviewer_tenant_policy_activation.sql"
 const reviewerCatalogLockMigrationVersion int64 = 18
 const reviewerCatalogLockMigrationName = "0018_reviewer_catalog_lock_activation.sql"
+const reviewerAuditMigrationVersion int64 = 19
+const reviewerAuditMigrationName = "0019_reviewer_grant_audit.sql"
 
 var (
 	ErrSchemaDrift       = errors.New("RunIntent schema migration checksum or relation drift")
@@ -76,7 +78,7 @@ var (
 // service starts; schema objects and migration history commit or roll back
 // together. Existing unversioned schemas are never silently adopted.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	return migrate(ctx, pool, "", nil, false)
+	return migrate(ctx, pool, "", nil, false, false)
 }
 
 // MigrateWithReviewerTenantPolicies is an explicit operator-only cutover
@@ -86,7 +88,7 @@ func MigrateWithReviewerTenantPolicies(ctx context.Context, pool *pgxpool.Pool, 
 	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
 		return ErrSchemaDrift
 	}
-	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), false)
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), false, false)
 }
 
 // MigrateWithReviewerCatalogLocks is a separate explicit owner-only cutover
@@ -95,10 +97,19 @@ func MigrateWithReviewerCatalogLocks(ctx context.Context, pool *pgxpool.Pool, sc
 	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
 		return ErrSchemaDrift
 	}
-	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true)
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true, false)
 }
 
-func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindings []ReviewerTenantPolicyBinding, catalogLock bool) error {
+// MigrateWithReviewerAuditLedger explicitly installs the owner-only v19
+// ledger after existing v18. It never expands the serving Writer ACL.
+func MigrateWithReviewerAuditLedger(ctx context.Context, pool *pgxpool.Pool, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
+		return ErrSchemaDrift
+	}
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true, true)
+}
+
+func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindings []ReviewerTenantPolicyBinding, catalogLock, auditLedger bool) error {
 	if pool == nil {
 		return errors.New("postgres migration pool is nil")
 	}
@@ -345,12 +356,17 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		return fmt.Errorf("read reviewer catalog lock migration: %w", err)
 	}
 	reviewerCatalogLockChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerCatalogLockSource))
+	reviewerAuditSource, err := migrations.FS.ReadFile(reviewerAuditMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer audit migration: %w", err)
+	}
+	reviewerAuditChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerAuditSource))
 
 	rows, err := tx.Query(ctx, "SELECT version, name, checksum FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("read schema migration history: %w", err)
 	}
-	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied, reviewerPolicyApplied, reviewerCatalogLockApplied bool
+	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied, reviewerPolicyApplied, reviewerCatalogLockApplied, reviewerAuditApplied bool
 	for rows.Next() {
 		var version int64
 		var name, appliedChecksum string
@@ -467,6 +483,12 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 				return ErrSchemaDrift
 			}
 			reviewerCatalogLockApplied = true
+		case reviewerAuditMigrationVersion:
+			if name != reviewerAuditMigrationName || appliedChecksum != reviewerAuditChecksum || reviewerAuditApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerAuditApplied = true
 		default:
 			rows.Close()
 			return ErrSchemaDrift
@@ -493,7 +515,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		reviewerGrantApplied && !guardRunLookupApplied ||
 		reviewerRevocationApplied && !reviewerGrantApplied ||
 		reviewerPolicyApplied && !reviewerRevocationApplied ||
-		reviewerCatalogLockApplied && !reviewerPolicyApplied {
+		reviewerCatalogLockApplied && !reviewerPolicyApplied ||
+		reviewerAuditApplied && !reviewerCatalogLockApplied {
 		return ErrSchemaDrift
 	}
 
@@ -503,6 +526,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 
 	if (reviewerCatalogLockApplied && !catalogLock) || (catalogLock && !reviewerPolicyApplied) {
 		return fmt.Errorf("%w: catalog lock cutover requires explicit v18 entry and prior v17 history", ErrSchemaDrift)
+	}
+	if (reviewerAuditApplied && !auditLedger) || (auditLedger && !reviewerCatalogLockApplied) {
+		return fmt.Errorf("%w: audit ledger requires explicit v19 entry and prior v18 history", ErrSchemaDrift)
 	}
 	if appliedVersion {
 		if err := verifyRunIntentSchema(ctx, tx); err != nil {
@@ -559,6 +585,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		if err := ensureReviewerCatalogLockActivation(ctx, tx, reviewerCatalogLockApplied, catalogLock, reviewerCatalogLockSource, reviewerCatalogLockChecksum, policySchema, bindings); err != nil {
 			return err
 		}
+		if err := ensureReviewerAuditLedger(ctx, tx, reviewerAuditApplied, auditLedger, reviewerAuditSource, reviewerAuditChecksum); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit schema verification: %w", err)
 		}
@@ -592,6 +621,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		OR to_regclass('admission_reviewer_grants') IS NOT NULL
 		OR to_regclass('reviewer_tenant_policy_activation') IS NOT NULL
 		OR to_regclass('reviewer_catalog_lock_activation') IS NOT NULL
+		OR to_regclass('reviewer_grant_audit') IS NOT NULL
+		OR to_regprocedure('guard_reviewer_audit_mutation()') IS NOT NULL
 	`).Scan(&anySchemaExists); err != nil {
 		return fmt.Errorf("inspect existing RunIntent schema: %w", err)
 	}
