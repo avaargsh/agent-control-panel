@@ -51,7 +51,6 @@ func ensureReviewerGrantMigration(ctx context.Context, tx pgx.Tx, applied bool, 
 			WHERE c.oid=pg_catalog.to_regclass('admission_reviewer_grants')
 			  AND c.relowner=m.relowner AND c.relnamespace=m.relnamespace
 			  AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
-			  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
 			  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
 		)
 	`).Scan(&safe); err != nil || !safe {
