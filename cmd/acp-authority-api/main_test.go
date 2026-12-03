@@ -47,6 +47,42 @@ func TestGuardAuthorityRequiresDedicatedListenerAndLiveReleasePublication(t *tes
 	}
 }
 
+func TestReviewerPermissionListenerRequiresSeparateReadRole(t *testing.T) {
+	env := map[string]string{
+		"ACP_AUTHORITY_DATABASE_URL":   "postgres://authority/isolated",
+		"ACP_AUTHORITY_TLS_CERT":       "server.pem",
+		"ACP_AUTHORITY_TLS_KEY":        "server.key",
+		"ACP_AUTHORITY_CLIENT_CA":      "ca.pem",
+		"ACP_AUTHORITY_PEER_SPIFFE_ID": "spiffe://example.org/decision",
+		"ACP_AUTHORITY_TENANT":         "tenant-1",
+		"ACP_AUTHORITY_LISTEN_ADDR":    "127.0.0.1:8444",
+		"ACP_AUTHORITY_RELEASE_DIRECTORY": "/tmp/release",
+		"ACP_AUTHORITY_PUBLICATION_KEY": "/tmp/key",
+		"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID": "spiffe://example.org/ns/guard/sa/engageguard",
+		"ACP_AUTHORITY_GUARD_LISTEN_ADDR": "127.0.0.1:8445",
+	}
+	get := func(key string) string { return env[key] }
+	env["ACP_REVIEWER_DATABASE_URL"] = "postgres://reviewer/isolated"
+	if _, err := readConfig(get); err == nil {
+		t.Fatal("reviewer endpoint accepted without schema and LOGIN pins")
+	}
+	env["ACP_REVIEWER_SCHEMA"] = "acp"
+	if _, err := readConfig(get); err == nil {
+		t.Fatal("reviewer endpoint accepted without exact LOGIN pin")
+	}
+	env["ACP_REVIEWER_LOGIN"] = "reviewer_read"
+	c, err := readConfig(get)
+	if err != nil || c.reviewerDSN != env["ACP_REVIEWER_DATABASE_URL"] ||
+		c.reviewerSchema != "acp" || c.reviewerLogin != "reviewer_read" {
+		t.Fatalf("valid dedicated reviewer reader rejected: %+v %v", c, err)
+	}
+	delete(env, "ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID")
+	delete(env, "ACP_AUTHORITY_GUARD_LISTEN_ADDR")
+	if _, err := readConfig(get); err == nil {
+		t.Fatal("reviewer permission API accepted without dedicated Guard mTLS listener")
+	}
+}
+
 func TestGuardReadRoutesRequireFreshAuthorityRole(t *testing.T) {
 	called := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
