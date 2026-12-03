@@ -11,7 +11,7 @@ import (
 // ensureReviewerGrantMigration is additive only. It seeds no reviewer grant
 // and installs no service role or grant writer. The earlier catalog verifier
 // has already compiled the expected v11 membership table in pg_temp.
-func ensureReviewerGrantMigration(ctx context.Context, tx pgx.Tx, applied bool, source []byte, checksum string) error {
+func ensureReviewerGrantMigration(ctx context.Context, tx pgx.Tx, applied bool, source []byte, checksum string, policyApplied bool) error {
 	sql := strings.TrimSpace(string(source))
 	if !strings.HasPrefix(sql, "BEGIN;") || !strings.HasSuffix(sql, "COMMIT;") {
 		return ErrSchemaDrift
@@ -50,10 +50,10 @@ func ensureReviewerGrantMigration(ctx context.Context, tx pgx.Tx, applied bool, 
 			JOIN pg_catalog.pg_class m ON m.oid=pg_catalog.to_regclass('schema_migrations')
 			WHERE c.oid=pg_catalog.to_regclass('admission_reviewer_grants')
 			  AND c.relowner=m.relowner AND c.relnamespace=m.relnamespace
-			  AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+			  AND c.relrowsecurity=$1 AND NOT c.relforcerowsecurity
 			  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
 		)
-	`).Scan(&safe); err != nil || !safe {
+	`, policyApplied).Scan(&safe); err != nil || !safe {
 		return fmt.Errorf("%w: reviewer grant relation ownership or behavior: %v", ErrSchemaDrift, err)
 	}
 	return nil
