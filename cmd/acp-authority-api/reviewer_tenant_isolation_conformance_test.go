@@ -11,6 +11,8 @@ import (
 	"time"
 
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -303,6 +305,87 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 		}
 		if err := readTx.Commit(ctx); err != nil {
 			t.Fatal(err)
+		}
+		t.Run("lock_only_profile_candidate", func(t *testing.T) {
+			// The activated v17 profile deliberately has SELECT-only
+			// catalog ACLs. Do not silently widen its production contract.
+			// This disposable trial is reverted before the remaining tests.
+			lockSQL := "SELECT t.tenant_id FROM admission_tenants t JOIN admission_projects p ON p.tenant_id=t.tenant_id JOIN admission_principals i ON i.tenant_id=t.tenant_id JOIN admission_memberships m ON m.tenant_id=i.tenant_id AND m.principal_id=i.principal_id AND m.project_id=p.project_id WHERE t.tenant_id=$1 FOR SHARE OF t,p,i,m"
+			locked := func(tenant string) (string, error) {
+				tx, err := writer.Begin(ctx)
+				if err != nil {
+					return "", err
+				}
+				defer tx.Rollback(context.Background())
+				var got string
+				err = tx.QueryRow(ctx, lockSQL, tenant).Scan(&got)
+				return got, err
+			}
+			var pgErr *pgconn.PgError
+			if _, err := locked("tenant-a"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Fatalf("SELECT-only role did not reject row locking: %v", err)
+			}
+			predicate := fmt.Sprintf("tenant_id='tenant-a' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", role, oid)
+			for _, table := range tables[:4] {
+				relation := schema + "." + table
+				exec("GRANT UPDATE(enabled) ON " + relation + " TO " + role)
+				exec("CREATE POLICY trial_catalog_lock ON " + relation + " FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
+				exec("CREATE POLICY trial_catalog_no_write ON " + relation + " AS RESTRICTIVE FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
+				defer func() {
+					exec("DROP POLICY trial_catalog_no_write ON " + relation)
+					exec("DROP POLICY trial_catalog_lock ON " + relation)
+					exec("REVOKE UPDATE(enabled) ON " + relation + " FROM " + role)
+				}()
+			}
+			if got, err := locked("tenant-a"); err != nil || got != "tenant-a" {
+				t.Fatalf("lock-only role could not lock its own catalog: %q %v", got, err)
+			}
+			if _, err := locked("tenant-b"); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("foreign catalog row visible to lock-only role: %v", err)
+			}
+			for _, table := range tables[:4] {
+				if _, err := writer.Exec(ctx, "UPDATE "+table+" SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+					t.Fatalf("catalog mutation not rejected: %s: %v", table, err)
+				}
+				tag, err := writer.Exec(ctx, "UPDATE "+table+" SET enabled=false WHERE tenant_id='tenant-b'")
+				if err != nil || tag.RowsAffected() != 0 {
+					t.Fatalf("foreign update escaped RLS: %s: %v", table, err)
+				}
+				var enabled, total int
+				if err := owner.QueryRow(ctx, "SELECT count(*) FILTER (WHERE enabled), count(*) FROM "+table).Scan(&enabled, &total); err != nil || enabled != 2 || total != 2 {
+					t.Fatalf("catalog changed: %s: %d/%d %v", table, enabled, total, err)
+				}
+			}
+			tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			var got string
+			if err := tx.QueryRow(ctx, lockSQL, "tenant-a").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			other, err := owner.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback(context.Background())
+			if _, err := other.Exec(ctx, "SET LOCAL lock_timeout='200ms'"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+				t.Fatalf("non-owner row locks did not block catalog revocation: %v", err)
+			}
+			if err := other.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+		// The test-only ACL changes are gone; v17 must still attest.
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+			t.Fatalf("original v17 policy not restored: %v", err)
 		}
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
