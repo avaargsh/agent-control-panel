@@ -733,6 +733,68 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Run("grant_audit_atomic_candidate", func(t *testing.T) {
 				testReviewerGrantAuditCandidate(t, ctx, writer, owner, schema, role, oid)
 			})
+			t.Run("versioned_owner_audit_ledger", func(t *testing.T) {
+				var before, after string
+				const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=18"
+				if err := owner.QueryRow(ctx, history).Scan(&before); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := owner.Exec(ctx, "CREATE TABLE reviewer_grant_audit (forged text)"); err != nil {
+					t.Fatal(err)
+				}
+				if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+					t.Fatalf("unversioned audit relation adopted: %v", err)
+				}
+				if _, err := owner.Exec(ctx, "DROP TABLE reviewer_grant_audit"); err != nil {
+					t.Fatal(err)
+				}
+				if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); err != nil {
+					t.Fatalf("activate owner-only v19: %v", err)
+				}
+				if err := owner.QueryRow(ctx, history).Scan(&after); err != nil || before != after {
+					t.Fatalf("v19 changed historical checksums: %v", err)
+				}
+				var count int
+				if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 19 {
+					t.Fatalf("expected v19 history: %d %v", count, err)
+				}
+				if err := owner.QueryRow(ctx, "SELECT count(*) FROM reviewer_grant_audit").Scan(&count); err != nil || count != 0 {
+					t.Fatalf("v19 seeded audit rows: %d %v", count, err)
+				}
+				if _, err := writer.Exec(ctx, "SELECT * FROM reviewer_grant_audit"); err == nil {
+					t.Fatal("v19 widened existing Writer privileges")
+				}
+				if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+					t.Fatalf("v18-only entry accepted v19: %v", err)
+				}
+				if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, []runpg.ReviewerTenantPolicyBinding{bindings[1], bindings[0]}); err != nil {
+					t.Fatalf("v19 canonical replay: %v", err)
+				}
+				for _, probe := range []struct {
+					name, mutate, restore string
+				}{
+					{"extra_acl", "GRANT SELECT ON reviewer_grant_audit TO " + role, "REVOKE SELECT ON reviewer_grant_audit FROM " + role},
+					{"default_drift", "ALTER TABLE reviewer_grant_audit ALTER COLUMN recorded_at SET DEFAULT now()", "ALTER TABLE reviewer_grant_audit ALTER COLUMN recorded_at SET DEFAULT pg_catalog.clock_timestamp()"},
+					{"disabled_guard", "ALTER TABLE reviewer_grant_audit DISABLE TRIGGER reviewer_audit_row_guard", "ALTER TABLE reviewer_grant_audit ENABLE ALWAYS TRIGGER reviewer_audit_row_guard"},
+				} {
+					t.Run(probe.name, func(t *testing.T) {
+						if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+							t.Fatal(err)
+						}
+						defer func() {
+							if _, err := owner.Exec(ctx, probe.restore); err != nil {
+								t.Errorf("restore v19 drift: %v", err)
+							}
+						}()
+						if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+							t.Fatalf("v19 accepted drift: %v", err)
+						}
+					})
+					if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); err != nil {
+						t.Fatalf("restored v19 rejected: %v", err)
+					}
+				}
+			})
 		})
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
