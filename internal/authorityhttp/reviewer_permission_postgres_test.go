@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,7 +75,28 @@ func TestPostgresReviewerPermissionFreshExactGrant(t *testing.T) {
 	} {
 		exec(stmt)
 	}
-	reader, err := NewPostgresReviewerReader(pool, schema)
+	var guardCalls, failAt int
+	var backendPID int32
+	guard := func(ctx context.Context, tx pgx.Tx) error {
+		var pid int32
+		var readOnly string
+		if err := tx.QueryRow(ctx, "SELECT pg_backend_pid(), current_setting('transaction_read_only')").Scan(&pid, &readOnly); err != nil {
+			return err
+		}
+		if readOnly != "on" || (guardCalls%2 == 1 && pid != backendPID) {
+			return errors.New("guard not bound to the same readonly backend")
+		}
+		backendPID = pid
+		guardCalls++
+		if guardCalls == failAt {
+			return errors.New("injected role drift")
+		}
+		return nil
+	}
+	if _, err := NewPostgresReviewerReader(pool, schema, nil); err == nil {
+		t.Fatal("missing transaction guard accepted")
+	}
+	reader, err := NewPostgresReviewerReader(pool, schema, guard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +120,12 @@ func TestPostgresReviewerPermissionFreshExactGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	check("tenant-a", q, nil)
+	// Fail the postflight check after a positive SQL result. No allow may
+	// escape, and a subsequent clean transaction must recover.
+	failAt = guardCalls + 2
+	check("tenant-a", q, ErrReviewerPermissionUnavailable)
+	failAt = 0
 	check("tenant-a", q, nil)
 	check("tenant-b", q, ErrReviewerPermissionDenied)
 	other := q
