@@ -47,11 +47,6 @@ func TestReviewerDatabaseRoleExactAllowlist(t *testing.T) {
 	if err := runpg.Migrate(ctx, owner); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile("../../internal/authorityhttp/testdata/reviewer_grants_candidate.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	exec(strings.ReplaceAll(string(raw), "__SCHEMA__", schema))
 	passwordBytes := make([]byte, 24)
 	if _, err := rand.Read(passwordBytes); err != nil {
 		t.Fatal(err)

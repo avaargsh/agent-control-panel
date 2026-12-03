@@ -48,7 +48,15 @@ func TestGuardAcceptedRunLookupMigrationUpgradesV13WithoutMutatingHistory(t *tes
 	defer cancel()
 
 	// Simulate a checksum-valid v13 installation, without modifying any
-	// historical SQL bytes; the v14 index and ledger row are absent.
+	// historical SQL bytes; remove the future v15 grant table and ledger first.
+	for _, stmt := range []string{
+		"DROP TABLE admission_reviewer_grants",
+		"DELETE FROM schema_migrations WHERE version=15",
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := pool.Exec(ctx, "DROP INDEX run_intents_guard_accepted_runtime_lookup"); err != nil {
 		t.Fatal(err)
 	}
