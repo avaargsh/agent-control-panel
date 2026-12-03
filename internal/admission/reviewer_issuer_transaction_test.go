@@ -114,6 +114,57 @@ func TestReviewerIssuerTransactionPreflight(t *testing.T) {
 			}
 		})
 	}
+	t.Run("authenticated_evidence", func(t *testing.T) {
+		const requestID = "99999999-9999-4999-8999-999999999999"
+		for _, name := range []string{"exact", "wrong_request", "wrong_challenge", "wrong_issuer", "wrong_action", "expired", "bad_digest", "authority_error"} {
+			t.Run(name, func(t *testing.T) {
+				tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				calls := 0
+				proof, err := p.PreflightEvidenceInTransaction(ctx, tx, schema, "token", requestID, q, func(_ context.Context, actual pgx.Tx, req ReviewerActionEvidenceRequest) (ReviewerActionEvidenceReceipt, error) {
+					calls++
+					if actual != tx || req.Intent != q || req.RequestID != requestID || req.IssuerPrincipal != "issuer-a" || len(req.Challenge) != 32 {
+						t.Fatal("trusted action request lost exact authenticated binding")
+					}
+					r := ReviewerActionEvidenceReceipt{Request: req, SourceDigest: strings.Repeat("b", 64), ExpiresAt: time.Now().UTC().Add(time.Minute)}
+					switch name {
+					case "wrong_request":
+						r.Request.RequestID = "11111111-1111-4111-8111-111111111111"
+					case "wrong_challenge":
+						r.Request.Challenge = strings.Repeat("c", 32)
+					case "wrong_issuer":
+						r.Request.IssuerPrincipal = "forged"
+					case "wrong_action":
+						r.Request.Intent.ActionHash = strings.Repeat("c", 64)
+					case "expired":
+						r.ExpiresAt = time.Now().Add(-time.Second)
+					case "bad_digest":
+						r.SourceDigest = "unverified"
+					case "authority_error":
+						return ReviewerActionEvidenceReceipt{}, ErrPolicyUnavailable
+					}
+					return r, nil
+				})
+				if name == "exact" {
+					if err != nil || proof == nil {
+						t.Fatalf("exact evidence rejected: %v", err)
+					}
+					issuer, digest := proof.AuditBinding()
+					if issuer != "issuer-a" || !reviewerActionHash.MatchString(digest) {
+						t.Fatal("authenticated audit binding missing")
+					}
+				} else if err == nil || proof != nil {
+					t.Fatal("invalid action evidence escaped preflight")
+				}
+				if calls != 1 {
+					t.Fatalf("unexpected authority calls: %d", calls)
+				}
+			})
+		}
+	})
 	// A SERIALIZABLE snapshot is not a real-time authorization fence.
 	// Establish it before an independent connection commits revocation.
 	// The future writer must reject this stale snapshot before Action
