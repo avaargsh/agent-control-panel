@@ -145,5 +145,6 @@ func reviewerAuditWriterProfile(ctx context.Context, tx pgx.Tx, schema string, b
 	if err != nil || !safe {
 		return fmt.Errorf("reviewer audit Writer policy drift: %v", err)
 	}
-	return nil
+	_, err = tx.Exec(ctx, "DROP TABLE "+expected)
+	return err
 }
