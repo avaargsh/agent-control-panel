@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -60,19 +61,26 @@ func testReviewerFormalGrantTransaction(t *testing.T, ctx context.Context, owner
 	}
 	const issueID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	const revokeID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-	apply := func(q admission.ReviewerGrantIntent, request string, commit bool) (reviewerFormalGrantReceipt, error) {
-		tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	var errReviewerCommitAckLost = errors.New("simulated client lost COMMIT acknowledgement")
+	applyWith := func(pool *pgxpool.Pool, activePolicy *admission.ReviewerIssuerPolicy, q admission.ReviewerGrantIntent, request string, commit, loseAck bool) (reviewerFormalGrantReceipt, error) {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 		if err != nil {
 			return reviewerFormalGrantReceipt{}, err
 		}
 		defer tx.Rollback(context.Background())
-		r, callErr := applyReviewerFormalGrantTransaction(ctx, tx, schema, login, oid, pin, policy, "fixture-token", request, q, authority)
+		r, callErr := applyReviewerFormalGrantTransaction(ctx, tx, schema, login, oid, pin, activePolicy, "fixture-token", request, q, authority)
 		if commit {
 			if err := tx.Commit(ctx); err != nil {
 				return reviewerFormalGrantReceipt{}, err
 			}
+			if loseAck {
+				return reviewerFormalGrantReceipt{}, errReviewerCommitAckLost
+			}
 		}
 		return r, callErr
+	}
+	apply := func(q admission.ReviewerGrantIntent, request string, commit bool) (reviewerFormalGrantReceipt, error) {
+		return applyWith(writer, policy, q, request, commit, false)
 	}
 	counts := func(g, a int) {
 		t.Helper()
@@ -85,9 +93,38 @@ func testReviewerFormalGrantTransaction(t *testing.T, ctx context.Context, owner
 		t.Fatalf("transaction-local issue: %+v %v", r, err)
 	}
 	counts(0, 0)
-	first, err := apply(issue, issueID, true)
-	if err != nil || !first.Changed || first.Historical {
-		t.Fatalf("formal issue: %+v %v", first, err)
+	if _, err := applyWith(writer, policy, issue, issueID, true, true); !errors.Is(err, errReviewerCommitAckLost) {
+		t.Fatalf("expected simulated lost COMMIT acknowledgement, got %v", err)
+	}
+	counts(1, 1)
+	// A fresh pool models reconnect after the client cannot determine whether
+	// COMMIT succeeded. The exact stable request and issuer must recover the
+	// original durable receipt; absence must never be called "aborted".
+	recoveryPool, err := pgxpool.NewWithConfig(ctx, writer.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recoveryPool.Close()
+	recoveryPolicy, err := admission.NewReviewerIssuerPolicy(lockOnlyIdentityFixture{id}, runpg.New(recoveryPool), now.Add(20*time.Minute), entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryTx, err := recoveryPool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryProof, err := recoveryPolicy.PreflightEvidenceInTransaction(ctx, recoveryTx, schema, "fixture-token", issueID, issue, authority)
+	if err != nil {
+		_ = recoveryTx.Rollback(context.Background())
+		t.Fatal(err)
+	}
+	first, err := recoverReviewerGrantCommit(ctx, recoveryTx, schema, recoveryProof, issueID, issue)
+	if err != nil || !first.Historical || !first.Changed || !reviewerMutationDigest.MatchString(first.AuthorityDigest) {
+		_ = recoveryTx.Rollback(context.Background())
+		t.Fatalf("recover durable COMMIT receipt: %+v %v", first, err)
+	}
+	if err := recoveryTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	counts(1, 1)
 	retry, err := apply(issue, issueID, true)
