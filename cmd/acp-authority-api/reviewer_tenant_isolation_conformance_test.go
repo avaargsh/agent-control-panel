@@ -854,6 +854,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, role); err == nil {
 						t.Fatal("legacy serving role accepted v20")
 					}
+					t.Run("v20_runtime_attestation", func(t *testing.T) {
+						testReviewerV20RuntimeAttestation(t, ctx, owner, writer, schema, role, oid)
+					})
 				})
 			})
 		})

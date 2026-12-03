@@ -76,6 +76,10 @@ func verifyBoundAuthorityRole(ctx context.Context, query authorityRoleQuery, sch
 }
 
 func verifyBoundAuthorityRoleProfile(ctx context.Context, query authorityRoleQuery, schema, login string, required []string, writerTable string, catalogLock bool) error {
+	return verifyBoundAuthorityRoleProfileWithAudit(ctx, query, schema, login, required, writerTable, catalogLock, false)
+}
+
+func verifyBoundAuthorityRoleProfileWithAudit(ctx context.Context, query authorityRoleQuery, schema, login string, required []string, writerTable string, catalogLock, auditWriter bool) error {
 	if query == nil {
 		return errors.New("ACP authority database role unavailable")
 	}
@@ -201,6 +205,22 @@ SELECT COALESCE((
                            AND ca.attname <> 'revoked_at'
                            AND has_column_privilege(c.oid, ca.attnum, 'UPDATE')
                       )
+                    WHEN $6::boolean AND c.relname='reviewer_grant_audit'
+                    THEN
+                      has_table_privilege(c.oid, 'INSERT')
+                      AND NOT has_table_privilege(c.oid, 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      AND NOT has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
+                      AND NOT has_table_privilege(c.oid, 'INSERT WITH GRANT OPTION')
+                      AND NOT has_any_column_privilege(c.oid, 'UPDATE,REFERENCES')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                        CROSS JOIN LATERAL pg_catalog.aclexplode(
+                          CASE WHEN pg_catalog.array_ndims(ca.attacl)=1
+                               THEN ca.attacl ELSE NULL::pg_catalog.aclitem[] END
+                        ) acl
+                        WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                          AND acl.grantee IN (0::oid,a.oid)
+                      )
                     WHEN $5::boolean AND c.relname IN ('admission_tenants','admission_projects','admission_principals','admission_memberships')
                     THEN
                       NOT has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -265,7 +285,7 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := query.QueryRow(ctx, check, required, login, schema, writerTable, catalogLock).Scan(&allowed); err != nil {
+	if err := query.QueryRow(ctx, check, required, login, schema, writerTable, catalogLock, auditWriter).Scan(&allowed); err != nil {
 		return fmt.Errorf("ACP authority database role attestation query failed: %w", err)
 	}
 	if !allowed {
