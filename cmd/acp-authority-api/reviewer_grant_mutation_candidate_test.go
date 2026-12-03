@@ -57,12 +57,12 @@ func testReviewerGrantMutationStorage(t *testing.T, ctx context.Context, writer,
 	if err != nil || retry.Changed || !retry.RevokedAt.IsZero() {
 		t.Fatalf("exact issue replay failed: %+v %v", retry, err)
 	}
-	for _, changed := range []admission.ReviewerGrantIntent{
-		func() admission.ReviewerGrantIntent { x := q; x.ExpiresAt = x.ExpiresAt.Add(time.Second); return x }(),
-		func() admission.ReviewerGrantIntent { x := q; x.PolicyRevision = "other-policy"; return x }(),
-		func() admission.ReviewerGrantIntent { x := q; x.ProjectID = "other-project"; return x }(),
-		func() admission.ReviewerGrantIntent { x := q; x.ClientID = "other-client"; return x }(),
-	} {
+	expiryMismatch, policyMismatch, projectMismatch, clientMismatch := q, q, q, q
+	expiryMismatch.ExpiresAt = q.ExpiresAt.Add(time.Second)
+	policyMismatch.PolicyRevision = "other-policy"
+	projectMismatch.ProjectID = "other-project"
+	clientMismatch.ClientID = "other-client"
+	for _, changed := range []admission.ReviewerGrantIntent{expiryMismatch, policyMismatch, projectMismatch, clientMismatch} {
 		if _, err := apply(changed, true); err == nil {
 			t.Fatal("same primary key with altered binding accepted")
 		}
