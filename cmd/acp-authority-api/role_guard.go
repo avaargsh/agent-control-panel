@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -169,12 +170,20 @@ SELECT COALESCE((
                       -- v16 trigger enforces the single terminal transition.
                       has_table_privilege(c.oid, 'INSERT')
                       AND NOT (has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER'))
-                      AND has_column_privilege(c.oid, 'revoked_at', 'UPDATE')
+                      AND EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                         WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                           AND ca.attname='revoked_at'
+                           AND has_column_privilege(c.oid, ca.attnum, 'UPDATE')
+                           AND NOT has_column_privilege(c.oid, ca.attnum, 'UPDATE WITH GRANT OPTION')
+                      )
+                      AND NOT has_table_privilege(c.oid, 'INSERT WITH GRANT OPTION')
+                      AND NOT has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
                       AND NOT EXISTS (
                         SELECT 1 FROM pg_catalog.pg_attribute ca
                         CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(ca.attacl, '{}'::pg_catalog.aclitem[])) acl
                          WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
-                           AND acl.grantee IN (0, a.oid)
+                           AND acl.grantee IN (0::oid, a.oid)
                            AND acl.privilege_type IN ('INSERT','REFERENCES')
                       )
                       AND NOT EXISTS (
@@ -229,8 +238,11 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := query.QueryRow(ctx, check, required, login, schema, writerTable).Scan(&allowed); err != nil || !allowed {
-		return errors.New("ACP authority database role is not least-privilege read-only")
+	if err := query.QueryRow(ctx, check, required, login, schema, writerTable).Scan(&allowed); err != nil {
+		return fmt.Errorf("ACP authority database role attestation query failed: %w", err)
+	}
+	if !allowed {
+		return errors.New("ACP authority database role is not least-privilege for the requested profile")
 	}
 	return nil
 }
