@@ -24,7 +24,7 @@ func verifyAuthorityDatabaseRole(ctx context.Context, pool *pgxpool.Pool) error 
 		"run_intents", "admission_tenants", "admission_projects",
 		"admission_principals", "admission_memberships",
 		"admission_releases", "admission_sessions",
-	})
+	}, "")
 }
 
 // Reviewer authorization needs a distinct login and a different exact
@@ -47,10 +47,30 @@ func verifyReviewerRoleOnConnection(ctx context.Context, query authorityRoleQuer
 	return verifyBoundAuthorityRole(ctx, query, schema, login, []string{
 		"admission_tenants", "admission_projects", "admission_principals",
 		"admission_memberships", "admission_reviewer_grants",
-	})
+	}, "")
 }
 
-func verifyBoundAuthorityRole(ctx context.Context, query authorityRoleQuery, schema, login string, required []string) error {
+// verifyReviewerWriterDatabaseRole is for a distinct non-owner login. It may
+// create reviewer grants and perform only the single terminal revoked_at
+// update. It cannot mutate the admission catalog or grant history.
+func verifyReviewerWriterDatabaseRole(ctx context.Context, pool *pgxpool.Pool, schema, login string) error {
+	if pool == nil {
+		return errors.New("reviewer writer database role unavailable")
+	}
+	return verifyReviewerWriterRoleOnConnection(ctx, pool, schema, login)
+}
+
+func verifyReviewerWriterRoleOnConnection(ctx context.Context, query authorityRoleQuery, schema, login string) error {
+	if schema == "" || login == "" {
+		return errors.New("reviewer writer schema and login pins required")
+	}
+	return verifyBoundAuthorityRole(ctx, query, schema, login, []string{
+		"admission_tenants", "admission_projects", "admission_principals",
+		"admission_memberships", "admission_reviewer_grants",
+	}, "admission_reviewer_grants")
+}
+
+func verifyBoundAuthorityRole(ctx context.Context, query authorityRoleQuery, schema, login string, required []string, writerTable string) error {
 	if query == nil {
 		return errors.New("ACP authority database role unavailable")
 	}
@@ -69,6 +89,9 @@ namespace AS (
 ),
 required AS (
     SELECT unnest($1::text[]) AS name
+),
+writer AS (
+    SELECT $4::text AS name
 )
 SELECT COALESCE((
     SELECT NOT (a.rolsuper OR a.rolbypassrls OR a.rolcreaterole
@@ -140,10 +163,26 @@ SELECT COALESCE((
               AND COALESCE(bool_and(
                   c.relkind IN ('r', 'p')
                   AND has_table_privilege(c.oid, 'SELECT')
-                  AND NOT has_table_privilege(c.oid,
-                      'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                  -- Table privileges do not include column-only GRANTs.
-                  AND NOT has_any_column_privilege(c.oid, 'INSERT,UPDATE,REFERENCES')
+                  AND CASE WHEN (SELECT name FROM writer) <> '' AND c.relname=(SELECT name FROM writer)
+                    THEN
+                      -- Writer is INSERT-only plus UPDATE(revoked_at). The
+                      -- v16 trigger enforces the single terminal transition.
+                      has_table_privilege(c.oid, 'INSERT')
+                      AND NOT has_table_privilege(c.oid,
+                          'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      AND has_column_privilege(c.oid, 'revoked_at', 'UPDATE')
+                      AND NOT has_any_column_privilege(c.oid, 'INSERT,REFERENCES')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                         WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                           AND ca.attname <> 'revoked_at'
+                           AND has_column_privilege(c.oid, ca.attnum, 'UPDATE')
+                      )
+                    ELSE
+                      NOT has_table_privilege(c.oid,
+                          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      AND NOT has_any_column_privilege(c.oid, 'INSERT,UPDATE,REFERENCES')
+                  END
                   AND NOT pg_has_role(a.oid, c.relowner, 'MEMBER')
               ), false)
              FROM pg_catalog.pg_class c
@@ -187,7 +226,7 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := query.QueryRow(ctx, check, required, login, schema).Scan(&allowed); err != nil || !allowed {
+	if err := query.QueryRow(ctx, check, required, login, schema, writerTable).Scan(&allowed); err != nil || !allowed {
 		return errors.New("ACP authority database role is not least-privilege read-only")
 	}
 	return nil
