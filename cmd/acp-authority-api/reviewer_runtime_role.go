@@ -58,6 +58,16 @@ func reviewerCatalogProfileFingerprint(ctx context.Context, query authorityRoleQ
 // repeat this at the write boundary. This is a point-in-time check, not an
 // atomic defense against privileged concurrent DDL or external revocation.
 func verifyReviewerLockWriterOnTransaction(ctx context.Context, tx pgx.Tx, schema, login string, roleOID uint32, expected string) error {
+	return verifyReviewerWriterProfileTransaction(ctx, tx, schema, login, roleOID, expected, false)
+}
+
+// verifyReviewerAuditWriterOnTransaction is a separate v20 profile; v18
+// callers cannot implicitly gain access to the new audit relation.
+func verifyReviewerAuditWriterOnTransaction(ctx context.Context, tx pgx.Tx, schema, login string, roleOID uint32, expected string) error {
+	return verifyReviewerWriterProfileTransaction(ctx, tx, schema, login, roleOID, expected, true)
+}
+
+func verifyReviewerWriterProfileTransaction(ctx context.Context, tx pgx.Tx, schema, login string, roleOID uint32, expected string, auditWriter bool) error {
 	if ctx == nil || tx == nil || schema == "" || login == "" || roleOID == 0 || !reviewerRuntimeDigest.MatchString(expected) {
 		return errors.New("reviewer runtime profile pins required")
 	}
@@ -74,13 +84,21 @@ func verifyReviewerLockWriterOnTransaction(ctx context.Context, tx pgx.Tx, schem
 	`, login, roleOID).Scan(&exact); err != nil || !exact {
 		return errors.New("reviewer runtime identity or transaction rejected")
 	}
-	if err := verifyBoundAuthorityRoleProfile(ctx, tx, schema, login, []string{
+	required := []string{
 		"admission_tenants", "admission_projects", "admission_principals",
 		"admission_memberships", "admission_reviewer_grants",
-	}, "admission_reviewer_grants", true); err != nil {
+	}
+	if auditWriter {
+		required = append(required, "reviewer_grant_audit")
+	}
+	if err := verifyBoundAuthorityRoleProfileWithAudit(ctx, tx, schema, login, required, "admission_reviewer_grants", true, auditWriter); err != nil {
 		return err
 	}
-	actual, err := reviewerCatalogProfileFingerprint(ctx, tx, schema)
+	fingerprint := reviewerCatalogProfileFingerprint
+	if auditWriter {
+		fingerprint = reviewerAuditRuntimeFingerprint
+	}
+	actual, err := fingerprint(ctx, tx, schema)
 	if err != nil {
 		return err
 	}
