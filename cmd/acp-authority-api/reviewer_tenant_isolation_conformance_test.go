@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avaargsh/agent-control-panel/internal/admission"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -304,6 +307,171 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 		if err := readTx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
+		t.Run("lock_only_profile_candidate", func(t *testing.T) {
+			// The activated v17 profile deliberately has SELECT-only
+			// catalog ACLs. Do not silently widen its production contract.
+			// This disposable trial is reverted before the remaining tests.
+			lockSQL := "SELECT t.tenant_id FROM admission_tenants t JOIN admission_projects p ON p.tenant_id=t.tenant_id JOIN admission_principals i ON i.tenant_id=t.tenant_id JOIN admission_memberships m ON m.tenant_id=i.tenant_id AND m.principal_id=i.principal_id AND m.project_id=p.project_id WHERE t.tenant_id=$1 FOR SHARE OF t,p,i,m"
+			locked := func(tenant string) (string, error) {
+				tx, err := writer.Begin(ctx)
+				if err != nil {
+					return "", err
+				}
+				defer tx.Rollback(context.Background())
+				var got string
+				err = tx.QueryRow(ctx, lockSQL, tenant).Scan(&got)
+				return got, err
+			}
+			var pgErr *pgconn.PgError
+			if _, err := locked("tenant-a"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Fatalf("SELECT-only role did not reject row locking: %v", err)
+			}
+			predicate := fmt.Sprintf("tenant_id='tenant-a' AND session_user='%s'::name AND current_user=session_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", role, oid)
+			for _, table := range tables[:4] {
+				relation := schema + "." + table
+				exec("GRANT UPDATE(enabled) ON " + relation + " TO " + role)
+				exec("CREATE POLICY trial_catalog_lock ON " + relation + " FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
+				exec("CREATE POLICY trial_catalog_no_write ON " + relation + " AS RESTRICTIVE FOR UPDATE TO " + role + " USING (" + predicate + ") WITH CHECK (false)")
+				defer func() {
+					exec("DROP POLICY trial_catalog_no_write ON " + relation)
+					exec("DROP POLICY trial_catalog_lock ON " + relation)
+					exec("REVOKE UPDATE(enabled) ON " + relation + " FROM " + role)
+				}()
+			}
+			if got, err := locked("tenant-a"); err != nil || got != "tenant-a" {
+				t.Fatalf("lock-only role could not lock its own catalog: %q %v", got, err)
+			}
+			if _, err := locked("tenant-b"); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("foreign catalog row visible to lock-only role: %v", err)
+			}
+			for _, table := range tables[:4] {
+				if _, err := writer.Exec(ctx, "UPDATE "+table+" SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+					t.Fatalf("catalog mutation not rejected: %s: %v", table, err)
+				}
+				tag, err := writer.Exec(ctx, "UPDATE "+table+" SET enabled=false WHERE tenant_id='tenant-b'")
+				if err != nil || tag.RowsAffected() != 0 {
+					t.Fatalf("foreign update escaped RLS: %s: %v", table, err)
+				}
+				var enabled, total int
+				if err := owner.QueryRow(ctx, "SELECT count(*) FILTER (WHERE enabled), count(*) FROM "+table).Scan(&enabled, &total); err != nil || enabled != 2 || total != 2 {
+					t.Fatalf("catalog changed: %s: %d/%d %v", table, enabled, total, err)
+				}
+			}
+			tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			var got string
+			if err := tx.QueryRow(ctx, lockSQL, "tenant-a").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			other, err := owner.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback(context.Background())
+			if _, err := other.Exec(ctx, "SET LOCAL lock_timeout='200ms'"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+				t.Fatalf("non-owner row locks did not block catalog revocation: %v", err)
+			}
+			if err := other.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			// Exercise the actual authorization function, not merely the
+			// lock SQL, using distinct issuer and recipient principals.
+			if _, err := owner.Exec(ctx, "INSERT INTO admission_principals VALUES ('tenant-a','https://id.example','issuer','issuer-principal','issuer-subject',true)"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = owner.Exec(ctx, "DELETE FROM admission_principals WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'")
+			}()
+			if _, err := owner.Exec(ctx, "INSERT INTO admission_memberships VALUES ('tenant-a','project','issuer-principal','issuer-client','RUNNER',true)"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = owner.Exec(ctx, "DELETE FROM admission_memberships WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'")
+			}()
+			now := time.Now().UTC()
+			id := admission.Identity{
+				Issuer: "https://id.example", Subject: "issuer", ClientID: "issuer-client",
+				Scope: admission.ReviewerGrantManageScope, ExpiresAt: now.Add(10 * time.Minute),
+			}
+			intent := admission.ReviewerGrantIntent{
+				TenantID: "tenant-a", ProjectID: "project", PrincipalID: "principal",
+				ClientID: "client", OperationID: "44444444-4444-4444-8444-444444444444",
+				ActionHash: strings.Repeat("d", 64), Permission: "approval.decide",
+				PolicyRevision: "policy", Command: "issue", ExpiresAt: now.Add(5 * time.Minute),
+			}
+			policy, err := admission.NewReviewerIssuerPolicy(lockOnlyIdentityFixture{id}, runpg.New(writer), now.Add(20*time.Minute), []admission.ReviewerIssuerEntry{{
+				Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, PrincipalID: "issuer-principal", Intent: intent,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, probe := range []struct {
+				name, mutate, restore string
+			}{
+				{"exact", "", ""},
+				{"issuer_revoked", "UPDATE admission_principals SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'", "UPDATE admission_principals SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='issuer-principal'"},
+				{"recipient_revoked", "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='principal'", "UPDATE admission_memberships SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='principal'"},
+				{"policy_changed", "UPDATE admission_projects SET policy_revision='changed' WHERE tenant_id='tenant-a'", "UPDATE admission_projects SET policy_revision='policy' WHERE tenant_id='tenant-a'"},
+				{"tenant_disabled", "UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'", "UPDATE admission_tenants SET enabled=true WHERE tenant_id='tenant-a'"},
+			} {
+				t.Run(probe.name, func(t *testing.T) {
+					live, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer live.Rollback(context.Background())
+					var snapshot string
+					if err := live.QueryRow(ctx, "SELECT pg_catalog.pg_current_snapshot()::text").Scan(&snapshot); err != nil || snapshot == "" {
+						t.Fatalf("establish non-owner snapshot: %v", err)
+					}
+					if probe.mutate != "" {
+						tag, err := owner.Exec(ctx, probe.mutate)
+						if err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("commit independent catalog mutation: %v", err)
+						}
+						defer func() {
+							_ = live.Rollback(context.Background())
+							if _, err := owner.Exec(ctx, probe.restore); err != nil {
+								t.Errorf("restore catalog: %v", err)
+							}
+						}()
+					}
+					calls := 0
+					err = policy.PreflightInTransaction(ctx, live, schema, "fixture-token", intent, func(_ context.Context, actual pgx.Tx, got admission.ReviewerGrantIntent) error {
+						calls++
+						if actual != live || got != intent {
+							t.Fatal("action preflight lost transaction or intent binding")
+						}
+						return nil
+					})
+					if probe.mutate == "" {
+						if err != nil || calls != 1 {
+							t.Fatalf("non-owner exact preflight failed: %v calls=%d", err, calls)
+						}
+					} else if (!errors.Is(err, admission.ErrPolicyDenied) && !errors.Is(err, admission.ErrPolicyUnavailable)) || calls != 0 {
+						t.Fatalf("non-owner stale authorization escaped: %v calls=%d", err, calls)
+					}
+				})
+			}
+			var grantCount int
+			if err := owner.QueryRow(ctx, "SELECT count(*) FROM admission_reviewer_grants WHERE operation_id=$1::uuid", intent.OperationID).Scan(&grantCount); err != nil || grantCount != 0 {
+				t.Fatalf("preflight created grant state: %d %v", grantCount, err)
+			}
+		})
+		// The test-only ACL changes are gone; v17 must still attest.
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+			t.Fatalf("original v17 policy not restored: %v", err)
+		}
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
 		legacyPool, err := pgxpool.NewWithConfig(ctx, legacyCfg)
@@ -384,4 +552,12 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Fatalf("foreign rows visible after GUC spoof: count=%d err=%v", foreign, err)
 		}
 	})
+}
+
+type lockOnlyIdentityFixture struct {
+	id admission.Identity
+}
+
+func (f lockOnlyIdentityFixture) Authenticate(context.Context, string) (admission.Identity, error) {
+	return f.id, nil
 }
