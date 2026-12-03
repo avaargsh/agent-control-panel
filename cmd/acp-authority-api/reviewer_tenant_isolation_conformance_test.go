@@ -536,17 +536,29 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
 				t.Fatalf("v17 not restored after failed activation: %v", err)
 			}
+			// Inject a late failure: the owner grants default SELECT on
+			// newly created tables in this schema. v17 remains valid, but
+			// the new v18 marker must reject that ACL after lock installation.
+			defaultGrant := "ALTER DEFAULT PRIVILEGES IN SCHEMA " + schema + " GRANT SELECT ON TABLES TO " + legacy
+			defaultRevoke := "ALTER DEFAULT PRIVILEGES IN SCHEMA " + schema + " REVOKE SELECT ON TABLES FROM " + legacy
+			exec(defaultGrant)
+			err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings)
+			exec(defaultRevoke)
+			if !errors.Is(err, runpg.ErrSchemaDrift) || !strings.Contains(err.Error(), "activation marker drift") {
+				t.Fatalf("late activation failure not observed: %v", err)
+			}
+			if err := owner.QueryRow(ctx, "SELECT to_regclass('reviewer_catalog_lock_activation') IS NULL AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=18)").Scan(&clean); err != nil || !clean {
+				t.Fatalf("late failure left v18 ledger state: %v", err)
+			}
+			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+				t.Fatalf("late failure did not roll back ACL and policies: %v", err)
+			}
 			if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); err != nil {
 				t.Fatalf("activate v18: %v", err)
 			}
-			for _, table := range tables[:4] {
-				relation := schema + "." + table
-				defer func() {
-					exec(fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_no_write ON %s", oid, relation))
-					exec(fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_lock ON %s", oid, relation))
-					exec("REVOKE UPDATE(enabled) ON " + relation + " FROM " + role)
-				}()
-			}
+			// Keep the exact activated profile intact until this disposable
+			// schema is dropped. Never simulate a downgrade by stripping
+			// permissions while leaving its v18 ledger entry committed.
 			if err := owner.QueryRow(ctx, history).Scan(&historyAfter); err != nil || historyBefore != historyAfter {
 				t.Fatalf("v18 changed v1-v17 history: %v", err)
 			}
@@ -574,6 +586,57 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			exec("UPDATE reviewer_catalog_lock_activation SET binding_sha256='" + digest + "'")
 			if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); err != nil {
 				t.Fatalf("restored v18 marker rejected: %v", err)
+			}
+			for _, probe := range []struct {
+				name, mutate, restore string
+			}{
+				{"marker_acl", "GRANT SELECT ON reviewer_catalog_lock_activation TO " + role, "REVOKE SELECT ON reviewer_catalog_lock_activation FROM " + role},
+				{"marker_column_acl", "GRANT UPDATE(binding_sha256) ON reviewer_catalog_lock_activation TO " + role, "REVOKE UPDATE(binding_sha256) ON reviewer_catalog_lock_activation FROM " + role},
+				{"missing_no_write", fmt.Sprintf("DROP POLICY reviewer_tenant_%d_catalog_no_write ON admission_tenants", oid), ""},
+			} {
+				t.Run("replay_"+probe.name, func(t *testing.T) {
+					if probe.restore == "" {
+						// Save the exact existing policy definition to reconstruct
+						// it after a committed catalog mutation.
+						var using, check string
+						if err := owner.QueryRow(ctx, "SELECT pg_catalog.pg_get_expr(polqual,polrelid),pg_catalog.pg_get_expr(polwithcheck,polrelid) FROM pg_catalog.pg_policy WHERE polrelid='admission_tenants'::regclass AND polname=$1", fmt.Sprintf("reviewer_tenant_%d_catalog_no_write", oid)).Scan(&using, &check); err != nil {
+							t.Fatal(err)
+						}
+						probe.restore = fmt.Sprintf("CREATE POLICY reviewer_tenant_%d_catalog_no_write ON admission_tenants AS RESTRICTIVE FOR UPDATE TO %s USING (%s) WITH CHECK (%s)", oid, role, using, check)
+					}
+					if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if _, err := owner.Exec(ctx, probe.restore); err != nil {
+							t.Errorf("restore v18 drift: %v", err)
+						}
+					}()
+					if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+						t.Fatalf("v18 accepted committed drift: %v", err)
+					}
+				})
+				if err := runpg.MigrateWithReviewerCatalogLocks(ctx, owner, schema, bindings); err != nil {
+					t.Fatalf("v18 replay after restored drift: %v", err)
+				}
+			}
+			// Prove activated permissions still provide the intended
+			// non-owner behavior, not just a successful migration receipt.
+			live, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer live.Rollback(context.Background())
+			var got string
+			if err := live.QueryRow(ctx, "SELECT tenant_id FROM admission_tenants WHERE tenant_id='tenant-a' FOR SHARE").Scan(&got); err != nil || got != "tenant-a" {
+				t.Fatalf("activated non-owner row lock failed: %q %v", got, err)
+			}
+			if err := live.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var pgErr *pgconn.PgError
+			if _, err := writer.Exec(ctx, "UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Fatalf("activated profile permits catalog mutation: %v", err)
 			}
 		})
 		legacyCfg := cfg.Copy()
