@@ -118,11 +118,6 @@ func testReviewerFormalGrantTransaction(t *testing.T, ctx context.Context, owner
 		_ = recoveryTx.Rollback(context.Background())
 		t.Fatal(err)
 	}
-	recoveryBinding, err := recoveryProof.BindAuditInTransaction(ctx, recoveryTx, schema, issueID, issue)
-	if err != nil {
-		_ = recoveryTx.Rollback(context.Background())
-		t.Fatal(err)
-	}
 	first, err := recoverReviewerGrantCommit(ctx, recoveryTx, schema, recoveryProof, issueID, issue)
 	if err != nil || !first.Historical || !first.Changed || !reviewerMutationDigest.MatchString(first.AuthorityDigest) {
 		_ = recoveryTx.Rollback(context.Background())
