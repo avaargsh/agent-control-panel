@@ -152,16 +152,38 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				}
 			})
 		}
-		tx, err := owner.Begin(ctx)
-		if err != nil {
+		var historyBefore, historyAfter string
+		const historySQL = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=16"
+		if err := owner.QueryRow(ctx, historySQL).Scan(&historyBefore); err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(context.Background())
-		if err := runpg.InstallReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
-			t.Fatal(err)
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+			t.Fatalf("activate v17: %v", err)
 		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
+		if err := owner.QueryRow(ctx, historySQL).Scan(&historyAfter); err != nil || historyBefore != historyAfter {
+			t.Fatalf("v1-v16 migration history changed: %v", err)
+		}
+		var versions int
+		if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 17 {
+			t.Fatalf("expected 17 migrations: %d %v", versions, err)
+		}
+		// Reordering a trusted binding set is semantically equivalent.
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, []runpg.ReviewerTenantPolicyBinding{bindings[1], bindings[0]}); err != nil {
+			t.Fatalf("v17 replay failed: %v", err)
+		}
+		if err := runpg.Migrate(ctx, owner); err == nil {
+			t.Fatal("activated v17 accepted without explicit trusted bindings")
+		}
+		mismatch := append([]runpg.ReviewerTenantPolicyBinding(nil), bindings...)
+		mismatch[0].Tenant = "tenant-b"
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, mismatch); err == nil {
+			t.Fatal("changed trusted bindings accepted")
+		}
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, "other_schema", bindings); err == nil {
+			t.Fatal("wrong activation schema accepted")
+		}
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+			t.Fatalf("legitimate binding replay after denial failed: %v", err)
 		}
 		defer func() {
 			for _, table := range tables {
