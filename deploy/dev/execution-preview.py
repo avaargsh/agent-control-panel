@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the isolated native ACP/Runtime execution infrastructure in the foreground."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -178,10 +179,18 @@ def current_poller(value, prefix):
     return False
 
 
-def port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def allocate_ports(count):
+    # Keep all ephemeral bindings alive until the entire distinct set has
+    # been selected. Releasing each socket immediately permits the kernel
+    # to reuse a port within this same allocation. External processes may
+    # still race after release; actual service startup must remain checked.
+    with ExitStack() as stack:
+        ports = []
+        for _ in range(count):
+            sock = stack.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+        return tuple(ports)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -203,10 +212,8 @@ class Preview:
         self.installed = installed
         self.env = clean_env()
         self.children = []
-        self.pg_port, self.temporal_port, self.runtime_port, self.ops_port, self.goal_port = (
-            port() for _ in range(5))
-        if len({self.pg_port, self.temporal_port, self.runtime_port, self.ops_port, self.goal_port}) != 5:
-            raise RuntimeError("temporary port collision; retry")
+        (self.pg_port, self.temporal_port, self.runtime_port,
+         self.ops_port, self.goal_port) = allocate_ports(5)
 
     def command(self, args, **kwargs):
         return run(args, env=self.env, **kwargs)
