@@ -48,21 +48,50 @@ func TestReviewerIssuerExactAuthority(t *testing.T) {
 		want   error
 	}{
 		{"exact issue", func(*ReviewerGrantIntent, *issuerAuthFixture, *issuerMembershipFixture) {}, nil},
-		{"unauthenticated", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) { a.err = ErrUnauthenticated }, ErrUnauthenticated},
-		{"wrong scope", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) { a.id.Scope = RunIntentCreateScope }, ErrPolicyDenied},
-		{"scope substring", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) { a.id.Scope = ReviewerGrantManageScope + ":extra" }, ErrPolicyDenied},
-		{"other tenant", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.TenantID = "tenant-b" }, ErrPolicyDenied},
-		{"other reviewer", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.PrincipalID = "reviewer-b" }, ErrPolicyDenied},
+		{"unauthenticated", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) {
+			a.err = ErrUnauthenticated
+		}, ErrUnauthenticated},
+		{"wrong scope", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) {
+			a.id.Scope = RunIntentCreateScope
+		}, ErrPolicyDenied},
+		{"scope substring", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) {
+			a.id.Scope = ReviewerGrantManageScope + ":extra"
+		}, ErrPolicyDenied},
+		{"other tenant", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.TenantID = "tenant-b"
+		}, ErrPolicyDenied},
+		{"other reviewer", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.PrincipalID = "reviewer-b"
+		}, ErrPolicyDenied},
 		{"other client", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.ClientID = "other" }, ErrPolicyDenied},
-		{"other action", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.ActionHash = strings.Repeat("b", 64) }, ErrPolicyDenied},
-		{"other permission", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.Permission = "approval.revoke" }, ErrPolicyDenied},
-		{"other command", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.Command = "revoke"; q.ExpiresAt = time.Time{} }, ErrPolicyDenied},
-		{"longer lifetime", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) { q.ExpiresAt = q.ExpiresAt.Add(time.Minute) }, ErrPolicyDenied},
-		{"expired identity", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) { a.id.ExpiresAt = now.Add(-time.Minute) }, ErrUnauthenticated},
-		{"changed policy", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) { m.snapshot.PolicyRevision = "policy-2" }, ErrPolicyDenied},
-		{"issuer principal drift", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) { m.snapshot.PrincipalID = "reviewer-a" }, ErrPolicyDenied},
-		{"membership revoked", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) { m.err = runpg.ErrCatalogDenied }, ErrPolicyDenied},
-		{"catalog outage", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) { m.err = runpg.ErrCatalogUnavailable }, ErrPolicyUnavailable},
+		{"other action", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.ActionHash = strings.Repeat("b", 64)
+		}, ErrPolicyDenied},
+		{"other permission", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.Permission = "approval.revoke"
+		}, ErrPolicyDenied},
+		{"other command", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.Command = "revoke"
+			q.ExpiresAt = time.Time{}
+		}, ErrPolicyDenied},
+		{"longer lifetime", func(q *ReviewerGrantIntent, _ *issuerAuthFixture, _ *issuerMembershipFixture) {
+			q.ExpiresAt = q.ExpiresAt.Add(time.Minute)
+		}, ErrPolicyDenied},
+		{"expired identity", func(_ *ReviewerGrantIntent, a *issuerAuthFixture, _ *issuerMembershipFixture) {
+			a.id.ExpiresAt = now.Add(-time.Minute)
+		}, ErrUnauthenticated},
+		{"changed policy", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) {
+			m.snapshot.PolicyRevision = "policy-2"
+		}, ErrPolicyDenied},
+		{"issuer principal drift", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) {
+			m.snapshot.PrincipalID = "reviewer-a"
+		}, ErrPolicyDenied},
+		{"membership revoked", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) {
+			m.err = runpg.ErrCatalogDenied
+		}, ErrPolicyDenied},
+		{"catalog outage", func(_ *ReviewerGrantIntent, _ *issuerAuthFixture, m *issuerMembershipFixture) {
+			m.err = runpg.ErrCatalogUnavailable
+		}, ErrPolicyUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &issuerAuthFixture{id: id}
