@@ -10,7 +10,7 @@ import (
 
 // ensureReviewerAuditLedger installs a schema-only, owner-only ledger.
 // No serving role may read or append until a later qualified activation.
-func ensureReviewerAuditLedger(ctx context.Context, tx pgx.Tx, applied, requested bool, source []byte, checksum string) error {
+func ensureReviewerAuditLedger(ctx context.Context, tx pgx.Tx, applied, requested bool, source []byte, checksum string, writerApplied bool) error {
 	if !applied {
 		var clean bool
 		if err := tx.QueryRow(ctx, "SELECT pg_catalog.to_regclass('reviewer_grant_audit') IS NULL AND pg_catalog.to_regprocedure('guard_reviewer_audit_mutation()') IS NULL").Scan(&clean); err != nil || !clean {
@@ -59,12 +59,12 @@ func ensureReviewerAuditLedger(ctx context.Context, tx pgx.Tx, applied, requeste
 		  JOIN pg_catalog.pg_class m ON m.oid=pg_catalog.to_regclass('schema_migrations')
 		  WHERE c.oid=pg_catalog.to_regclass('reviewer_grant_audit')
 		    AND c.relowner=m.relowner AND c.relnamespace=m.relnamespace
-		    AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
-		    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid)
+		    AND c.relrowsecurity=$2 AND NOT c.relforcerowsecurity
+		    AND ($2 OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid))
 		    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
-		    AND NOT EXISTS (
+		    AND ($2 OR NOT EXISTS (
 		      SELECT 1 FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a WHERE a.grantee<>c.relowner
-		    )
+		    ))
 		    AND NOT EXISTS (
 		      SELECT 1 FROM pg_catalog.pg_attribute ca
 		      CROSS JOIN LATERAL pg_catalog.aclexplode(CASE WHEN pg_catalog.array_ndims(ca.attacl)=1 THEN ca.attacl ELSE NULL::pg_catalog.aclitem[] END) a
@@ -101,7 +101,7 @@ func ensureReviewerAuditLedger(ctx context.Context, tx pgx.Tx, applied, requeste
 		    WHERE NOT t.tgisinternal AND t.tgenabled='A' AND t.tgnargs=0
 		      AND t.tgqual IS NULL AND t.tgconstraint=0 AND NOT t.tgdeferrable
 		      AND NOT t.tginitdeferred AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL)=2
-	`, parts[1]).Scan(&safe)
+	`, parts[1], writerApplied).Scan(&safe)
 	if err != nil || !safe {
 		return fmt.Errorf("%w: reviewer audit ledger authority drift: %v", ErrSchemaDrift, err)
 	}
