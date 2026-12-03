@@ -356,6 +356,49 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					t.Fatalf("catalog changed: %s: %d/%d %v", table, enabled, total, err)
 				}
 			}
+			// A permissive UPDATE policy alone must not defeat the
+			// restrictive no-write guard. This also verifies that
+			// the temporary profile is NOT accepted as the pinned v17.
+			relation := schema + ".admission_projects"
+			exec("CREATE POLICY trial_unexpected_allow ON " + relation + " FOR UPDATE TO " + role + " USING (true) WITH CHECK (true)")
+			if _, err := writer.Exec(ctx, "UPDATE admission_projects SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Errorf("extra permissive policy defeated restrictive write denial: %v", err)
+			}
+			exec("DROP POLICY trial_unexpected_allow ON " + relation)
+			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err == nil {
+				t.Fatal("v17 accepted unversioned lock-only profile")
+			}
+			// Reproduce the stale-snapshot failure using the actual
+			// non-owner LOGIN and verify the locking query rejects it.
+			for _, table := range tables[:4] {
+				t.Run("stale_snapshot_"+table, func(t *testing.T) {
+					stale, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer stale.Rollback(context.Background())
+					var snapshot string
+					if err := stale.QueryRow(ctx, "SELECT pg_catalog.pg_current_snapshot()::text").Scan(&snapshot); err != nil || snapshot == "" {
+						t.Fatalf("establish non-owner snapshot: %v", err)
+					}
+					tag, err := owner.Exec(ctx, "UPDATE "+table+" SET enabled=false WHERE tenant_id='tenant-a'")
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("commit catalog revocation: %v", err)
+					}
+					defer func() {
+						_ = stale.Rollback(context.Background())
+						if _, err := owner.Exec(ctx, "UPDATE "+table+" SET enabled=true WHERE tenant_id='tenant-a'"); err != nil {
+							t.Errorf("restore catalog: %v", err)
+						}
+					}()
+					var got string
+					err = stale.QueryRow(ctx, lockSQL, "tenant-a").Scan(&got)
+					var conflict *pgconn.PgError
+					if !errors.As(err, &conflict) || conflict.Code != "40001" {
+						t.Fatalf("non-owner stale snapshot did not fail with serialization error: %q %v", got, err)
+					}
+				})
+			}
 			tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 			if err != nil {
 				t.Fatal(err)
