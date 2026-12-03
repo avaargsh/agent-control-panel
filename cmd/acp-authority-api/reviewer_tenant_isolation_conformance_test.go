@@ -794,6 +794,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 						t.Fatalf("restored v19 rejected: %v", err)
 					}
 				}
+				t.Run("formal_audit_writer_profile", func(t *testing.T) {
+					testReviewerFormalAuditProfile(t, ctx, owner, writer, schema, bindings)
+				})
 			})
 		})
 		legacyCfg := cfg.Copy()
