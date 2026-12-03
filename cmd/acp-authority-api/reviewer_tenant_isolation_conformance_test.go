@@ -13,16 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// RED: least-privilege relation ACLs are not tenant isolation. The intended
-// future contract binds authenticated LOGIN identity to one tenant; this
-// test deliberately uses unfiltered SQL rather than trusting HTTP filters.
-func TestReviewerWriterTenantIsolationConformance(t *testing.T) {
-	testReviewerWriterTenantIsolation(t, false)
-}
-
-// Disposable, explicit per-LOGIN policies demonstrate a candidate mechanism
-// independently of the production role verifier and migration runner. They
-// are not registered migrations and must not be installed on shared catalogs.
+// The unscoped RED test is retained in #198. This candidate exercises
+// the same isolation assertions against the explicit policy installer.
 func TestReviewerWriterTenantRLSPrototype(t *testing.T) {
 	testReviewerWriterTenantIsolation(t, true)
 }
@@ -101,13 +93,10 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 	}
 	defer writer.Close()
 	if scoped {
-		// A DBA provisions the exact role name and OID in the policy;
-		// no custom GUC, caller-provided tenant, or SECURITY DEFINER.
-		var oid uint32
+		var oid, legacyOID uint32
 		if err := owner.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1", role).Scan(&oid); err != nil {
 			t.Fatal(err)
 		}
-		binding := fmt.Sprintf("tenant_id='tenant-a' AND session_user=%s::name AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", "'"+role+"'", oid)
 		legacy := "reviewer_legacy_" + suffix
 		exec("CREATE ROLE " + legacy + " LOGIN PASSWORD '" + password + "'")
 		defer func() {
@@ -117,18 +106,36 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			}
 		}()
 		exec("GRANT USAGE ON SCHEMA " + schema + " TO " + legacy)
-		// Legacy access must be explicit, never a PUBLIC allow-all policy.
-		for _, table := range tables {
-			relation := schema + "." + table
-			exec("ALTER TABLE " + relation + " ENABLE ROW LEVEL SECURITY")
-			exec("CREATE POLICY reviewer_scope ON " + relation + " FOR ALL TO " + role + " USING (" + binding + ") WITH CHECK (" + binding + ")")
-			defer admin.Exec(context.Background(), "DROP POLICY reviewer_scope ON "+relation)
-			if table != "admission_reviewer_grants" {
-				exec("GRANT SELECT ON " + relation + " TO " + legacy)
-				exec("CREATE POLICY legacy_read ON " + relation + " FOR SELECT TO " + legacy + " USING (true)")
-				defer admin.Exec(context.Background(), "DROP POLICY legacy_read ON "+relation)
-			}
+		for _, table := range tables[:4] {
+			exec("GRANT SELECT ON " + schema + "." + table + " TO " + legacy)
 		}
+		if err := owner.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1", legacy).Scan(&legacyOID); err != nil {
+			t.Fatal(err)
+		}
+		bindings := []runpg.ReviewerTenantPolicyBinding{
+			{Login: role, RoleOID: oid, Tenant: "tenant-a", Writer: true},
+			{Login: legacy, RoleOID: legacyOID, Tenant: "tenant-b", CatalogOnly: true},
+		}
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if err := runpg.InstallReviewerTenantPolicyCandidate(ctx, tx, schema, bindings); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			for _, table := range tables {
+				for _, roleOID := range []uint32{oid, legacyOID} {
+					for _, verb := range []string{"select", "insert", "update"} {
+						exec(fmt.Sprintf("DROP POLICY IF EXISTS reviewer_tenant_%d_%s ON %s.%s", roleOID, verb, schema, table))
+					}
+				}
+			}
+		}()
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
 		legacyPool, err := pgxpool.NewWithConfig(ctx, legacyCfg)
@@ -137,8 +144,8 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 		}
 		defer legacyPool.Close()
 		for _, table := range tables[:4] {
-			var count int
-			if err := legacyPool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 2 {
+			var count, foreign int
+			if err := legacyPool.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE tenant_id<>'tenant-b') FROM "+table).Scan(&count, &foreign); err != nil || count != 1 || foreign != 0 {
 				t.Fatalf("explicit legacy catalog access changed: table=%s count=%d err=%v", table, count, err)
 			}
 		}
