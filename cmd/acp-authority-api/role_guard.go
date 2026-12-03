@@ -16,6 +16,26 @@ import (
 // relations used by GetExecutionAuthorityInput. No schema ownership, DDL,
 // table mutation, extra application-table SELECT or RLS bypass is permitted.
 func verifyAuthorityDatabaseRole(ctx context.Context, pool *pgxpool.Pool) error {
+	return verifyBoundAuthorityRole(ctx, pool, "", "", []string{
+		"run_intents", "admission_tenants", "admission_projects",
+		"admission_principals", "admission_memberships",
+		"admission_releases", "admission_sessions",
+	})
+}
+
+// Reviewer authorization needs a distinct login and a different exact
+// relation allowlist. It must never broaden the existing authority reader.
+func verifyReviewerDatabaseRole(ctx context.Context, pool *pgxpool.Pool, schema, login string) error {
+	if schema == "" || login == "" {
+		return errors.New("reviewer schema and login pins required")
+	}
+	return verifyBoundAuthorityRole(ctx, pool, schema, login, []string{
+		"admission_tenants", "admission_projects", "admission_principals",
+		"admission_memberships", "admission_reviewer_grants",
+	})
+}
+
+func verifyBoundAuthorityRole(ctx context.Context, pool *pgxpool.Pool, schema, login string, required []string) error {
 	if pool == nil {
 		return errors.New("ACP authority database role unavailable")
 	}
@@ -25,17 +45,15 @@ WITH actor AS (
     SELECT oid, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication
       FROM pg_catalog.pg_roles
      WHERE rolname = current_user AND current_user = session_user
+       AND ($2::text = '' OR rolname = $2::text)
 ),
 namespace AS (
     SELECT oid, nspowner FROM pg_catalog.pg_namespace
      WHERE nspname = current_schema()
+       AND ($3::text = '' OR nspname = $3::text)
 ),
 required AS (
-    SELECT unnest(ARRAY[
-        'run_intents', 'admission_tenants', 'admission_projects',
-        'admission_principals', 'admission_memberships',
-        'admission_releases', 'admission_sessions'
-    ]) AS name
+    SELECT unnest($1::text[]) AS name
 )
 SELECT COALESCE((
     SELECT NOT (a.rolsuper OR a.rolbypassrls OR a.rolcreaterole
@@ -154,7 +172,7 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := pool.QueryRow(ctx, check).Scan(&allowed); err != nil || !allowed {
+	if err := pool.QueryRow(ctx, check, required, login, schema).Scan(&allowed); err != nil || !allowed {
 		return errors.New("ACP authority database role is not least-privilege read-only")
 	}
 	return nil
