@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -16,6 +17,9 @@ import (
 // relations used by GetExecutionAuthorityInput. No schema ownership, DDL,
 // table mutation, extra application-table SELECT or RLS bypass is permitted.
 func verifyAuthorityDatabaseRole(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return errors.New("ACP authority database role unavailable")
+	}
 	return verifyBoundAuthorityRole(ctx, pool, "", "", []string{
 		"run_intents", "admission_tenants", "admission_projects",
 		"admission_principals", "admission_memberships",
@@ -26,17 +30,28 @@ func verifyAuthorityDatabaseRole(ctx context.Context, pool *pgxpool.Pool) error 
 // Reviewer authorization needs a distinct login and a different exact
 // relation allowlist. It must never broaden the existing authority reader.
 func verifyReviewerDatabaseRole(ctx context.Context, pool *pgxpool.Pool, schema, login string) error {
+	if pool == nil {
+		return errors.New("reviewer database role unavailable")
+	}
+	return verifyReviewerRoleOnConnection(ctx, pool, schema, login)
+}
+
+type authorityRoleQuery interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func verifyReviewerRoleOnConnection(ctx context.Context, query authorityRoleQuery, schema, login string) error {
 	if schema == "" || login == "" {
 		return errors.New("reviewer schema and login pins required")
 	}
-	return verifyBoundAuthorityRole(ctx, pool, schema, login, []string{
+	return verifyBoundAuthorityRole(ctx, query, schema, login, []string{
 		"admission_tenants", "admission_projects", "admission_principals",
 		"admission_memberships", "admission_reviewer_grants",
 	})
 }
 
-func verifyBoundAuthorityRole(ctx context.Context, pool *pgxpool.Pool, schema, login string, required []string) error {
-	if pool == nil {
+func verifyBoundAuthorityRole(ctx context.Context, query authorityRoleQuery, schema, login string, required []string) error {
+	if query == nil {
 		return errors.New("ACP authority database role unavailable")
 	}
 
@@ -172,7 +187,7 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := pool.QueryRow(ctx, check, required, login, schema).Scan(&allowed); err != nil || !allowed {
+	if err := query.QueryRow(ctx, check, required, login, schema).Scan(&allowed); err != nil || !allowed {
 		return errors.New("ACP authority database role is not least-privilege read-only")
 	}
 	return nil

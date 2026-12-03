@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avaargsh/agent-control-panel/internal/authorityhttp"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -79,6 +82,23 @@ func TestReviewerDatabaseRoleExactAllowlist(t *testing.T) {
 		}
 	}
 	check(t, true)
+	q := authorityhttp.GuardReviewerPermissionRequest{
+		SchemaVersion: authorityhttp.GuardReviewerPermissionSchema,
+		ActorID:       "reviewer",
+		OperationID:   "11111111-1111-4111-8111-111111111111",
+		ActionHash:    strings.Repeat("a", 64),
+		Permission:    "approval.decide",
+		Challenge:     strings.Repeat("b", 32),
+	}
+	bound, err := authorityhttp.NewPostgresReviewerReader(reader, schema, func(ctx context.Context, tx pgx.Tx) error {
+		return verifyReviewerRoleOnConnection(ctx, tx, schema, role)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bound.VerifyReviewerPermission(ctx, "tenant-a", q); !errors.Is(err, authorityhttp.ErrReviewerPermissionDenied) {
+		t.Fatalf("empty authority should deny on attested login: %v", err)
+	}
 	if err := verifyAuthorityDatabaseRole(ctx, reader); err == nil {
 		t.Fatal("reviewer login accepted as ordinary authority role")
 	}
@@ -102,6 +122,9 @@ func TestReviewerDatabaseRoleExactAllowlist(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			exec(fmt.Sprintf(tc.change, schema, role))
 			check(t, false)
+			if err := bound.VerifyReviewerPermission(ctx, "tenant-a", q); !errors.Is(err, authorityhttp.ErrReviewerPermissionUnavailable) {
+				t.Fatalf("drifted login returned trusted permission result: %v", err)
+			}
 			exec(fmt.Sprintf(tc.restore, schema, role))
 			check(t, true)
 		})
