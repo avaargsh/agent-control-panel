@@ -347,19 +347,27 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 		reviewerURL := guardOrigin + authorityhttp.GuardReviewerPermissionPath
 		reviewerRequest := authorityhttp.GuardReviewerPermissionRequest{
 			SchemaVersion: authorityhttp.GuardReviewerPermissionSchema,
-			ActorID: admitted.PrincipalSnapshot.SubjectID, OperationID: reviewerOperationID,
-			ActionHash: reviewerActionHash, Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
+			ActorID:       admitted.PrincipalSnapshot.SubjectID, OperationID: reviewerOperationID,
+			ActionHash:    reviewerActionHash, Permission: "approval.decide", Challenge: strings.Repeat("b", 32),
 		}
 		callReviewer := func(q authorityhttp.GuardReviewerPermissionRequest, injectTenant bool, want int) {
 			t.Helper()
 			raw, err := json.Marshal(q)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, reviewerURL, bytes.NewReader(raw))
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			req.Header.Set("Content-Type", "application/json")
-			if injectTenant { req.Header.Set("X-Tenant-ID", "tenant-attacker") }
+			if injectTenant {
+				req.Header.Set("X-Tenant-ID", "tenant-attacker")
+			}
 			res, err := reviewerHTTP.Do(req)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer res.Body.Close()
 			body, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 			if err != nil || len(body) == 0 || len(body) > 4096 || res.StatusCode != want ||

@@ -49,17 +49,17 @@ func TestGuardAuthorityRequiresDedicatedListenerAndLiveReleasePublication(t *tes
 
 func TestReviewerPermissionListenerRequiresSeparateReadRole(t *testing.T) {
 	env := map[string]string{
-		"ACP_AUTHORITY_DATABASE_URL":   "postgres://authority/isolated",
-		"ACP_AUTHORITY_TLS_CERT":       "server.pem",
-		"ACP_AUTHORITY_TLS_KEY":        "server.key",
-		"ACP_AUTHORITY_CLIENT_CA":      "ca.pem",
-		"ACP_AUTHORITY_PEER_SPIFFE_ID": "spiffe://example.org/decision",
-		"ACP_AUTHORITY_TENANT":         "tenant-1",
-		"ACP_AUTHORITY_LISTEN_ADDR":    "127.0.0.1:8444",
-		"ACP_AUTHORITY_RELEASE_DIRECTORY": "/tmp/release",
-		"ACP_AUTHORITY_PUBLICATION_KEY": "/tmp/key",
+		"ACP_AUTHORITY_DATABASE_URL":         "postgres://authority/isolated",
+		"ACP_AUTHORITY_TLS_CERT":             "server.pem",
+		"ACP_AUTHORITY_TLS_KEY":              "server.key",
+		"ACP_AUTHORITY_CLIENT_CA":            "ca.pem",
+		"ACP_AUTHORITY_PEER_SPIFFE_ID":       "spiffe://example.org/decision",
+		"ACP_AUTHORITY_TENANT":               "tenant-1",
+		"ACP_AUTHORITY_LISTEN_ADDR":          "127.0.0.1:8444",
+		"ACP_AUTHORITY_RELEASE_DIRECTORY":    "/tmp/release",
+		"ACP_AUTHORITY_PUBLICATION_KEY":      "/tmp/key",
 		"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID": "spiffe://example.org/ns/guard/sa/engageguard",
-		"ACP_AUTHORITY_GUARD_LISTEN_ADDR": "127.0.0.1:8445",
+		"ACP_AUTHORITY_GUARD_LISTEN_ADDR":    "127.0.0.1:8445",
 	}
 	get := func(key string) string { return env[key] }
 	env["ACP_REVIEWER_DATABASE_URL"] = "postgres://reviewer/isolated"
