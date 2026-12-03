@@ -246,6 +246,13 @@ func verifyAuthoritySchema(ctx context.Context, pool *pgxpool.Pool) error {
 	expectedMigrations := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			// v17 is an explicit operator cutover, not a startup requirement.
+			// Goal API has not been qualified for the activated RLS catalog.
+			// Keep the exact v16 ledger count and checksums; a v17 ledger is
+			// deliberately rejected until this consumer is qualified.
+			if entry.Name() == "0017_reviewer_tenant_policy_activation.sql" {
+				continue
+			}
 			expectedMigrations = append(expectedMigrations, entry.Name())
 		}
 	}
