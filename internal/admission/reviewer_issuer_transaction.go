@@ -20,7 +20,10 @@ type ReviewerActionPreflight func(context.Context, pgx.Tx, ReviewerGrantIntent) 
 // PreflightInTransaction is an unmounted candidate, not a write permit.
 // The caller must supply the dedicated attested Writer transaction and a
 // trusted action authority. Both issuer and recipient membership reads use
-// the same serializable snapshot. No write, commit, audit receipt or role
+// the same serializable snapshot and hold row locks through transaction end.
+// The v17 SELECT-only profile cannot yet acquire those locks: it must fail
+// closed until a separately attested lock-only profile is qualified.
+// No write, commit, audit receipt or role
 // attestation is performed here. Serialization alone does not guarantee
 // real-time revocation ordering against an external authority.
 func (p *ReviewerIssuerPolicy) PreflightInTransaction(ctx context.Context, tx pgx.Tx, schema, bearer string, requested ReviewerGrantIntent, action ReviewerActionPreflight) error {
@@ -43,9 +46,8 @@ func (p *ReviewerIssuerPolicy) PreflightInTransaction(ctx context.Context, tx pg
 	q := normalizeReviewerGrantIntent(requested)
 	prefix := pgx.Identifier{schema}.Sanitize() + "."
 	var recipient bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM `+prefix+`admission_tenants t
+	err = tx.QueryRow(ctx, `
+			SELECT true FROM `+prefix+`admission_tenants t
 			JOIN `+prefix+`admission_projects p ON p.tenant_id=t.tenant_id
 			JOIN `+prefix+`admission_principals i ON i.tenant_id=t.tenant_id
 			JOIN `+prefix+`admission_memberships m ON m.tenant_id=i.tenant_id
@@ -55,8 +57,12 @@ func (p *ReviewerIssuerPolicy) PreflightInTransaction(ctx context.Context, tx pg
 			  AND t.enabled AND p.enabled AND i.enabled AND m.enabled
 			  AND m.role IN ('RUNNER','VIEWER')
 			  AND $6::timestamptz > pg_catalog.clock_timestamp()
-		)
-	`, q.TenantID, q.ProjectID, q.PrincipalID, q.ClientID, q.PolicyRevision, identityExpiry).Scan(&recipient); err != nil {
+			FOR SHARE OF t,p,i,m
+	`, q.TenantID, q.ProjectID, q.PrincipalID, q.ClientID, q.PolicyRevision, identityExpiry).Scan(&recipient)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPolicyDenied
+	}
+	if err != nil {
 		return ErrPolicyUnavailable
 	}
 	if !recipient {
