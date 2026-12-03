@@ -72,6 +72,10 @@ func verifyReviewerWriterRoleOnConnection(ctx context.Context, query authorityRo
 }
 
 func verifyBoundAuthorityRole(ctx context.Context, query authorityRoleQuery, schema, login string, required []string, writerTable string) error {
+	return verifyBoundAuthorityRoleProfile(ctx, query, schema, login, required, writerTable, false)
+}
+
+func verifyBoundAuthorityRoleProfile(ctx context.Context, query authorityRoleQuery, schema, login string, required []string, writerTable string, catalogLock bool) error {
 	if query == nil {
 		return errors.New("ACP authority database role unavailable")
 	}
@@ -197,6 +201,24 @@ SELECT COALESCE((
                            AND ca.attname <> 'revoked_at'
                            AND has_column_privilege(c.oid, ca.attnum, 'UPDATE')
                       )
+                    WHEN $5::boolean AND c.relname IN ('admission_tenants','admission_projects','admission_principals','admission_memberships')
+                    THEN
+                      NOT has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      AND NOT has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
+                      AND NOT has_any_column_privilege(c.oid, 'INSERT,REFERENCES')
+                      AND EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                        WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                          AND ca.attname='enabled'
+                          AND has_column_privilege(c.oid,ca.attnum,'UPDATE')
+                          AND NOT has_column_privilege(c.oid,ca.attnum,'UPDATE WITH GRANT OPTION')
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_attribute ca
+                        WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+                          AND ((ca.attname<>'enabled' AND has_column_privilege(c.oid,ca.attnum,'UPDATE'))
+                            OR has_column_privilege(c.oid,ca.attnum,'SELECT WITH GRANT OPTION'))
+                      )
                     ELSE
                       NOT (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE') OR has_table_privilege(c.oid, 'REFERENCES') OR has_table_privilege(c.oid, 'TRIGGER'))
                       AND NOT (has_any_column_privilege(c.oid, 'INSERT') OR has_any_column_privilege(c.oid, 'UPDATE') OR has_any_column_privilege(c.oid, 'REFERENCES'))
@@ -243,7 +265,7 @@ SELECT COALESCE((
 ), false)
 `
 	var allowed bool
-	if err := query.QueryRow(ctx, check, required, login, schema, writerTable).Scan(&allowed); err != nil {
+	if err := query.QueryRow(ctx, check, required, login, schema, writerTable, catalogLock).Scan(&allowed); err != nil {
 		return fmt.Errorf("ACP authority database role attestation query failed: %w", err)
 	}
 	if !allowed {
