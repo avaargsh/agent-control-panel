@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/avaargsh/agent-control-panel/internal/authorityhttp"
+	"github.com/jackc/pgx/v5"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -26,6 +28,7 @@ type config struct {
 	dsn, cert, key, ca, peer, tenant, address string
 	releaseDirectory, publicationKey          string
 	guardPeer, guardAddress                   string
+	reviewerDSN, reviewerSchema, reviewerLogin string
 }
 
 func readConfig(getenv func(string) string) (config, error) {
@@ -37,6 +40,9 @@ func readConfig(getenv func(string) string) (config, error) {
 		releaseDirectory: getenv("ACP_AUTHORITY_RELEASE_DIRECTORY"), publicationKey: getenv("ACP_AUTHORITY_PUBLICATION_KEY"),
 		guardPeer:    getenv("ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID"),
 		guardAddress: getenv("ACP_AUTHORITY_GUARD_LISTEN_ADDR"),
+		reviewerDSN: getenv("ACP_REVIEWER_DATABASE_URL"),
+		reviewerSchema: getenv("ACP_REVIEWER_SCHEMA"),
+		reviewerLogin: getenv("ACP_REVIEWER_LOGIN"),
 	}
 	if c.dsn == "" || c.cert == "" || c.key == "" || c.ca == "" || c.peer == "" || c.tenant == "" {
 		return config{}, errors.New("database, mTLS trust and tenant configuration required")
@@ -51,6 +57,13 @@ func readConfig(getenv func(string) string) (config, error) {
 		c.guardPeer != "" && (c.publicationKey == "" ||
 			c.guardAddress == c.address || c.guardPeer == c.peer) {
 		return config{}, errors.New("Guard requires a distinct mTLS workload listener and current release publication")
+	}
+	reviewerConfigured := c.reviewerDSN != "" || c.reviewerSchema != "" || c.reviewerLogin != ""
+	if reviewerConfigured && (c.reviewerDSN == "" || c.reviewerSchema == "" || c.reviewerLogin == "" || c.guardPeer == "" || c.guardAddress == "") {
+		return config{}, errors.New("reviewer permission requires a separate database LOGIN and the dedicated Guard mTLS listener")
+	}
+	if c.reviewerDSN != "" && (!reviewerMutationSchema.MatchString(c.reviewerSchema) || strings.HasPrefix(c.reviewerSchema, "pg_") || c.reviewerSchema == "information_schema") {
+		return config{}, errors.New("invalid reviewer database schema")
 	}
 	return c, nil
 }
@@ -80,6 +93,25 @@ func serve(ctx context.Context, c config) error {
 		return errors.New("authority database unavailable")
 	}
 	defer pool.Close()
+	var reviewerPool *pgxpool.Pool
+	if c.reviewerDSN != "" {
+		reviewerCfg, err := pgxpool.ParseConfig(c.reviewerDSN)
+		if err != nil || reviewerCfg.ConnConfig.User == "" || reviewerCfg.ConnConfig.User != c.reviewerLogin || reviewerCfg.ConnConfig.User == cfg.ConnConfig.User {
+			return errors.New("reviewer database must use its separately pinned LOGIN")
+		}
+		reviewerCfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+		reviewerCfg.ConnConfig.RuntimeParams["search_path"] = c.reviewerSchema
+		reviewerCfg.MaxConns = 4
+		reviewerPool, err = pgxpool.NewWithConfig(ctx, reviewerCfg)
+		if err != nil { return errors.New("reviewer authority database unavailable") }
+		defer reviewerPool.Close()
+		reviewerPing, cancelReviewer := context.WithTimeout(ctx, 5*time.Second)
+		err = reviewerPool.Ping(reviewerPing)
+		cancelReviewer()
+		if err != nil || verifyReviewerDatabaseRole(ctx, reviewerPool, c.reviewerSchema, c.reviewerLogin) != nil {
+			return errors.New("reviewer authority database role rejected")
+		}
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = pool.Ping(pingCtx)
 	cancel()
@@ -134,6 +166,21 @@ func serve(ctx context.Context, c config) error {
 			mux := http.NewServeMux()
 			mux.Handle(authorityhttp.GuardCapabilityPath, readOnlyGuard)
 			mux.Handle(authorityhttp.GuardProtectedWorkspacePath, protectedGuard)
+			if reviewerPool != nil {
+				reviewerReader, err := authorityhttp.NewPostgresReviewerReader(reviewerPool, c.reviewerSchema,
+					func(requestCtx context.Context, tx pgx.Tx) error {
+						return verifyReviewerRoleOnConnection(requestCtx, tx, c.reviewerSchema, c.reviewerLogin)
+					})
+				if err != nil { return errors.New("reviewer permission reader unavailable") }
+				reviewerPermission, err := authorityhttp.NewGuardReviewerPermissionHandler(
+					reviewerReader, c.guardPeer, c.tenant,
+					func(requestCtx context.Context) error {
+						return verifyReviewerDatabaseRole(requestCtx, reviewerPool, c.reviewerSchema, c.reviewerLogin)
+					},
+				)
+				if err != nil { return errors.New("reviewer permission handler unavailable") }
+				mux.Handle(authorityhttp.GuardReviewerPermissionPath, reviewerPermission)
+			}
 			guardHandler = requireAuthorityReadRole(mux, readGuard)
 		}
 	} else {
