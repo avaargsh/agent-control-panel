@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -157,6 +158,38 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 		if err := owner.QueryRow(ctx, historySQL).Scan(&historyBefore); err != nil {
 			t.Fatal(err)
 		}
+		// A failed activation must leave neither a marker nor an enabled policy.
+		exec("GRANT TRUNCATE ON " + schema + ".admission_tenants TO " + role)
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err == nil {
+			t.Fatal("activation accepted excessive Writer ACL")
+		}
+		exec("REVOKE TRUNCATE ON " + schema + ".admission_tenants FROM " + role)
+		var clean bool
+		if err := owner.QueryRow(ctx, `
+			SELECT to_regclass('reviewer_tenant_policy_activation') IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=17)
+			  AND NOT EXISTS (
+			    SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+			    WHERE n.nspname=current_schema()
+			      AND c.relname IN ('admission_tenants','admission_projects','admission_principals','admission_memberships','admission_reviewer_grants')
+			      AND (c.relrowsecurity OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid))
+			  )
+		`).Scan(&clean); err != nil || !clean {
+			t.Fatalf("failed activation left persistent partial state: %v", err)
+		}
+		if err := runpg.Migrate(ctx, owner); err != nil {
+			t.Fatalf("v16 replay after failed activation: %v", err)
+		}
+		// Existing manually installed policies must not be adopted by either
+		// migration path, even when they happen to use a valid LOGIN.
+		exec("CREATE POLICY unversioned_test ON " + schema + ".admission_tenants FOR SELECT TO " + role + " USING (true)")
+		if err := runpg.Migrate(ctx, owner); !errors.Is(err, runpg.ErrSchemaDrift) {
+			t.Fatalf("unversioned policy accepted by ordinary migration: %v", err)
+		}
+		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+			t.Fatalf("unversioned policy adopted by v17: %v", err)
+		}
+		exec("DROP POLICY unversioned_test ON " + schema + ".admission_tenants")
 		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
 			t.Fatalf("activate v17: %v", err)
 		}
@@ -194,6 +227,43 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				}
 			}
 		}()
+		// Exercise the entire migration runner, not merely the helper.
+		// Commit each mutation before replay and restore it afterwards.
+		var activationDigest, versionChecksum string
+		if err := owner.QueryRow(ctx, "SELECT binding_sha256 FROM reviewer_tenant_policy_activation").Scan(&activationDigest); err != nil {
+			t.Fatal(err)
+		}
+		if err := owner.QueryRow(ctx, "SELECT checksum FROM schema_migrations WHERE version=17").Scan(&versionChecksum); err != nil {
+			t.Fatal(err)
+		}
+		for _, probe := range []struct {
+			name    string
+			mutate  string
+			restore string
+		}{
+			{"binding digest", "UPDATE reviewer_tenant_policy_activation SET binding_sha256=repeat('f',64)", "UPDATE reviewer_tenant_policy_activation SET binding_sha256='" + activationDigest + "'"},
+			{"marker ACL", "GRANT SELECT ON reviewer_tenant_policy_activation TO " + role, "REVOKE SELECT ON reviewer_tenant_policy_activation FROM " + role},
+			{"marker column ACL", "GRANT UPDATE(binding_sha256) ON reviewer_tenant_policy_activation TO " + role, "REVOKE UPDATE(binding_sha256) ON reviewer_tenant_policy_activation FROM " + role},
+			{"migration checksum", "UPDATE schema_migrations SET checksum=repeat('f',64) WHERE version=17", "UPDATE schema_migrations SET checksum='" + versionChecksum + "' WHERE version=17"},
+			{"policy disabled", "ALTER TABLE admission_tenants DISABLE ROW LEVEL SECURITY", "ALTER TABLE admission_tenants ENABLE ROW LEVEL SECURITY"},
+		} {
+			t.Run("migration_"+probe.name, func(t *testing.T) {
+				if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := owner.Exec(ctx, probe.restore); err != nil {
+						t.Errorf("restore migration drift fixture: %v", err)
+					}
+				}()
+				if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
+					t.Fatalf("migration accepted drift or failed for unrelated reason: %v", err)
+				}
+			})
+			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); err != nil {
+				t.Fatalf("migration replay after restore: %v", err)
+			}
+		}
 		// Re-attestation must compare the installed policy semantics and the
 		// exact operator binding, rather than accepting RLS enabled alone.
 		for _, probe := range []struct {
