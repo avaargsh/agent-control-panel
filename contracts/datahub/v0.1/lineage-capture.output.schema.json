@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DataHub lineage capture candidate output v0.1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["evidence_digest"],
+  "properties": {
+    "evidence_digest": {
+      "type": "string",
+      "minLength": 71,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Opaque reference to committed metadata evidence, not an execution receipt, authorization grant or answer-release decision."
+    }
+  }
+}

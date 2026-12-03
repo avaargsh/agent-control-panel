@@ -137,6 +137,16 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      - name: Require Metadata observation real PostgreSQL and mTLS
+        shell: bash
+        run: |
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestMetadataObservationLiveCatalogMTLS$' ./cmd/acp-authority-api | tee metadata-catalog-mtls.log
+          grep -F -- '--- PASS: TestMetadataObservationLiveCatalogMTLS (' metadata-catalog-mtls.log
+          if grep -F -- '--- SKIP: TestMetadataObservationLiveCatalogMTLS' metadata-catalog-mtls.log; then
+            echo 'Metadata live catalog mTLS test skipped' >&2
+            exit 1
+          fi
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
@@ -194,5 +204,12 @@ jobs:
           grep -F -- '--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS (' guard-cancel.log
           if grep -F -- '--- SKIP: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS' guard-cancel.log; then
             echo 'Guard cancellation regression skipped' >&2
+            exit 1
+          fi
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestMetadataObservationLiveCatalogMTLS$' ./cmd/acp-authority-api | tee metadata-catalog-mtls.log
+          grep -F -- '--- PASS: TestMetadataObservationLiveCatalogMTLS (' metadata-catalog-mtls.log
+          if grep -F -- '--- SKIP: TestMetadataObservationLiveCatalogMTLS' metadata-catalog-mtls.log; then
+            echo 'Metadata live catalog mTLS test skipped' >&2
             exit 1
           fi

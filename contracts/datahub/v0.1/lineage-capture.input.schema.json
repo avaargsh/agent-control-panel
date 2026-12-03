@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DataHub lineage capture candidate input v0.1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["dataset_urn", "snapshot_digest", "candidate_digest", "enrollment_digest"],
+  "properties": {
+    "dataset_urn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^urn:li:dataset:\\(.*\\)$",
+      "not": {"pattern": "[\\u0000-\\u001f\\u007f]"},
+      "description": "An enrolled dataset selector. The executor additionally enforces the UTF-8 byte limit and printable Unicode, and independently resolves the exact dataset."
+    },
+    "snapshot_digest": {"$ref": "#/$defs/digest"},
+    "candidate_digest": {"$ref": "#/$defs/digest"},
+    "enrollment_digest": {"$ref": "#/$defs/digest"}
+  },
+  "$defs": {
+    "digest": {"type": "string", "minLength": 71, "maxLength": 71, "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}
