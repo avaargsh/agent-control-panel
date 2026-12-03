@@ -1,0 +1,127 @@
+package admission
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestReviewerIssuerTransactionPreflight(t *testing.T) {
+	dsn := os.Getenv("PGTEST_DSN")
+	if dsn == "" {
+		t.Skip("PGTEST_DSN is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	schema := fmt.Sprintf("test_reviewer_tx_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := runpg.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	for _, tenant := range []string{"tenant-a", "tenant-b"} {
+		for _, stmt := range []string{
+			"INSERT INTO admission_tenants VALUES ($1,true)",
+			"INSERT INTO admission_projects VALUES ($1,'project-a',true,'policy-1')",
+			"INSERT INTO admission_principals VALUES ($1,'https://identity.example','issuer-subject','issuer-a','issuer',true),($1,'https://identity.example','reviewer-subject','reviewer-a','reviewer',true)",
+			"INSERT INTO admission_memberships VALUES ($1,'project-a','issuer-a','issuer-client','RUNNER',true),($1,'project-a','reviewer-a','review-client','VIEWER',true)",
+		} {
+			if _, err := pool.Exec(ctx, stmt, tenant); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now := time.Now().UTC()
+	q := ReviewerGrantIntent{
+		TenantID: "tenant-a", ProjectID: "project-a", PrincipalID: "reviewer-a",
+		ClientID: "review-client", OperationID: "11111111-1111-4111-8111-111111111111",
+		ActionHash: strings.Repeat("a", 64), Permission: "approval.decide",
+		PolicyRevision: "policy-1", Command: "issue", ExpiresAt: now.Add(5 * time.Minute),
+	}
+	id := Identity{Issuer: "https://identity.example", Subject: "issuer-subject", ClientID: "issuer-client", Scope: ReviewerGrantManageScope, ExpiresAt: now.Add(10 * time.Minute)}
+	a := &issuerAuthFixture{id: id}
+	m := &issuerMembershipFixture{err: runpg.ErrCatalogUnavailable}
+	p, err := NewReviewerIssuerPolicy(a, m, now.Add(20*time.Minute), []ReviewerIssuerEntry{{
+		Issuer: id.Issuer, Subject: id.Subject, ClientID: id.ClientID, PrincipalID: "issuer-a", Intent: q,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mutate string
+		actionErr    error
+		want         error
+	}{
+		{"exact", "", nil, nil},
+		{"issuer disabled", "UPDATE admission_principals SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='issuer-a'", nil, ErrPolicyDenied},
+		{"recipient disabled", "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'", nil, ErrPolicyDenied},
+		{"recipient client missing", "DELETE FROM admission_memberships WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'", nil, ErrPolicyDenied},
+		{"policy revision changed", "UPDATE admission_projects SET policy_revision='policy-2' WHERE tenant_id='tenant-a'", nil, ErrPolicyDenied},
+		{"action not authoritative", "", ErrPolicyDenied, ErrPolicyDenied},
+		{"action unavailable", "", ErrPolicyUnavailable, ErrPolicyUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if tc.mutate != "" {
+				if _, err := tx.Exec(ctx, tc.mutate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			check := func(_ context.Context, actual pgx.Tx, got ReviewerGrantIntent) error {
+				calls++
+				if actual != tx || got != q {
+					t.Fatal("action check lost exact transaction or intent")
+				}
+				return tc.actionErr
+			}
+			err = p.PreflightInTransaction(ctx, tx, schema, "token", q, check)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v want %v", err, tc.want)
+			}
+			if (tc.mutate != "" && calls != 0) || (tc.mutate == "" && calls != 1) {
+				t.Fatalf("unexpected action checks: %d", calls)
+			}
+		})
+	}
+	if m.calls != 0 {
+		t.Fatal("transaction preflight fell back to pool membership")
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if err := p.PreflightInTransaction(ctx, tx, schema, "token", q, func(context.Context, pgx.Tx, ReviewerGrantIntent) error { return nil }); !errors.Is(err, ErrPolicyUnavailable) {
+		t.Fatalf("non-serializable preflight accepted: %v", err)
+	}
+}
