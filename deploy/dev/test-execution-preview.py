@@ -15,6 +15,42 @@ spec.loader.exec_module(preview)
 
 
 class PreviewContracts(unittest.TestCase):
+    def test_preview_allocates_distinct_ports_while_all_sockets_are_held(self):
+        real_socket = preview.socket.socket
+        allocated = []
+
+        def allocate():
+            self.assertTrue(all(sock.fileno() >= 0 for sock in allocated),
+                            "released a port before allocating the full set")
+            sock = real_socket()
+            allocated.append(sock)
+            return sock
+
+        with patch.object(preview.socket, "socket", side_effect=allocate):
+            instance = preview.Preview(Path("/unused"), None)
+        ports = (instance.pg_port, instance.temporal_port, instance.runtime_port,
+                 instance.ops_port, instance.goal_port)
+        self.assertEqual(len(allocated), 5)
+        self.assertEqual(len(set(ports)), 5)
+        self.assertTrue(all(sock.fileno() == -1 for sock in allocated))
+
+    def test_preview_releases_reserved_ports_on_allocation_failure(self):
+        real_socket = preview.socket.socket
+        allocated = []
+
+        def allocate():
+            if len(allocated) == 2:
+                raise OSError("fixture socket failure")
+            sock = real_socket()
+            allocated.append(sock)
+            return sock
+
+        with patch.object(preview.socket, "socket", side_effect=allocate):
+            with self.assertRaisesRegex(OSError, "fixture socket failure"):
+                preview.Preview(Path("/unused"), None)
+        self.assertEqual(len(allocated), 2)
+        self.assertTrue(all(sock.fileno() == -1 for sock in allocated))
+
     def test_runtime_ledger_requires_exact_v22(self):
         def ledger(versions):
             return "\n".join(json.dumps({"version": version}) for version in versions)
