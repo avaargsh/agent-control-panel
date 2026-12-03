@@ -83,6 +83,20 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		t.Fatalf("historical audit receipt replay: %+v %v", retry, err)
 	}
 	assertCounts(1, 1)
+	for _, options := range []pgx.TxOptions{
+		{IsoLevel: pgx.ReadCommitted},
+		{IsoLevel: pgx.Serializable, AccessMode: pgx.ReadOnly},
+	} {
+		wrongTx, err := writer.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, callErr := applyReviewerGrantAuditCandidate(ctx, wrongTx, schema, q, evidence)
+		_ = wrongTx.Rollback(context.Background())
+		if callErr == nil {
+			t.Fatal("historical replay bypassed transaction requirements")
+		}
+	}
 	changed := evidence
 	changed.AuthorityDigest = strings.Repeat("c", 64)
 	if _, err := apply(q, changed); err == nil {
@@ -115,6 +129,19 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		t.Fatalf("terminal receipt replay: %+v %v", replayed, err)
 	}
 	assertCounts(1, 2)
+	// The ordinary Writer ACL checks below are insufficient to protect
+	// history against accidental future privilege expansion. Require
+	// the independent append-only table boundary to reject mutation even
+	// on the owner connection. A hostile owner can still disable triggers.
+	for _, stmt := range []string{
+		"UPDATE " + rel + " SET issuer_principal='forged'",
+		"DELETE FROM " + rel,
+		"TRUNCATE " + rel,
+	} {
+		if _, err := owner.Exec(ctx, stmt); err == nil {
+			t.Errorf("owner-side audit history mutation accepted: %s", stmt)
+		}
+	}
 	for _, stmt := range []string{"UPDATE " + rel + " SET issuer_principal='forged'", "DELETE FROM " + rel, "TRUNCATE " + rel} {
 		if _, err := writer.Exec(ctx, stmt); err == nil {
 			t.Fatal("audit history mutation accepted")
