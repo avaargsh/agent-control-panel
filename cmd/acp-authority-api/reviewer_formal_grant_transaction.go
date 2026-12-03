@@ -18,6 +18,55 @@ type reviewerFormalGrantReceipt struct {
 	AuthorityDigest string
 }
 
+// errReviewerCommitNotObserved is deliberately not named "aborted": a fresh
+// read that does not see a receipt is not proof that an earlier COMMIT failed.
+var errReviewerCommitNotObserved = errors.New("reviewer commit receipt not observed; outcome remains unknown")
+
+// recoverReviewerGrantCommit resolves a lost COMMIT acknowledgement on a
+// fresh primary transaction. It requires a new authenticated preflight proof
+// and matches the stable request digest plus every persisted intent field.
+// The returned authority digest is the original committed attempt's digest.
+func recoverReviewerGrantCommit(ctx context.Context, tx pgx.Tx, schema string, proof *admission.ReviewerIssuerEvidence, requestID string, q admission.ReviewerGrantIntent) (reviewerFormalGrantReceipt, error) {
+	var zero reviewerFormalGrantReceipt
+	if ctx == nil || tx == nil || ctx.Err() != nil || proof == nil ||
+		!reviewerMutationSchema.MatchString(schema) || !reviewerMutationUUID.MatchString(requestID) {
+		return zero, admission.ErrPolicyUnavailable
+	}
+	binding, err := proof.BindAuditInTransaction(ctx, tx, schema, requestID, q)
+	if err != nil {
+		return zero, err
+	}
+	var serializable bool
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_isolation')='serializable'").Scan(&serializable); err != nil || !serializable {
+		return zero, errors.New("reviewer commit recovery requires a serializable primary transaction")
+	}
+	var expiry any
+	if q.Command == "issue" {
+		expiry = q.ExpiresAt.UTC()
+	}
+	relation := pgx.Identifier{schema, "reviewer_grant_audit"}.Sanitize()
+	var receipt reviewerFormalGrantReceipt
+	var issuer string
+	var exact bool
+	var revoked *time.Time
+	err = tx.QueryRow(ctx, "SELECT issuer_principal,request_digest,authority_digest,changed,revoked_at,(project_id=$3 AND principal_id=$4 AND client_id=$5 AND operation_id=$6::uuid AND action_hash=$7 AND permission=$8 AND policy_revision=$9 AND command=$10 AND requested_expires_at IS NOT DISTINCT FROM $11::timestamptz) FROM "+relation+" WHERE tenant_id=$1 AND request_id=$2::uuid", q.TenantID, requestID, q.ProjectID, q.PrincipalID, q.ClientID, q.OperationID, q.ActionHash, q.Permission, q.PolicyRevision, q.Command, expiry).Scan(&issuer, &receipt.RequestDigest, &receipt.AuthorityDigest, &receipt.Changed, &revoked, &exact)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return zero, errReviewerCommitNotObserved
+	}
+	if err != nil {
+		return zero, fmt.Errorf("read reviewer commit receipt: %w", err)
+	}
+	if !exact || issuer != binding.IssuerPrincipal || receipt.RequestDigest != binding.RequestDigest ||
+		!reviewerMutationDigest.MatchString(receipt.AuthorityDigest) {
+		return zero, errReviewerGrantBindingConflict
+	}
+	if revoked != nil {
+		receipt.RevokedAt = *revoked
+	}
+	receipt.Historical = true
+	return receipt, nil
+}
+
 // applyReviewerFormalGrantTransaction is an unmounted candidate. Its receipt
 // remains provisional until the caller commits the outer transaction. The
 // authority and runtime pin must be trusted service configuration, not
@@ -51,42 +100,30 @@ func applyReviewerFormalGrantTransaction(ctx context.Context, tx pgx.Tx, schema,
 	if err != nil {
 		return zero, err
 	}
-	relation := pgx.Identifier{schema, "reviewer_grant_audit"}.Sanitize()
 	var receipt reviewerFormalGrantReceipt
-	var storedIssuer string
-	var exact bool
-	var revoked *time.Time
-	var requestedExpiry any
-	if q.Command == "issue" {
-		requestedExpiry = q.ExpiresAt.UTC()
+	receipt, err = recoverReviewerGrantCommit(ctx, nested, schema, proof, requestID, q)
+	if err != nil && !errors.Is(err, errReviewerCommitNotObserved) {
+		return zero, err
 	}
-	args := []any{q.TenantID, requestID, q.ProjectID, q.PrincipalID, q.ClientID, q.OperationID, q.ActionHash, q.Permission, q.PolicyRevision, q.Command, requestedExpiry}
-	err = nested.QueryRow(ctx, "SELECT issuer_principal,request_digest,authority_digest,changed,revoked_at,(project_id=$3 AND principal_id=$4 AND client_id=$5 AND operation_id=$6::uuid AND action_hash=$7 AND permission=$8 AND policy_revision=$9 AND command=$10 AND requested_expires_at IS NOT DISTINCT FROM $11::timestamptz) FROM "+relation+" WHERE tenant_id=$1 AND request_id=$2::uuid", args...).Scan(&storedIssuer, &receipt.RequestDigest, &receipt.AuthorityDigest, &receipt.Changed, &revoked, &exact)
-	if err == nil {
-		if !exact || storedIssuer != binding.IssuerPrincipal || receipt.RequestDigest != binding.RequestDigest || !reviewerMutationDigest.MatchString(receipt.AuthorityDigest) {
-			return zero, errReviewerGrantBindingConflict
+	if errors.Is(err, errReviewerCommitNotObserved) {
+		mutation, mutationErr := applyReviewerGrantMutationCandidate(ctx, nested, schema, q)
+		if mutationErr != nil {
+			return zero, mutationErr
 		}
-		if revoked != nil {
-			receipt.RevokedAt = *revoked
-		}
-		receipt.Historical = true
-	} else if errors.Is(err, pgx.ErrNoRows) {
-		mutation, err := applyReviewerGrantMutationCandidate(ctx, nested, schema, q)
-		if err != nil {
-			return zero, err
+		var expiry any
+		if q.Command == "issue" {
+			expiry = q.ExpiresAt.UTC()
 		}
 		var revokedValue any
 		if !mutation.RevokedAt.IsZero() {
 			revokedValue = mutation.RevokedAt
 		}
-		args = append(args, binding.IssuerPrincipal, binding.AuthorityDigest, binding.RequestDigest, mutation.Changed, revokedValue)
-		_, err = nested.Exec(ctx, "INSERT INTO "+relation+" (tenant_id,request_id,project_id,principal_id,client_id,operation_id,action_hash,permission,policy_revision,command,requested_expires_at,issuer_principal,authority_digest,request_digest,changed,revoked_at) VALUES ($1,$2::uuid,$3,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", args...)
+		relation := pgx.Identifier{schema, "reviewer_grant_audit"}.Sanitize()
+		_, err = nested.Exec(ctx, "INSERT INTO "+relation+" (tenant_id,request_id,project_id,principal_id,client_id,operation_id,action_hash,permission,policy_revision,command,requested_expires_at,issuer_principal,authority_digest,request_digest,changed,revoked_at) VALUES ($1,$2::uuid,$3,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", q.TenantID, requestID, q.ProjectID, q.PrincipalID, q.ClientID, q.OperationID, q.ActionHash, q.Permission, q.PolicyRevision, q.Command, expiry, binding.IssuerPrincipal, binding.AuthorityDigest, binding.RequestDigest, mutation.Changed, revokedValue)
 		if err != nil {
 			return zero, fmt.Errorf("append formal reviewer audit: %w", err)
 		}
 		receipt = reviewerFormalGrantReceipt{Changed: mutation.Changed, RevokedAt: mutation.RevokedAt, RequestDigest: binding.RequestDigest, AuthorityDigest: binding.AuthorityDigest}
-	} else {
-		return zero, fmt.Errorf("read formal reviewer audit: %w", err)
 	}
 	if _, err := proof.BindAuditInTransaction(ctx, nested, schema, requestID, q); err != nil {
 		return zero, err
