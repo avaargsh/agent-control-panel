@@ -17,6 +17,17 @@ import (
 // future contract binds authenticated LOGIN identity to one tenant; this
 // test deliberately uses unfiltered SQL rather than trusting HTTP filters.
 func TestReviewerWriterTenantIsolationConformance(t *testing.T) {
+	testReviewerWriterTenantIsolation(t, false)
+}
+
+// Disposable, explicit per-LOGIN policies demonstrate a candidate mechanism
+// independently of the production role verifier and migration runner. They
+// are not registered migrations and must not be installed on shared catalogs.
+func TestReviewerWriterTenantRLSPrototype(t *testing.T) {
+	testReviewerWriterTenantIsolation(t, true)
+}
+
+func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 	dsn := os.Getenv("PGTEST_DSN")
 	if dsn == "" {
 		t.Skip("PGTEST_DSN is not set")
@@ -89,10 +100,60 @@ func TestReviewerWriterTenantIsolationConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	// A role name is merely a fixture label, not authenticated tenant
-	// binding. GREEN must provision an owner-controlled exact LOGIN binding.
-	if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, role); err != nil {
-		t.Fatal(err)
+	if scoped {
+		// A DBA provisions the exact role name and OID in the policy;
+		// no custom GUC, caller-provided tenant, or SECURITY DEFINER.
+		var oid uint32
+		if err := owner.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1", role).Scan(&oid); err != nil {
+			t.Fatal(err)
+		}
+		binding := fmt.Sprintf("tenant_id='tenant-a' AND session_user=%s::name AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND oid=%d::oid AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)", "'"+role+"'", oid)
+		legacy := "reviewer_legacy_" + suffix
+		exec("CREATE ROLE " + legacy + " LOGIN PASSWORD '" + password + "'")
+		defer func() {
+			_, _ = admin.Exec(context.Background(), "DROP OWNED BY "+legacy)
+			if _, err := admin.Exec(context.Background(), "DROP ROLE "+legacy); err != nil {
+				t.Error(err)
+			}
+		}()
+		exec("GRANT USAGE ON SCHEMA " + schema + " TO " + legacy)
+		// Legacy access must be explicit, never a PUBLIC allow-all policy.
+		for _, table := range tables {
+			relation := schema + "." + table
+			exec("ALTER TABLE " + relation + " ENABLE ROW LEVEL SECURITY")
+			exec("CREATE POLICY reviewer_scope ON " + relation + " FOR ALL TO " + role + " USING (" + binding + ") WITH CHECK (" + binding + ")")
+			defer admin.Exec(context.Background(), "DROP POLICY reviewer_scope ON "+relation)
+			if table != "admission_reviewer_grants" {
+				exec("GRANT SELECT ON " + relation + " TO " + legacy)
+				exec("CREATE POLICY legacy_read ON " + relation + " FOR SELECT TO " + legacy + " USING (true)")
+				defer admin.Exec(context.Background(), "DROP POLICY legacy_read ON "+relation)
+			}
+		}
+		legacyCfg := cfg.Copy()
+		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
+		legacyPool, err := pgxpool.NewWithConfig(ctx, legacyCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer legacyPool.Close()
+		for _, table := range tables[:4] {
+			var count int
+			if err := legacyPool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 2 {
+				t.Fatalf("explicit legacy catalog access changed: table=%s count=%d err=%v", table, count, err)
+			}
+		}
+		if _, err := legacyPool.Exec(ctx, "SELECT * FROM admission_reviewer_grants"); err == nil {
+			t.Fatal("legacy catalog role gained reviewer grant access")
+		}
+		if _, err := writer.Exec(ctx, "SET ROLE "+legacy); err == nil {
+			t.Fatal("reviewer writer acquired legacy identity")
+		}
+	} else {
+		// A role name is merely a fixture label, not authenticated tenant
+		// binding. GREEN must provision an owner-controlled exact LOGIN binding.
+		if err := verifyReviewerWriterDatabaseRole(ctx, writer, schema, role); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, table := range tables {
 		t.Run("raw_read_"+table, func(t *testing.T) {
@@ -103,6 +164,17 @@ func TestReviewerWriterTenantIsolationConformance(t *testing.T) {
 			}
 			if own != 1 || foreign != 0 {
 				t.Fatalf("tenant scope broken: own=%d foreign=%d", own, foreign)
+			}
+		})
+	}
+	if scoped {
+		t.Run("own_insert_and_revoke", func(t *testing.T) {
+			if _, err := writer.Exec(ctx, "INSERT INTO admission_reviewer_grants VALUES ('tenant-a','project','principal','client','33333333-3333-4333-8333-333333333333',repeat('c',64),'approval.decide','policy',clock_timestamp()+interval '5 minutes',NULL)"); err != nil {
+				t.Fatal(err)
+			}
+			tag, err := writer.Exec(ctx, "UPDATE admission_reviewer_grants SET revoked_at=clock_timestamp() WHERE operation_id='33333333-3333-4333-8333-333333333333'")
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("own revoke not accepted: %v", err)
 			}
 		})
 	}
