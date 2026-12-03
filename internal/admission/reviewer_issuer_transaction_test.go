@@ -11,6 +11,7 @@ import (
 
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -156,6 +157,42 @@ func TestReviewerIssuerTransactionPreflight(t *testing.T) {
 			}
 		})
 	}
+	t.Run("catalog_change_waits_for_preflight_transaction", func(t *testing.T) {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if err := p.PreflightInTransaction(ctx, tx, schema, "token", q, func(context.Context, pgx.Tx, ReviewerGrantIntent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		other, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Rollback(context.Background())
+		if _, err := other.Exec(ctx, "SET LOCAL lock_timeout='200ms'"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = other.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'")
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("recipient mutation did not encounter held row lock: %v", err)
+		}
+		if err := other.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tag, err := pool.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'")
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mutation after release failed: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE admission_memberships SET enabled=true WHERE tenant_id='tenant-a' AND principal_id='reviewer-a'"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if m.calls != 0 {
 		t.Fatal("transaction preflight fell back to pool membership")
 	}
