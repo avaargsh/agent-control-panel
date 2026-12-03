@@ -39,8 +39,16 @@ func ensureReviewerPolicyActivation(ctx context.Context, tx pgx.Tx, applied bool
 			      AND c.relname IN ('admission_tenants','admission_projects','admission_principals','admission_memberships','admission_reviewer_grants')
 			      AND (c.relrowsecurity OR c.relforcerowsecurity OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid))
 			  )
-		`).Scan(&clean); err != nil || !clean {
-			return fmt.Errorf("%w: unversioned reviewer tenant policy: %v", ErrSchemaDrift, err)
+		`).Scan(&clean); err != nil {
+			return fmt.Errorf("%w: inspect unversioned reviewer tenant policy: %v", ErrSchemaDrift, err)
+		}
+		if !clean {
+			// Native Goal preview already installs its own restricted v16
+			// catalog profile. Only ordinary v16 replay may recognize that
+			// exact profile; v17 activation must still reject it.
+			if len(bindings) != 0 || verifyLegacyGoalCatalogPolicies(ctx, tx) != nil {
+				return fmt.Errorf("%w: unversioned reviewer tenant policy", ErrSchemaDrift)
+			}
 		}
 		if len(bindings) == 0 {
 			return nil
