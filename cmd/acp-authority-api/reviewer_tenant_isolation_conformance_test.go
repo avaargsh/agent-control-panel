@@ -682,6 +682,33 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					t.Fatalf("restored runtime profile rejected: %v", err)
 				}
 			}
+			// ACL and RLS alone do not protect the terminal grant history
+			// if the v16 trigger authority has been changed by maintenance.
+			for _, probe := range []struct {
+				name, mutate, restore string
+			}{
+				{"disabled_row_guard", "ALTER TABLE admission_reviewer_grants DISABLE TRIGGER reviewer_grant_row_guard", "ALTER TABLE admission_reviewer_grants ENABLE ALWAYS TRIGGER reviewer_grant_row_guard"},
+				{"replica_only_guard", "ALTER TABLE admission_reviewer_grants ENABLE REPLICA TRIGGER reviewer_grant_truncate_guard", "ALTER TABLE admission_reviewer_grants ENABLE ALWAYS TRIGGER reviewer_grant_truncate_guard"},
+				{"unsafe_search_path", "ALTER FUNCTION guard_reviewer_grant_mutation() SET search_path TO public", "ALTER FUNCTION guard_reviewer_grant_mutation() SET search_path TO pg_catalog"},
+				{"callable_guard", "GRANT EXECUTE ON FUNCTION guard_reviewer_grant_mutation() TO " + role, "REVOKE EXECUTE ON FUNCTION guard_reviewer_grant_mutation() FROM " + role},
+			} {
+				t.Run("runtime_terminal_"+probe.name, func(t *testing.T) {
+					if _, err := owner.Exec(ctx, probe.mutate); err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if _, err := owner.Exec(ctx, probe.restore); err != nil {
+							t.Errorf("restore terminal authority: %v", err)
+						}
+					}()
+					if err := attest(role, oid, expected); err == nil {
+						t.Fatal("drifted terminal grant authority accepted")
+					}
+				})
+				if err := attest(role, oid, expected); err != nil {
+					t.Fatalf("restored terminal authority rejected: %v", err)
+				}
+			}
 			// Prove activated permissions still provide the intended
 			// non-owner behavior, not just a successful migration receipt.
 			live, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
