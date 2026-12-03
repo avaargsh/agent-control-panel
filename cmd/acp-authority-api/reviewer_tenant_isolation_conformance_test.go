@@ -116,6 +116,36 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			{Login: role, RoleOID: oid, Tenant: "tenant-a", Writer: true},
 			{Login: legacy, RoleOID: legacyOID, Tenant: "tenant-b", CatalogOnly: true},
 		}
+		for _, probe := range []struct {
+			name    string
+			prepare string
+			stale   bool
+		}{
+			{"stale role OID", "", true},
+			{"unexpected PUBLIC ACL", "GRANT SELECT ON admission_tenants TO PUBLIC", false},
+			{"catalog-only grant ACL", "GRANT SELECT ON admission_reviewer_grants TO " + legacy, false},
+			{"existing policy", "CREATE POLICY unexpected ON admission_tenants USING (true)", false},
+		} {
+			t.Run(probe.name, func(t *testing.T) {
+				probeTx, err := owner.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probeTx.Rollback(context.Background())
+				if probe.prepare != "" {
+					if _, err := probeTx.Exec(ctx, probe.prepare); err != nil {
+						t.Fatal(err)
+					}
+				}
+				candidate := append([]runpg.ReviewerTenantPolicyBinding(nil), bindings...)
+				if probe.stale {
+					candidate[0].RoleOID++
+				}
+				if err := runpg.InstallReviewerTenantPolicyCandidate(ctx, probeTx, schema, candidate); err == nil {
+					t.Fatal("unsafe policy installation accepted")
+				}
+			})
+		}
 		tx, err := owner.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
