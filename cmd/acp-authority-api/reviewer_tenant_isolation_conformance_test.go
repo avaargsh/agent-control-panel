@@ -727,6 +727,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if _, err := writer.Exec(ctx, "UPDATE admission_tenants SET enabled=false WHERE tenant_id='tenant-a'"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 				t.Fatalf("activated profile permits catalog mutation: %v", err)
 			}
+			t.Run("grant_mutation_storage_candidate", func(t *testing.T) {
+				testReviewerGrantMutationStorage(t, ctx, writer, owner, schema, role, oid, expected)
+			})
 		})
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
@@ -761,8 +764,14 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			if err := writer.QueryRow(ctx, query).Scan(&own, &foreign); err != nil {
 				t.Fatal(err)
 			}
-			if own != 1 || foreign != 0 {
-				t.Fatalf("tenant scope broken: own=%d foreign=%d", own, foreign)
+			wantOwn := 1
+			if scoped && table == "admission_reviewer_grants" {
+				// One additional immutable, terminal grant from the v18
+				// storage conformance test remains in the disposable schema.
+				wantOwn++
+			}
+			if own != wantOwn || foreign != 0 {
+				t.Fatalf("tenant scope broken: own=%d want=%d foreign=%d", own, wantOwn, foreign)
 			}
 		})
 	}
