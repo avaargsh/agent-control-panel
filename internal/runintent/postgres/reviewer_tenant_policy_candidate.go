@@ -35,6 +35,7 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 	seen := map[string]bool{}
 	all := make([]uint32, 0, len(bindings))
 	review := make([]uint32, 0, len(bindings))
+	writers := make([]uint32, 0, len(bindings))
 	for _, b := range bindings {
 		if !reviewerPolicyName.MatchString(b.Login) || !reviewerPolicyTenant.MatchString(b.Tenant) || b.RoleOID == 0 || seen[b.Login] || (b.CatalogOnly && b.Writer) {
 			return errors.New("invalid or duplicate reviewer LOGIN binding")
@@ -43,6 +44,9 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 		all = append(all, b.RoleOID)
 		if !b.CatalogOnly {
 			review = append(review, b.RoleOID)
+		}
+		if b.Writer {
+			writers = append(writers, b.RoleOID)
 		}
 		var safe bool
 		if err := tx.QueryRow(ctx, `
@@ -64,8 +68,10 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 	}
 	for i, relation := range relations {
 		allowed := all
+		allowedWriters := []uint32{}
 		if i == len(relations)-1 {
 			allowed = review
+			allowedWriters = writers
 		}
 		var safe bool
 		if err := tx.QueryRow(ctx, `
@@ -79,16 +85,37 @@ func InstallReviewerTenantPolicyCandidate(ctx context.Context, tx pgx.Tx, schema
 			    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid)
 			    AND NOT EXISTS (
 			      SELECT 1 FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) acl
-			       WHERE acl.grantee<>c.relowner AND NOT (acl.grantee=ANY($3::oid[]))
+			       WHERE acl.grantee<>c.relowner AND (
+			         NOT (acl.grantee=ANY($3::oid[])) OR acl.is_grantable
+			         OR NOT (acl.privilege_type='SELECT' OR
+			                 (acl.privilege_type='INSERT' AND acl.grantee=ANY($4::oid[])))
+			       )
 			    )
 			    AND NOT EXISTS (
 			      SELECT 1 FROM pg_catalog.pg_attribute a
 			      CROSS JOIN LATERAL pg_catalog.aclexplode(CASE WHEN pg_catalog.array_ndims(a.attacl)=1 THEN a.attacl ELSE NULL::pg_catalog.aclitem[] END) acl
 			      WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-			        AND acl.grantee<>c.relowner AND NOT (acl.grantee=ANY($3::oid[]))
+			        AND acl.grantee<>c.relowner AND (
+			          NOT (acl.grantee=ANY($4::oid[])) OR acl.is_grantable
+			          OR a.attname<>'revoked_at' OR acl.privilege_type<>'UPDATE'
+			        )
+			    )
+			    AND NOT EXISTS (
+			      SELECT 1 FROM pg_catalog.unnest($3::oid[]) AS login(oid)
+			       WHERE NOT pg_catalog.has_table_privilege(login.oid,c.oid,'SELECT')
+			    )
+			    AND NOT EXISTS (
+			      SELECT 1 FROM pg_catalog.unnest($4::oid[]) AS login(oid)
+			       WHERE NOT pg_catalog.has_table_privilege(login.oid,c.oid,'INSERT')
+			          OR NOT EXISTS (
+			            SELECT 1 FROM pg_catalog.pg_attribute a
+			             WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+			               AND a.attname='revoked_at'
+			               AND pg_catalog.has_column_privilege(login.oid,c.oid,a.attnum,'UPDATE')
+			          )
 			    )
 			)
-		`, schema, tables[i], allowed).Scan(&safe); err != nil || !safe {
+		`, schema, tables[i], allowed, allowedWriters).Scan(&safe); err != nil || !safe {
 			return fmt.Errorf("reviewer policy preflight rejected %s: %v", relation, err)
 		}
 	}
