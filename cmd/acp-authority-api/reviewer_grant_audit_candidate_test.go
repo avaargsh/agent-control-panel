@@ -83,6 +83,20 @@ func testReviewerGrantAuditCandidate(t *testing.T, ctx context.Context, writer, 
 		t.Fatalf("historical audit receipt replay: %+v %v", retry, err)
 	}
 	assertCounts(1, 1)
+	for _, options := range []pgx.TxOptions{
+		{IsoLevel: pgx.ReadCommitted},
+		{IsoLevel: pgx.Serializable, AccessMode: pgx.ReadOnly},
+	} {
+		wrongTx, err := writer.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, callErr := applyReviewerGrantAuditCandidate(ctx, wrongTx, schema, q, evidence)
+		_ = wrongTx.Rollback(context.Background())
+		if callErr == nil {
+			t.Fatal("historical replay bypassed transaction requirements")
+		}
+	}
 	changed := evidence
 	changed.AuthorityDigest = strings.Repeat("c", 64)
 	if _, err := apply(q, changed); err == nil {

@@ -95,6 +95,10 @@ func applyReviewerGrantAuditCandidate(ctx context.Context, tx pgx.Tx, schema str
 		!reviewerMutationDigest.MatchString(e.AuthorityDigest) || e.IssuerPrincipal == q.PrincipalID {
 		return out, errors.New("invalid reviewer audit evidence")
 	}
+	var serializable bool
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_isolation')='serializable' AND pg_catalog.current_setting('transaction_read_only')='off'").Scan(&serializable); err != nil || !serializable {
+		return out, errors.New("reviewer audit operation requires a writable serializable transaction")
+	}
 	q.ExpiresAt = q.ExpiresAt.UTC()
 	raw, err := json.Marshal(struct {
 		Intent   admission.ReviewerGrantIntent
