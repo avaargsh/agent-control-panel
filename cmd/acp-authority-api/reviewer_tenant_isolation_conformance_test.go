@@ -857,6 +857,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					t.Run("v20_runtime_attestation", func(t *testing.T) {
 						testReviewerV20RuntimeAttestation(t, ctx, owner, writer, schema, role, oid)
 					})
+					t.Run("v20_grant_audit_transaction", func(t *testing.T) {
+						testReviewerFormalGrantTransaction(t, ctx, owner, writer, schema, role, oid)
+					})
 				})
 			})
 		})
@@ -895,9 +898,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			}
 			wantOwn := 1
 			if scoped && table == "admission_reviewer_grants" {
-				// Two additional immutable, terminal grants from v18
-				// storage and audit tests remain in the disposable schema.
-				wantOwn += 2
+				// Three additional immutable, terminal grants from the
+				// storage, audit and formal transaction tests remain.
+				wantOwn += 3
 			}
 			if own != wantOwn || foreign != 0 {
 				t.Fatalf("tenant scope broken: own=%d want=%d foreign=%d", own, wantOwn, foreign)
