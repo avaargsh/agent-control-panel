@@ -194,9 +194,8 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 				return
 			}
 			defer admin.Close(cleanupCtx)
-			if _, err := admin.Exec(cleanupCtx, "DELETE FROM admission_reviewer_grants WHERE tenant_id=$1 AND operation_id=$2::uuid", ref.TenantID, reviewerOperationID); err != nil {
-				t.Error("could not remove reviewer fixture grant")
-			}
+			// Reviewer grants are intentionally immutable; the isolated
+			// Golden Path database is discarded after this workflow.
 			if _, err := admin.Exec(cleanupCtx, "DROP OWNED BY "+reviewerQuoted); err != nil {
 				t.Error("could not release isolated reviewer role grants")
 			}
