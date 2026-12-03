@@ -88,6 +88,7 @@ jobs:
           bash -n scripts/demo.sh
           docker compose -f compose.demo.yaml config --quiet
           bash scripts/demo.sh > "$RUNNER_TEMP/sandbox-demo.log"
+          grep -q 'SANDBOX_OCI_INSPECTOR_PASS' "$RUNNER_TEMP/sandbox-demo.log"
           grep -q 'SANDBOX_DEMO_PASS' "$RUNNER_TEMP/sandbox-demo.log"
           grep -q 'UNATTESTED_DB_SNAPSHOT' "$RUNNER_TEMP/sandbox-demo.log"
           grep -q 'Dispatch: DENIED' "$RUNNER_TEMP/sandbox-demo.log"
@@ -100,6 +101,12 @@ jobs:
             echo 'Demo left a Docker network' >&2
             exit 1
           fi
+      - name: Fixed synthetic OCI cgroup enforcement (non-dispatch)
+        working-directory: services/sandbox-journal
+        timeout-minutes: 4
+        run: |
+          bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
       - name: Smoke sandboxctl against isolated PostgreSQL (read-only)
         working-directory: services/sandbox-journal
         run: |

@@ -21,7 +21,13 @@ fi
 
 # A unique Compose project and immediate down -v keep test data isolated.
 project="acp-sandbox-demo-$$"
-compose=(docker compose -f "$root/compose.demo.yaml" -p "$project")
+secret_dir="$(mktemp -d)"
+export SANDBOX_DEMO_READ_DSN_FILE="$secret_dir/reader"
+# The demo credential is intentionally public; keep the parent directory
+# private and let the non-root inspector read ONLY this mounted demo file.
+printf '%s\n' 'postgres://sandbox_demo_reader:demo-reader-only@db:5432/sandbox_demo?sslmode=disable' > "$SANDBOX_DEMO_READ_DSN_FILE"
+chmod 0444 "$SANDBOX_DEMO_READ_DSN_FILE"
+compose=(docker compose -f "$root/compose.demo.yaml" -f "$root/compose.inspector.yaml" -p "$project")
 cleanup() {
   original=$?
   trap - EXIT
@@ -29,10 +35,13 @@ cleanup() {
     echo "SANDBOX_DEMO_CLEANUP_FAILED: inspect disposable Compose resources for project $project" >&2
     if (( original == 0 )); then original=4; fi
   fi
+  rm -f -- "$SANDBOX_DEMO_READ_DSN_FILE"
+  rmdir -- "$secret_dir"
   exit "$original"
 }
 trap cleanup EXIT
 
+"${compose[@]}" config --quiet
 echo "Starting disposable, loopback-only PostgreSQL demo (never production)..."
 "${compose[@]}" up -d --wait db
 
@@ -62,11 +71,27 @@ if "${compose[@]}" exec -T -e PGPASSWORD=demo-reader-only db \
   echo "DEMO_ASSERTION_FAILED: database reader has write privileges" >&2
   exit 1
 fi
-SANDBOX_JOURNAL_READ_DSN="$dsn" go test -count=1 -v -run '^TestSandboxctlRealScopedReaderFixture$' ./cmd/sandboxctl
-json="$(SANDBOX_JOURNAL_READ_DSN="$dsn" go run ./cmd/sandboxctl inspect \
+SANDBOX_JOURNAL_READ_DSN_FILE= SANDBOX_JOURNAL_READ_DSN="$dsn" go test -count=1 -v -run '^TestSandboxctlRealScopedReaderFixture$' ./cmd/sandboxctl
+# Build and run the actual static inspector image, not a host go run proxy.
+"${compose[@]}" build inspector >&2
+container="$project-inspector"
+json="$("${compose[@]}" run --name "$container" --no-deps -T inspector inspect \
   --tenant sandboxctl-smoke --lease-intent lease-smoke-1 \
   --sandbox-uid sandbox-smoke-1 --command-id command-smoke-1 --format json)"
-text_report="$(SANDBOX_JOURNAL_READ_DSN="$dsn" go run ./cmd/sandboxctl inspect \
+# Inspect the container that actually completed the query. These checks
+# verify its runtime configuration, not cgroup stress or provider isolation.
+profile="$(docker inspect --format '{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}|{{.HostConfig.PidsLimit}}|{{.State.ExitCode}}' "$container")"
+if [[ "$profile" != '65532:65532|true|["ALL"]|["no-new-privileges:true"]|500000000|134217728|64|0' ]]; then
+  echo "DEMO_ASSERTION_FAILED: inspector OCI runtime profile differs" >&2
+  exit 1
+fi
+if [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/run/secrets/sandbox_reader"}}{{.RW}}{{end}}{{end}}' "$container")" != false ||
+      "$(docker network inspect --format '{{.Internal}}' "${project}_inspector_db")" != true ]]; then
+  echo "DEMO_ASSERTION_FAILED: read-only secret mount or internal network missing" >&2
+  exit 1
+fi
+docker rm "$container" >/dev/null
+text_report="$("${compose[@]}" run --rm --no-deps -T inspector inspect \
   --tenant sandboxctl-smoke --lease-intent lease-smoke-1 --format text)"
 
 # Behavioral assertions against real ephemeral PostgreSQL rows.
@@ -89,12 +114,25 @@ if [[ "$text_report" != *"Dispatch: DENIED"* || "$text_report" != *"Release: UNV
   exit 1
 fi
 # Unknown lease must fail closed.
-if SANDBOX_JOURNAL_READ_DSN="$dsn" go run ./cmd/sandboxctl inspect \
+if "${compose[@]}" run --rm --no-deps -T inspector inspect \
   --tenant sandboxctl-smoke --lease-intent missing-lease --format json >/dev/null 2>&1; then
   echo "DEMO_ASSERTION_FAILED: missing lease incorrectly accepted" >&2
   exit 1
 fi
 
+# Do not fall back to the environment credential when the file is configured.
+# Capture the error; a generic source failure and no echoed sentinel are required.
+set +e
+conflict="$("${compose[@]}" run --rm --no-deps -T -e SANDBOX_JOURNAL_READ_DSN=credential-conflict-sentinel \
+  inspector inspect --tenant sandboxctl-smoke --lease-intent lease-smoke-1 --format json 2>&1)"
+conflict_code=$?
+set -e
+if [[ "$conflict_code" != 3 || "$conflict" != *'READ_SOURCE_UNAVAILABLE'* ||
+      "$conflict" == *'credential-conflict-sentinel'* || "$conflict" == *'UNATTESTED_DB_SNAPSHOT'* ]]; then
+  echo "DEMO_ASSERTION_FAILED: conflicting credential sources accepted or leaked" >&2
+  exit 1
+fi
+printf '%s\n' "SANDBOX_OCI_INSPECTOR_PASS: actual read-only container query and configured runtime limits"
 printf '%s\n' "=== Safe Sandbox inspection (unattested, read-only) ==="
 printf '%s\n' "$json" "$text_report"
 printf '%s\n' "SANDBOX_DEMO_PASS: no dispatch, retry, success or release authority"
