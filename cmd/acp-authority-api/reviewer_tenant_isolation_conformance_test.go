@@ -730,6 +730,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Run("grant_mutation_storage_candidate", func(t *testing.T) {
 				testReviewerGrantMutationStorage(t, ctx, writer, owner, schema, role, oid, expected)
 			})
+			t.Run("grant_audit_atomic_candidate", func(t *testing.T) {
+				testReviewerGrantAuditCandidate(t, ctx, writer, owner, schema, role, oid)
+			})
 		})
 		legacyCfg := cfg.Copy()
 		legacyCfg.ConnConfig.User, legacyCfg.ConnConfig.Password = legacy, password
@@ -766,9 +769,9 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			}
 			wantOwn := 1
 			if scoped && table == "admission_reviewer_grants" {
-				// One additional immutable, terminal grant from the v18
-				// storage conformance test remains in the disposable schema.
-				wantOwn++
+				// Two additional immutable, terminal grants from v18
+				// storage and audit tests remain in the disposable schema.
+				wantOwn += 2
 			}
 			if own != wantOwn || foreign != 0 {
 				t.Fatalf("tenant scope broken: own=%d want=%d foreign=%d", own, wantOwn, foreign)
