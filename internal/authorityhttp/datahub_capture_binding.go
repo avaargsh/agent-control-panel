@@ -2,15 +2,35 @@ package authorityhttp
 
 import (
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var dataHubResourcePattern = regexp.MustCompile(`^datahub-source\.[0-9a-f]{64}$`)
 var dataHubBindingPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-type dataHubCaptureScope struct {
-	ResourceRef      string `json:"resource_ref"`
+// Match Data Agent capture_scope and Guard metadata arguments exactly.
+type dataHubCaptureArguments struct {
+	DatasetURN       string `json:"dataset_urn"`
+	SnapshotDigest   string `json:"snapshot_digest"`
+	CandidateDigest  string `json:"candidate_digest"`
 	EnrollmentDigest string `json:"enrollment_digest"`
+}
+
+type dataHubCaptureScope struct {
+	ResourceRef string                  `json:"resource_ref"`
+	Arguments   dataHubCaptureArguments `json:"arguments"`
+}
+
+func (s dataHubCaptureScope) valid() bool {
+	a := s.Arguments
+	return dataHubResourcePattern.MatchString(s.ResourceRef) &&
+		digestPattern.MatchString(a.SnapshotDigest) && digestPattern.MatchString(a.CandidateDigest) &&
+		digestPattern.MatchString(a.EnrollmentDigest) && len(a.DatasetURN) <= 2048 && utf8.ValidString(a.DatasetURN) &&
+		strings.HasPrefix(a.DatasetURN, "urn:li:dataset:(") && strings.HasSuffix(a.DatasetURN, ")") &&
+		strings.IndexFunc(a.DatasetURN, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
 
 type dataHubCaptureIntent struct {
@@ -39,12 +59,13 @@ type dataHubCaptureRelease struct {
 // the same trusted ACP query; expectedRun, scope and binding must be resolved
 // independently from current authority. ref must come from the pinned schema
 // constructor, never from the release. No live source or approval is checked
-// here; dataset-level arguments and execution fences remain separate gates.
+// here; exact dataset arguments are bound but live dataset authorization and
+// execution fences remain separate gates.
 func checkDataHubCandidateBinding(a Snapshot, originalInput, releaseBytes []byte, expectedRun string, scope dataHubCaptureScope, ref CapabilityRef, binding string, now time.Time) error {
 	if now.IsZero() || a.SchemaVersion != "acp.run-authority.v1" ||
 		!idPattern.MatchString(a.RunID) || a.RunID != expectedRun || !idPattern.MatchString(a.RunIntentID) ||
 		!digestPattern.MatchString(a.RequestDigest) || a.ActorID != a.SubjectID ||
-		!dataHubResourcePattern.MatchString(scope.ResourceRef) || !digestPattern.MatchString(scope.EnrollmentDigest) ||
+		!scope.valid() ||
 		!dataHubBindingPattern.MatchString(binding) || len(releaseBytes) > maxReleaseBytes ||
 		a.ConfigDigest != "sha256:"+sha256Hex(releaseBytes) {
 		return ErrPublicationDenied

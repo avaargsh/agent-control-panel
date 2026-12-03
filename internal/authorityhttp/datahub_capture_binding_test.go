@@ -15,7 +15,7 @@ func TestDataHubCandidateBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := Snapshot{SchemaVersion: "acp.run-authority.v1", TenantID: "tenant-1", ProjectID: "project-1", RunID: "22222222-2222-4222-8222-222222222222", RunIntentID: "11111111-1111-4111-8111-111111111111", RequestDigest: "sha256:" + strings.Repeat("a", 64), AgentID: "agent-1", AgentReleaseID: "release-1", SessionID: "session-1", PrincipalID: "principal-1", SubjectID: "subject-1", ActorID: "subject-1", PolicyRevision: "policy-1"}
-	scope := dataHubCaptureScope{ResourceRef: "datahub-source." + strings.Repeat("b", 64), EnrollmentDigest: "sha256:" + strings.Repeat("c", 64)}
+	scope := dataHubCaptureScope{ResourceRef: "datahub-source." + strings.Repeat("b", 64), Arguments: dataHubCaptureArguments{DatasetURN: "urn:li:dataset:(urn:li:dataPlatform:postgres,finance.销售,PROD)", SnapshotDigest: "sha256:" + strings.Repeat("1", 64), CandidateDigest: "sha256:" + strings.Repeat("2", 64), EnrollmentDigest: "sha256:" + strings.Repeat("c", 64)}}
 	r := dataHubCaptureRelease{SchemaVersion: "acp.protected-metadata-candidate.v1", TenantID: a.TenantID, ProjectID: a.ProjectID, AgentID: a.AgentID, AgentReleaseID: a.AgentReleaseID, PolicyRevision: a.PolicyRevision, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Scope: scope, Capability: ref, ApprovalRequired: true, ToolBindingDigest: strings.Repeat("d", 64), Audience: "data-agent"}
 	in := dataHubCaptureIntent{Objective: "datahub_lineage_capture", Scope: scope}
 	raw, _ := json.Marshal(r)
@@ -47,10 +47,19 @@ func TestDataHubCandidateBinding(t *testing.T) {
 			a.PolicyRevision = "other"
 		}},
 		{"stale enrollment", func(_ *Snapshot, _ *dataHubCaptureRelease, _ *dataHubCaptureIntent, s *dataHubCaptureScope, _ *string) {
-			s.EnrollmentDigest = "sha256:" + strings.Repeat("e", 64)
+			s.Arguments.EnrollmentDigest = "sha256:" + strings.Repeat("e", 64)
 		}},
 		{"wrong resource", func(_ *Snapshot, _ *dataHubCaptureRelease, i *dataHubCaptureIntent, _ *dataHubCaptureScope, _ *string) {
 			i.Scope.ResourceRef = "datahub-source." + strings.Repeat("e", 64)
+		}},
+		{"changed dataset", func(_ *Snapshot, _ *dataHubCaptureRelease, _ *dataHubCaptureIntent, s *dataHubCaptureScope, _ *string) {
+			s.Arguments.DatasetURN = "urn:li:dataset:(urn:li:dataPlatform:postgres,finance.cost,PROD)"
+		}},
+		{"changed snapshot", func(_ *Snapshot, _ *dataHubCaptureRelease, _ *dataHubCaptureIntent, s *dataHubCaptureScope, _ *string) {
+			s.Arguments.SnapshotDigest = "sha256:" + strings.Repeat("e", 64)
+		}},
+		{"changed candidate", func(_ *Snapshot, _ *dataHubCaptureRelease, _ *dataHubCaptureIntent, s *dataHubCaptureScope, _ *string) {
+			s.Arguments.CandidateDigest = "sha256:" + strings.Repeat("e", 64)
 		}},
 		{"wrong binding", func(_ *Snapshot, _ *dataHubCaptureRelease, _ *dataHubCaptureIntent, _ *dataHubCaptureScope, b *string) {
 			*b = strings.Repeat("e", 64)
@@ -78,6 +87,25 @@ func TestDataHubCandidateBinding(t *testing.T) {
 				t.Fatalf("accepted mismatch: %v", err)
 			}
 		})
+	}
+	// Even agreement among all three objects is insufficient for malformed scope.
+	for _, bad := range []dataHubCaptureArguments{
+		{EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: "urn:li:dataset:(bad\nname)", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: "urn:li:dataset:(" + strings.Repeat("界", 683) + ")", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: "not-a-urn", SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: scope.Arguments.DatasetURN, SnapshotDigest: "sha256:" + strings.Repeat("A", 64), CandidateDigest: scope.Arguments.CandidateDigest, EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+		{DatasetURN: scope.Arguments.DatasetURN, SnapshotDigest: scope.Arguments.SnapshotDigest, CandidateDigest: "", EnrollmentDigest: scope.Arguments.EnrollmentDigest},
+	} {
+		ss, rr, ii, aa := scope, r, in, a
+		ss.Arguments = bad
+		rr.Scope, ii.Scope = ss, ss
+		rb, _ := json.Marshal(rr)
+		ib, _ := json.Marshal(ii)
+		aa.ConfigDigest = "sha256:" + sha256Hex(rb)
+		if err := checkDataHubCandidateBinding(aa, ib, rb, a.RunID, ss, ref, r.ToolBindingDigest, now); !errors.Is(err, ErrPublicationDenied) {
+			t.Fatal("accepted malformed matching scope")
+		}
 	}
 	if err := checkDataHubCandidateBinding(a, input, append(raw, ' '), a.RunID, scope, ref, r.ToolBindingDigest, now); !errors.Is(err, ErrPublicationDenied) {
 		t.Fatal("accepted altered release bytes")
