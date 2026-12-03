@@ -181,7 +181,12 @@ SELECT COALESCE((
                       AND NOT has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
                       AND NOT EXISTS (
                         SELECT 1 FROM pg_catalog.pg_attribute ca
-                        CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(ca.attacl, '{}'::pg_catalog.aclitem[])) acl
+                        -- A NULL or zero-dimensional empty column ACL has
+                        -- no explicit entries. aclexplode('{}') raises 22023.
+                        CROSS JOIN LATERAL pg_catalog.aclexplode(
+                          CASE WHEN pg_catalog.array_ndims(ca.attacl)=1
+                               THEN ca.attacl ELSE NULL::pg_catalog.aclitem[] END
+                        ) acl
                          WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
                            AND acl.grantee IN (0::oid, a.oid)
                            AND acl.privilege_type IN ('INSERT','REFERENCES')
