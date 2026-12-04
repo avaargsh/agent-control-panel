@@ -24,7 +24,9 @@ func newApprovalReviewerClient(caPath, certPath, keyPath, reviewer, server strin
 		return nil, nil, err
 	}
 	keyPEM, err := readReviewerPEM(keyPath, true)
-	if err != nil { return nil, nil, err }
+	if err != nil {
+		return nil, nil, err
+	}
 	credential, err := tls.X509KeyPair(certPEM, keyPEM)
 	clear(keyPEM)
 	if err != nil || len(credential.Certificate) == 0 {
