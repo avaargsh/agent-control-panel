@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -65,52 +62,9 @@ func approvalStatus(args []string, stdout, stderr io.Writer) error {
 	if err := validGoalLoopbackURL(*endpoint, approvalStatusPath); err != nil {
 		return err
 	}
-	roots, err := explicitGoalTrustRoots(*ca)
-	if err != nil {
-		return errors.New("Guard TLS trust anchor unavailable or invalid")
-	}
-	certPEM, err := readReviewerPEM(*cert, false)
-	if err != nil {
-		return err
-	}
-	keyPEM, err := readReviewerPEM(*key, true)
-	if err != nil {
-		return err
-	}
-	credential, err := tls.X509KeyPair(certPEM, keyPEM)
-	clear(keyPEM)
-	if err != nil || len(credential.Certificate) == 0 {
-		return errors.New("reviewer TLS credential invalid")
-	}
-	leaf, err := x509.ParseCertificate(credential.Certificate[0])
-	if err != nil || !exactApprovalIdentity(leaf, *reviewer, x509.ExtKeyUsageClientAuth) {
-		return errors.New("reviewer TLS identity invalid")
-	}
-
-	// Ordinary hostname/IP and CA verification remains enabled; the SPIFFE
-	// URI is an additional exact identity pin. Do not proxy or redirect,
-	// forward bearer credentials, reuse connections or accept compression.
-	transport := &http.Transport{
-		DisableKeepAlives: true, DisableCompression: true,
-		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
-		MaxResponseHeaderBytes: maxApprovalReceipt,
-		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			RootCAs:      roots,
-			Certificates: []tls.Certificate{credential},
-			VerifyConnection: func(state tls.ConnectionState) error {
-				if state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 ||
-					len(state.PeerCertificates) == 0 ||
-					!exactApprovalIdentity(state.PeerCertificates[0], *server, x509.ExtKeyUsageServerAuth) {
-					return errors.New("Guard TLS identity invalid")
-				}
-				return nil
-			},
-		},
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client, closeClient, err := newApprovalReviewerClient(*ca, *cert, *key, *reviewer, *server)
+	if err != nil { return err }
+	defer closeClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	body, err := json.Marshal(struct {
