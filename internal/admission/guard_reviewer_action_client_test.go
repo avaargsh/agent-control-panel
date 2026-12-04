@@ -175,7 +175,7 @@ func TestGuardReviewerActionEvidenceClientUsesPinnedTLSAndExactReceipt(t *testin
 }
 
 func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDrift(t *testing.T) {
-	request := guardActionEvidenceTestRequest()
+	request := newGuardActionEvidenceTestRequest()
 	for _, tc := range []struct {
 		name       string
 		serverURI  string
