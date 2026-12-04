@@ -79,8 +79,8 @@ func TestACPObservedOCIStartContract(t *testing.T) {
 	if original == strings.TrimPrefix(got.ExecutionSpecDigest, "sha256:") {
 		t.Fatal("unexpected digest domain collision")
 	}
-	// Test the actual changed-config digest emitted by ACP from an in-memory
-	// modification of the daemon-observed fixture, plus every identity field.
+	// Test the actual changed-config digest emitted by ACP after a real
+	// bounded memory update of the daemon-owned fixture, plus every identity field.
 	alternateDigest := func(s string) string {
 		if s == "sha256:"+strings.Repeat("a", 64) {
 			return "sha256:" + strings.Repeat("b", 64)

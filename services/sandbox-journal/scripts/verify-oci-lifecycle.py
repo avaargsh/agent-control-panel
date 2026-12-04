@@ -262,6 +262,46 @@ def recovery_process(path, expected, success):
                 and "_PASS" not in result.stdout, "negative recovery accepted")
 
 
+def observe_real_memory_drift(b, initial):
+    # Fixed synthetic test only. Mutate precisely the fixture-owned,
+    # never-started object; do not grant authority or invoke start.
+    require(initial["HostConfig"]["Memory"] == 67108864
+            and initial["HostConfig"]["MemorySwap"] == 67108864,
+            "unexpected original fixture memory limits")
+    cid = b["id"]
+    validate_binding(b, inspect(cid))
+    validate_never_started(inspect(cid))
+    require(docker("container", "update", "--memory", "128m", "--memory-swap", "128m", cid)
+            == cid, "fixture config update unverified")
+    changed = inspect(cid)
+    validate_never_started(changed)
+    require(changed["Id"] == cid and changed["Image"] == b["image"]
+            and changed["HostConfig"]["Memory"] == 134217728
+            and changed["HostConfig"]["MemorySwap"] == 134217728,
+            "real memory drift not observed")
+    changed_digest = execution_spec_digest(changed)
+    require(changed_digest != b["execution_spec_digest"], "real config drift did not change digest")
+    try:
+        validate_binding(b, changed)
+    except Hold as exc:
+        require(str(exc) == "original execution configuration mismatch",
+                "unexpected real drift rejection")
+    else:
+        raise Hold("real configuration drift accepted original binding")
+    validate_never_started(inspect(cid))
+    print("OCI_REAL_CONFIG_DRIFT_DENIED_BEFORE_START", flush=True)
+    # If restore is incomplete, abort before the existing fixed start.
+    # The outer exact-ID harness cleanup removes this disposable object.
+    require(docker("container", "update", "--memory", "64m", "--memory-swap", "64m", cid)
+            == cid, "fixture config restore unverified")
+    restored = inspect(cid)
+    diagnose_configuration_drift(initial, restored, "after-restore")
+    validate_binding(b, restored)
+    validate_never_started(restored)
+    print("OCI_REAL_CONFIG_RESTORE_PASS", flush=True)
+    return changed_digest
+
+
 def run(image, directory, flags):
     parent = Path(directory)
     require(parent.is_absolute() and parent.is_dir()
@@ -300,6 +340,7 @@ def run(image, directory, flags):
         # Persist original object ID BEFORE attempting its start.
         binding_hash = publish(work / "binding.json", b)
         require(read_record(work / "binding.json", binding_hash) == b, "binding replay")
+        changed_digest = observe_real_memory_drift(b, initial)
         # Re-observe the exact object immediately before the existing fixed
         # synthetic start. This is not an atomic provider/authorization fence.
         fresh = inspect(cid)
@@ -404,11 +445,11 @@ def run(image, directory, flags):
         for cid in owned:
             if present(cid):
                 docker("container", "rm", "-f", cid)
-    publish_guard_contract_fixture(b, initial)
+    publish_guard_contract_fixture(b, changed_digest)
     print("SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority", flush=True)
 
 
-def publish_guard_contract_fixture(binding, initial):
+def publish_guard_contract_fixture(binding, changed_digest):
     # Optional CI-only transfer of synthetic observation, never an attestation
     # or Permit. No raw Docker inspect, credentials or synthetic_permit leave
     # this harness. The original configuration and scope came from the fixed
@@ -430,15 +471,12 @@ def publish_guard_contract_fixture(binding, initial):
                  "command_id": s["command"], "request_digest": "sha256:" + digest(canonical(request)),
                  "engine_id": binding["engine"], "container_id": binding["id"],
                  "image_id": binding["image"], "execution_spec_digest": binding["execution_spec_digest"]}
-    # A deliberate in-memory variation of the observed original, never a
-    # real Docker configuration mutation or a second authorized operation.
-    drift = dict(initial)
-    drift["HostConfig"] = dict(initial["HostConfig"])
-    memory = drift["HostConfig"].get("Memory")
-    require(type(memory) is int and memory == 67108864, "unexpected fixture memory")
-    drift["HostConfig"]["Memory"] = memory * 2
-    changed_digest = execution_spec_digest(drift)
-    require(changed_digest != arguments["execution_spec_digest"], "config digest did not bind memory")
+    # The alternate digest came from a real daemon observation of the
+    # exact never-started fixture after a bounded memory-limit update.
+    require(type(changed_digest) is str and changed_digest.startswith("sha256:")
+            and bool(ID.fullmatch(changed_digest[7:]))
+            and changed_digest != arguments["execution_spec_digest"],
+            "observed config digest missing or unchanged")
     publish(path, {"schema": "acp.synthetic-oci-guard-binding.v1",
                    "execution_spec_schema": EXECUTION_SPEC_SCHEMA, "synthetic_only": True,
                    "tenant_id": s["tenant"], "run_id": s["run"], "arguments": arguments,

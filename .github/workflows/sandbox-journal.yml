@@ -110,6 +110,8 @@ jobs:
           bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
           test -s "$ACP_OCI_CONTRACT_FIXTURE"
           grep -Fxq 'OCI_GUARD_CONTRACT_FIXTURE_WRITTEN synthetic_only=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_REAL_CONFIG_DRIFT_DENIED_BEFORE_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_REAL_CONFIG_RESTORE_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           printf 'ACP_OCI_CONTRACT_FIXTURE=%s\n' "$ACP_OCI_CONTRACT_FIXTURE" >> "$GITHUB_ENV"
           grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority' "$RUNNER_TEMP/sandbox-oci-kernel.log"
