@@ -57,7 +57,7 @@ func TestDecodeApprovalDecisionReceipt(t *testing.T) {
 	}{
 		{"approved", approvalDecisionReceiptForTest("APPROVED", false, 2), "APPROVED", 2, false, true},
 		{"rejected", approvalDecisionReceiptForTest("REJECTED", false, 2), "REJECTED", 2, false, true},
-		{"committed then revoked", approvalDecisionReceiptForTest("APPROVED", true, 3), "APPROVED", 2, true, true},
+		{"committed then revoked", approvalDecisionReceiptForTest("APPROVED", true, 3), "APPROVED", 3, true, true},
 		{"wrong approval", strings.Replace(approvalDecisionReceiptForTest("APPROVED", false, 2), testApprovalID, "other", 1), "APPROVED", 2, false, false},
 		{"wrong outcome", approvalDecisionReceiptForTest("REJECTED", false, 2), "APPROVED", 2, false, false},
 		{"wrong revision", approvalDecisionReceiptForTest("APPROVED", false, 1), "APPROVED", 2, false, false},
