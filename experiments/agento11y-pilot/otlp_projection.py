@@ -80,7 +80,7 @@ def export_request(snapshot, timestamp_ns):
             raise ValueError('invalid observation count')
         for row in events:
             ref_field = 'generation_ref' if kind == 'generation' else 'execution_ref'
-            extra = (USAGE | {'tool_call_refs', 'tool_call_names'} | GENERATION_LABELS
+            extra = ({'usage', 'tool_call_refs', 'tool_call_names'} | GENERATION_LABELS
                      if kind == 'generation'
                      else {'tool_call_ref', 'failed', 'process_exit_code'} | EXECUTION_LABELS)
             _keys(row, COMMON | {ref_field} | extra | TIMELINE)
