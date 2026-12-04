@@ -86,22 +86,34 @@ The `otlp_projection.py` helper encodes already projected observations as
 the protobuf JSON mapping of an OTLP ExportTraceServiceRequest (base64 byte
 fields, decimal strings for uint64). This is not the OTLP/HTTP hex-ID JSON
 wire format; parse into official protobuf messages for gRPC transport.
-External snapshot-only spans use explicit `acp.observation.*` attributes,
+External observation spans use explicit `acp.observation.*` attributes,
 not authoritative Runtime spans or gen_ai billing usage. Missing token
-counts remain absent; unsigned counts are decimal strings. Snapshot time is
-not event time or duration; do not interpret these as real execution latency.
-A shared call reference is not a causal parent relationship. Deterministic
-transport IDs are domain-separated from the external reference, with in-batch
-collision checks only. Preserve the exact encoded request on retry; durable
-deduplication, delivery, source trust, retention and key management are
-separate unresolved requirements. No authentication or network operation is
-performed by the helper.
+counts remain absent; unsigned counts are decimal strings. When both source
+start/completion timestamps exist, the projection parses RFC3339Nano without
+float rounding and uses those event timestamps plus their measured duration.
+If source timestamps are absent, it emits a zero-duration snapshot-export span
+with an explicit `snapshot_export` semantic; partial, reversed or invalid
+timestamp pairs are rejected. Agent/model/tool names and categorical error
+type/category are short allowlisted labels only; no prompt, completion, tool
+arguments/results or raw exception text is retained. A shared call reference
+is not a causal parent relationship. Deterministic transport IDs are
+domain-separated from the external reference, with in-batch collision checks
+only. Preserve the exact encoded request on retry; durable deduplication,
+delivery, source trust, retention and key management are separate unresolved
+requirements. No authentication or network operation is performed by the
+helper.
 
-Next integration gate: use the existing LLM Telemetry Pipeline's pinned
-Collector/Jaeger dual-scope lab (TLS bearer ingest and mTLS query) with
-the generated protobuf request, check exact readback and denial on wrong
-credentials, and keep the authoritative usage ledger untouched. Do not
-deploy another receiver or treat a fixture as a real user session.
+The existing LTP Collector/Jaeger two-scope lab proves only static fixture
+trust domains. Dynamic source identity, catalog-backed tenant/project binding
+and query-time authorization are tracked separately in
+[LLM Telemetry Pipeline #119](https://github.com/avaargsh/llm-telemetry-pipeline/issues/119).
+Do not treat static fixture tokens or the M12 usage-summary API as a dynamic
+trace authorization service. Do not deploy another receiver or treat a
+fixture as a real user session.
+
+See [TENANT-INTEGRATION-CONTRACT.md](TENANT-INTEGRATION-CONTRACT.md) for the
+proposed source identity, human query identity, ownership, privacy and
+acceptance boundaries.
 
 ## Backend acceptance candidate
 The same disposable Daemon harness exports only synthetic projected snapshots into a private runner directory. The subsequent job compiles the official OTLP gRPC fixture sender against the pinned upstream Go module and runs the existing Telemetry Pipeline Compose profile at 459be12ea252f80fa62c9d34b346be6c8bb2e936. Two separate trust domains use ephemeral TLS bearer tokens and mTLS query certificates. Tests require real readback, exact span attribute set (including missing usage fields and ordered tool-call references), denied cross-token ingest, denied wrong/missing client certificates and no cross-scope trace visibility, including usage snapshots. Typed arrays and equivalent JSON-string arrays are accepted; dropped, changed, duplicate, or unexpected span attributes are rejected. Query redirects are rejected before following. No production endpoint, runtime identity, billing ledger, or real-agent content is used. The test does not establish dynamic authorization, durable delivery, HA, or backend restart behavior. New CI execution required.
@@ -109,4 +121,6 @@ The same disposable Daemon harness exports only synthetic projected snapshots in
 
 ## Real-agent capture acceptance
 
-Before any real Codex capture, follow [REAL-AGENT-CAPTURE.md](REAL-AGENT-CAPTURE.md). It requires a disposable OS account and workspace, Local only mode, no Cloud/OTLP credentials or forwarding, Guards disabled, and a sanitized receipt. The upstream local store retains full conversation content; do not use a normal work account or real project data.
+Before any real Codex capture, follow [REAL-AGENT-CAPTURE.md](REAL-AGENT-CAPTURE.md). It requires a disposable OS account and workspace, Local only mode, no Cloud/OTLP credentials or forwarding, Guards disabled, Codex workspace sandboxing and a sanitized receipt. The upstream local store retains full conversation content; do not use a normal work account or real project data.
+
+The proposed LTP/ACP trust boundary and dynamic authorization dependency are documented in [TENANT-INTEGRATION-CONTRACT.md](TENANT-INTEGRATION-CONTRACT.md).
