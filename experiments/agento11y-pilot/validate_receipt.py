@@ -4,7 +4,6 @@ import argparse
 from datetime import datetime
 import json
 from pathlib import Path
-import re
 import sys
 
 PINNED_SOURCE = "a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7"
@@ -75,9 +74,10 @@ def validate_receipt(receipt):
         raise ReceiptError("receipt fields do not match the strict allowlist")
     if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
         raise ReceiptError("unsupported receipt schema version")
-    if receipt["source_commit"] != PINNED_SOURCE:
+    if not isinstance(receipt["source_commit"], str) or receipt["source_commit"] != PINNED_SOURCE:
         raise ReceiptError("receipt does not match the pinned upstream source")
-    if receipt["agent"] != "codex" or receipt["os_family"] != "linux":
+    if (not isinstance(receipt["agent"], str) or receipt["agent"] != "codex"
+            or not isinstance(receipt["os_family"], str) or receipt["os_family"] != "linux"):
         raise ReceiptError("receipt must describe the documented Linux Codex run")
 
     for field in ("agento11y_version", "agent_version"):
@@ -109,7 +109,8 @@ def validate_receipt(receipt):
             raise ReceiptError("capture counts must be positive bounded integers")
     if receipt["completed_conversations"] != 1:
         raise ReceiptError("receipt must describe exactly one completed conversation")
-    if receipt["usage_state"] not in USAGE_STATES:
+    usage_state = receipt["usage_state"]
+    if not isinstance(usage_state, str) or usage_state not in USAGE_STATES:
         raise ReceiptError("usage state must preserve missing versus explicit zero")
     return True
 
