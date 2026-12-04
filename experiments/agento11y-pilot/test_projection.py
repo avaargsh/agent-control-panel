@@ -19,7 +19,9 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(row['usage'], {'input_tokens': 0, 'output_tokens': 40,
                                        'total_tokens': None})
         self.assertEqual(set(row), {'source', 'kind', 'session_ref', 'generation_ref',
-                                    'usage', 'tool_call_refs'})
+                                    'usage', 'tool_call_refs', 'tool_call_names', 'started_at_unix_nano',
+                                    'completed_at_unix_nano', 'duration_ns', 'agent_name',
+                                    'agent_version', 'operation_name', 'model_provider', 'model_name'})
         self.assertNotIn('synthetic-secret', json.dumps(row))
         self.assertNotIn('attacker', json.dumps(row))
         self.assertEqual(len(row['tool_call_refs']), 1)
