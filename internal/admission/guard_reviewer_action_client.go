@@ -6,13 +6,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -281,5 +279,3 @@ func isLowerHex(value string) bool {
 
 var _ ReviewerActionEvidenceAuthority = (*GuardReviewerActionEvidenceClient).ResolveReviewerActionEvidence
 
-var _ = errors.Is
-var _ = strings.TrimSpace
