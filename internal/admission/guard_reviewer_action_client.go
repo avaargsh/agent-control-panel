@@ -38,11 +38,11 @@ type guardReviewerActionIntent struct {
 }
 
 type guardReviewerActionRequest struct {
-	SchemaVersion   string                     `json:"schema_version"`
-	RequestID       string                     `json:"request_id"`
-	Challenge       string                     `json:"challenge"`
-	IssuerPrincipal string                     `json:"issuer_principal"`
-	Intent          guardReviewerActionIntent  `json:"intent"`
+	SchemaVersion   string                    `json:"schema_version"`
+	RequestID       string                    `json:"request_id"`
+	Challenge       string                    `json:"challenge"`
+	IssuerPrincipal string                    `json:"issuer_principal"`
+	Intent          guardReviewerActionIntent `json:"intent"`
 }
 
 type guardReviewerActionReceipt struct {
@@ -194,7 +194,7 @@ func (c *GuardReviewerActionEvidenceClient) ResolveReviewerActionEvidence(
 
 	q := guardReviewerActionRequest{
 		SchemaVersion: GuardReviewerActionEvidenceSchema,
-		RequestID: request.RequestID, Challenge: request.Challenge,
+		RequestID:     request.RequestID, Challenge: request.Challenge,
 		IssuerPrincipal: request.IssuerPrincipal,
 		Intent: guardReviewerActionIntent{
 			TenantID: request.Intent.TenantID, ProjectID: request.Intent.ProjectID,
@@ -278,4 +278,3 @@ func isLowerHex(value string) bool {
 }
 
 var _ ReviewerActionEvidenceAuthority = (*GuardReviewerActionEvidenceClient).ResolveReviewerActionEvidence
-
