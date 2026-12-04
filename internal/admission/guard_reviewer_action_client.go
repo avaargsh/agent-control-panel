@@ -278,4 +278,4 @@ func isLowerHex(value string) bool {
 	return true
 }
 
-var _ ReviewerActionEvidenceAuthority = (*GuardReviewerActionEvidenceClient).ResolveReviewerActionEvidence
+var _ ReviewerActionEvidenceAuthority = (*GuardReviewerActionEvidenceClient)(nil).ResolveReviewerActionEvidence
