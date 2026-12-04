@@ -93,6 +93,20 @@ def scope(nonce):
             "command": "command-" + nonce, "synthetic_permit": "fixture-only-" + nonce}
 
 
+def runtime_scope(nonce):
+    # The dedicated CI bootstrap obtains a Run receipt from the actual Runtime
+    # API and seeds disposable Attempt/Turn rows. Guard independently rereads
+    # their authority over mTLS; environment values alone cannot authorize.
+    value = scope(nonce)
+    value["tenant"] = os.environ.get("GUARD_RUNTIME_TENANT", "")
+    value["run"] = os.environ.get("GUARD_RUNTIME_RUN", "")
+    value["runtime_attempt"] = os.environ.get("ACP_OCI_RUNTIME_ATTEMPT", "")
+    require(value["tenant"] == "tenant-1", "isolated Runtime tenant required")
+    for key in ("run", "runtime_attempt"):
+        require(str(uuid.UUID(value[key])) == value[key], "canonical Runtime UUID required")
+    return value
+
+
 def inspect(cid):
     require(bool(ID.fullmatch(cid)), "full immutable container ID required")
     data = json.loads(docker("container", "inspect", cid))
@@ -180,7 +194,9 @@ def validate_binding(b, live):
                        "execution_spec_schema", "execution_spec_digest"}, "binding shape")
     require(b["execution_spec_schema"] == EXECUTION_SPEC_SCHEMA,
             "original execution configuration schema mismatch")
-    require(b["scope"] == scope(b["nonce"]) and b["engine"] == local_engine(),
+    expected_scope = (scope(b["nonce"]) if b["scope"].get("tenant") == "synthetic-tenant"
+                      else runtime_scope(b["nonce"]))
+    require(b["scope"] == expected_scope and b["engine"] == local_engine(),
             "scope or engine mismatch")
     require(bool(ID.fullmatch(b["id"])) and b["image"].startswith("sha256:")
             and bool(ID.fullmatch(b["image"][7:])), "binding identity")
@@ -395,7 +411,9 @@ def run(image, directory, flags):
     engine = local_engine()
     image_id = docker("image", "inspect", image, "--format", "{{.Id}}")
     require(image_id.startswith("sha256:") and bool(ID.fullmatch(image_id[7:])), "fixture image ID")
-    identity = scope(nonce)
+    # Only the original never-started Guard object uses the Runtime scope.
+    # The independent recovery canary retains its own synthetic identity.
+    identity = runtime_scope(nonce) if os.environ.get("ACP_OCI_LEDGER_TEST_BINARY") else scope(nonce)
     owned = []
     fds = []
     controller = None
@@ -563,7 +581,8 @@ def publish_guard_contract_fixture(binding, changed_digest):
     # Optional CI-only transfer of synthetic observation, never an attestation
     # or Permit. No raw Docker inspect, credentials or synthetic_permit leave
     # this harness. The original configuration and scope came from the fixed
-    # disposable workload, not a live Runtime or authorization service.
+    # disposable workload; Run/Attempt originate from the isolated Runtime.
+    # No production identity, capability authorization or effect is granted.
     destination = os.environ.get("ACP_OCI_CONTRACT_FIXTURE")
     if not destination:
         return

@@ -39,6 +39,25 @@ class LifecycleBindingTest(unittest.TestCase):
         engine.start()
         self.addCleanup(engine.stop)
 
+    def test_runtime_scope_requires_canonical_receipt_identity(self):
+        env = {"GUARD_RUNTIME_TENANT": "tenant-1",
+               "GUARD_RUNTIME_RUN": "11111111-1111-4111-8111-111111111111",
+               "ACP_OCI_RUNTIME_ATTEMPT": "22222222-2222-4222-8222-222222222222"}
+        with patch.dict(oci.os.environ, env):
+            binding = copy.deepcopy(self.binding)
+            live = copy.deepcopy(self.live)
+            binding["scope"] = oci.runtime_scope(binding["nonce"])
+            live["Config"]["Labels"]["acp.oci.binding"] = oci.digest(oci.canonical(binding["scope"]))
+            binding["execution_spec_digest"] = oci.execution_spec_digest(live)
+            oci.validate_binding(binding, live)
+            self.assertNotEqual(binding["scope"], oci.scope(binding["nonce"]))
+            with patch.dict(oci.os.environ, {"ACP_OCI_RUNTIME_ATTEMPT": "33333333-3333-4333-8333-333333333333"}):
+                with self.assertRaisesRegex(oci.Hold, "scope or engine mismatch"):
+                    oci.validate_binding(binding, live)
+            with patch.dict(oci.os.environ, {"GUARD_RUNTIME_RUN": "run-fake"}):
+                with self.assertRaises(ValueError):
+                    oci.runtime_scope(binding["nonce"])
+
     def test_same_object_accepts_state_only_change(self):
         oci.validate_binding(self.binding, self.live)
         oci.validate_never_started(self.live)

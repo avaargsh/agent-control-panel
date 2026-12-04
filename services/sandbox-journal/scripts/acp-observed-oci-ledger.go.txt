@@ -2,8 +2,8 @@ package postgres
 
 // Ephemeral Guard module test while the original OCI fixture is still
 // never-started. Only the fixed fixture owner may inspect or inject bounded
-// drift. Durable approval is real; reviewer, risk and Runtime inputs are
-// synthetic. No provider dispatch or production authority.
+// drift. Durable approval and Runtime reads are real; reviewer, risk and
+// Attempt/Turn creation are isolated fixtures. No dispatch or production authority.
 import (
 	"bytes"
 	"context"
@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/avaargsh/EngageGuard/internal/action"
-	"github.com/avaargsh/EngageGuard/internal/issuer"
 	"github.com/avaargsh/EngageGuard/internal/approval"
+	"github.com/avaargsh/EngageGuard/internal/issuer"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -56,8 +56,8 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 	}
 	if fixture.Schema != "acp.synthetic-oci-guard-binding.v1" ||
 		fixture.ExecutionSpecSchema != "acp.synthetic-oci-execution-spec.v1" ||
-		!fixture.SyntheticOnly || fixture.TenantID != "synthetic-tenant" ||
-		!strings.HasPrefix(fixture.RunID, "run-") {
+		!fixture.SyntheticOnly || fixture.TenantID != "tenant-1" ||
+		fixture.RunID == "" || fixture.RunID != os.Getenv("GUARD_RUNTIME_RUN") {
 		t.Fatal("unexpected fixture scope/schema")
 	}
 	var binding action.OCIStartBinding
@@ -67,7 +67,11 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 	if fixture.ChangedExecutionSpecDigest == binding.ExecutionSpecDigest {
 		t.Fatal("fixture mutation did not change digest")
 	}
-	for _, terminal := range []string{"unknown", "revoked"} {
+	if binding.RuntimeAttemptID == "" || binding.RuntimeAttemptID != os.Getenv("ACP_OCI_RUNTIME_ATTEMPT") ||
+		os.Getenv("ACP_OCI_RUNTIME_TURN") == "" {
+		t.Fatal("fixture does not match the isolated Runtime identity")
+	}
+	for _, terminal := range []string{"unknown", "revoked", "superseded"} {
 		t.Run(terminal, func(t *testing.T) {
 			store, db := integrationStore(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -89,10 +93,10 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			contract := sha256.Sum256([]byte(fixture.ExecutionSpecSchema))
 			resolved := action.ActionRequest{
 				SchemaVersion: "action-request.v1", TenantID: fixture.TenantID,
-				SubjectID: "verified-subject", ActorID: "verified-actor", WorkloadID: "verified-runtime", AgentID: "verified-agent",
+				SubjectID: "verified-subject", ActorID: "verified-actor", WorkloadID: "verified-runtime", AgentID: "agent-1",
 				RunID: submission.RunID, DecisionID: submission.DecisionID, PlanID: submission.PlanID,
 				PlanHash: submission.PlanHash, StepID: submission.StepID, OperationID: op.OperationID,
-				Capability: action.ActionCapabilityRef{ID: action.SandboxOCIStartCapability, Version: action.SandboxOCIStartVersion, ContractSHA256: hex.EncodeToString(contract[:])},
+				Capability:  action.ActionCapabilityRef{ID: action.SandboxOCIStartCapability, Version: action.SandboxOCIStartVersion, ContractSHA256: hex.EncodeToString(contract[:])},
 				ResourceRef: binding.ResourceRef(), Arguments: fixture.Arguments,
 				ToolBindingDigest: strings.Repeat("b", 64), PolicyVersion: "policy-7", Audience: action.SandboxOCIStartAudience,
 			}
@@ -107,7 +111,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			authority := &permitTestAuthority{result: issuer.Authorization{
 				TenantID: resolved.TenantID, RunID: resolved.RunID, RuntimeAttemptID: binding.RuntimeAttemptID,
-				TurnID: "turn-1", ApprovalRef: "approval-1", RiskRevision: "risk-17",
+				TurnID: os.Getenv("ACP_OCI_RUNTIME_TURN"), ApprovalRef: "approval-1", RiskRevision: "risk-17",
 				DecisionID: resolved.DecisionID, PlanID: resolved.PlanID, PlanHash: resolved.PlanHash,
 				StepID: resolved.StepID, CapabilityID: resolved.Capability.ID, CapabilityVersion: resolved.Capability.Version,
 				CapabilityContractSHA256: resolved.Capability.ContractSHA256, ActionHash: hash,
@@ -119,27 +123,35 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			writer, err := approval.NewPostgres(db, store.trustedSchema)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg, err := pgx.ParseConfig(os.Getenv("GUARD_PG_DSN"))
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			readerDB := stdlib.OpenDB(*cfg)
 			defer readerDB.Close()
 			reader, err := approval.NewPostgres(readerDB, store.trustedSchema)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			approvalBinding := approval.Binding{
 				TenantID: resolved.TenantID, OperationID: resolved.OperationID,
 				ActionHash: hash, PolicyVersion: resolved.PolicyVersion,
 			}
 			risk := &lifecycleRiskSource{evidence: issuer.RiskEvidence{
-				Binding: issuer.ReviewBinding(approvalBinding),
+				Binding:  issuer.ReviewBinding(approvalBinding),
 				Revision: authority.result.RiskRevision, Status: issuer.RiskAllowed,
 				ValidUntil: authority.result.ValidUntil,
 			}}
-			review, err := issuer.NewReviewBoundAuthority(authority, reader, risk, time.Now)
-			if err != nil { t.Fatal(err) }
+			review, err := issuer.NewReviewBoundAuthority(acpRuntimeIssueAuthority{base: authority}, reader, risk, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
 			service, err := issuer.New(issuer.Config{
 				IssuerIdentity: "spiffe://platform.example/ns/guard/sa/issuer",
-				MaxTTL: 5 * time.Minute, Now: time.Now,
+				MaxTTL:         5 * time.Minute, Now: time.Now,
 			}, review, ledger)
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +173,9 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
 			expiry := now.Add(time.Minute)
 			pending, err := writer.Create(ctx, approvalBinding, authority.result.ApprovalRef, "fixture-requester", expiry)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			assertDenied()
 			assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 1)
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
@@ -169,7 +183,9 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				ID: "fixture-approve", ApprovalID: pending.ID, Binding: approvalBinding,
 				Reviewer: "fixture-reviewer", Outcome: approval.Approved,
 			}, pending.Revision)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 2)
 			authority.result.RuntimeAttemptID = "different-attempt"
 			if denied, err := service.Issue(ctx, resolved); !errors.Is(err, issuer.ErrDenied) || denied.PermitID != "" {
@@ -182,7 +198,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			if v := permit.Draft.Values(); v.RuntimeAttemptID != binding.RuntimeAttemptID ||
-				v.ApprovalRef != approved.ID || v.ActionHash != hash || !v.ExpiresAt.Equal(approved.ExpiresAt) {
+				v.TurnID != authority.result.TurnID || v.ApprovalRef != approved.ID || v.ActionHash != hash || !v.ExpiresAt.Equal(approved.ExpiresAt) {
 				t.Fatal("permit lost exact approval/attempt/deadline binding")
 			}
 			changed := resolved
@@ -210,14 +226,16 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				t.Fatalf("changed configuration preflight not denied: %v", err)
 			}
 			strict, err := NewApprovalBoundPreEffectLedger(store)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			probe := newACPObservedGateProbe(t, strict)
 			probe.preTerminal(t, ctx, permit.PermitID, intent.AttemptID, resolved, changed)
 			if terminal == "unknown" {
 				if _, err := store.MarkDispatchUnknown(ctx, resolved.TenantID, resolved.OperationID, intent.AttemptID, "ACK_LOST"); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			} else if terminal == "revoked" {
 				// Commit the real approval revocation after the first successful
 				// strict ledger read. Both OCI observations remain current.
 				probe.check(t, ctx, acpGateCase{
@@ -246,13 +264,62 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				if err != nil || !revoked {
 					t.Fatalf("revoke: %t %v", revoked, err)
 				}
+			} else {
+				// Independent stale Runtime test: approval and Permit remain
+				// effective, exact OCI object remains created, but the current
+				// Turn changes between the fresh authority/ledger pairs.
+				runtimeDB, err := pgx.Connect(ctx, os.Getenv("GUARD_RUNTIME_TEST_FIXTURE_DSN"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer runtimeDB.Close(context.Background())
+				var newerTurn string
+				probe.check(t, ctx, acpGateCase{
+					name: "runtime-turn-superseded-between-pairs", action: resolved,
+					permit: permit.PermitID, attempt: intent.AttemptID,
+					client: "executor", status: 403, liveReads: 2, ledgerReads: 1,
+					observeCurrent: true, afterFirstLedger: func(ctx context.Context) error {
+						return runtimeDB.QueryRow(ctx, `
+							INSERT INTO runtime_decision_turns
+							(tenant_id,run_id,run_attempt_id,turn_id,invocation_id,turn_index)
+							SELECT $1,$2::uuid,$3::uuid,id,id,2
+							FROM (SELECT pg_catalog.gen_random_uuid() AS id) AS fixture
+							RETURNING turn_id::text
+						`, resolved.TenantID, resolved.RunID, binding.RuntimeAttemptID).Scan(&newerTurn)
+					},
+				})
+				if newerTurn == "" || newerTurn == authority.result.TurnID {
+					t.Fatal("new Turn not committed")
+				}
+				if err := acpObserveRuntime(ctx, resolved, newerTurn, binding.RuntimeAttemptID); err != nil {
+					t.Fatalf("new current Turn not independently readable: %v", err)
+				}
+				if _, err := reader.GetEffectiveApproved(ctx, approvalBinding, approved.ID); err != nil {
+					t.Fatalf("Runtime supersession mutated effective approval: %v", err)
+				}
+				if err := strict.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, resolved); err != nil {
+					t.Fatalf("Runtime supersession mutated Guard ledger: %v", err)
+				}
+				if err := acpObserveCurrent(ctx, resolved); err != nil {
+					t.Fatal(err)
+				}
+				assertDenied()
+				t.Log("ACP_GUARD_OCI_RUNTIME_SUPERSESSION_PASS approval_active=true permit_active=true dispatch=false")
+				revoked, err := store.RevokeScopedPermit(ctx, resolved.TenantID, permit.PermitID, "sandbox-security-review", "SECURITY_RESPONSE")
+				if err != nil || !revoked {
+					t.Fatalf("revoke: %t %v", revoked, err)
+				}
 			}
 			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, resolved); !errors.Is(err, ErrPreEffectBlocked) {
 				t.Fatalf("terminal ledger state allowed preflight: %v", err)
 			}
+			terminalLedgerReads := int32(1)
+			if terminal == "superseded" {
+				terminalLedgerReads = 0
+			}
 			probe.check(t, ctx, acpGateCase{
 				name: "terminal-" + terminal, action: resolved, permit: permit.PermitID,
-				attempt: intent.AttemptID, client: "executor", status: 403, liveReads: 1, ledgerReads: 1, observeCurrent: true,
+				attempt: intent.AttemptID, client: "executor", status: 403, liveReads: 1, ledgerReads: terminalLedgerReads, observeCurrent: true,
 			})
 			t.Log("ACP_GUARD_OCI_MTLS_GATE_PASS terminal=" + terminal + " synthetic_authority=true dispatch=false")
 			t.Log("ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=" + terminal + " dispatch=false")
@@ -263,4 +330,5 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 		})
 	}
 	t.Log("ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false")
+	t.Log("ACP_GUARD_OCI_RUNTIME_IDENTITY_PASS isolated_attempt_turn=true dispatch=false")
 }

@@ -1,7 +1,8 @@
 package action
 
 // Copied only into an ephemeral checkout of the pinned Guard module by ACP CI.
-// All non-OCI identities are synthetic fixtures. This is not a live issuer,
+// Run/Attempt come from the isolated Runtime; other authority is fixture-only.
+// This is not a live issuer,
 // Permit, provider, authority source, independent verifier or dispatch grant.
 import (
 	"bytes"
@@ -48,8 +49,8 @@ func TestACPObservedOCIStartContract(t *testing.T) {
 	}
 	if fixture.Schema != "acp.synthetic-oci-guard-binding.v1" ||
 		fixture.ExecutionSpecSchema != "acp.synthetic-oci-execution-spec.v1" ||
-		!fixture.SyntheticOnly || fixture.TenantID != "synthetic-tenant" ||
-		!strings.HasPrefix(fixture.RunID, "run-") {
+		!fixture.SyntheticOnly || fixture.TenantID != "tenant-1" ||
+		len(fixture.RunID) != 36 {
 		t.Fatal("unexpected fixture scope/schema")
 	}
 	var expected OCIStartBinding
@@ -58,7 +59,7 @@ func TestACPObservedOCIStartContract(t *testing.T) {
 	}
 	// Preserve the exact Python arguments for Guard's normative parser.
 	a := validActionRequest()
-	a.TenantID, a.RunID = fixture.TenantID, fixture.RunID
+	a.TenantID, a.RunID, a.AgentID = fixture.TenantID, fixture.RunID, "agent-1"
 	a.Capability.ID = SandboxOCIStartCapability
 	a.Capability.Version = SandboxOCIStartVersion
 	a.Audience = SandboxOCIStartAudience
@@ -92,7 +93,7 @@ func TestACPObservedOCIStartContract(t *testing.T) {
 		"sandbox": func(b *OCIStartBinding) { b.SandboxUID = "different-sandbox" },
 		"command": func(b *OCIStartBinding) { b.CommandID = "different-command" },
 		"request": func(b *OCIStartBinding) { b.RequestDigest = alternateDigest(b.RequestDigest) },
-		"engine": func(b *OCIStartBinding) { b.EngineID = "different-engine" },
+		"engine":  func(b *OCIStartBinding) { b.EngineID = "different-engine" },
 		"container": func(b *OCIStartBinding) {
 			b.ContainerID = strings.TrimPrefix(alternateDigest("sha256:"+b.ContainerID), "sha256:")
 		},
@@ -117,9 +118,9 @@ func TestACPObservedOCIStartContract(t *testing.T) {
 		})
 	}
 	for name, mutate := range map[string]func(*ActionRequest){
-		"tenant": func(a *ActionRequest) { a.TenantID = "different-tenant" },
-		"run": func(a *ActionRequest) { a.RunID = "different-run" },
-		"audience": func(a *ActionRequest) { a.Audience = "trusted-workspace-executor" },
+		"tenant":        func(a *ActionRequest) { a.TenantID = "different-tenant" },
+		"run":           func(a *ActionRequest) { a.RunID = "different-run" },
+		"audience":      func(a *ActionRequest) { a.Audience = "trusted-workspace-executor" },
 		"resource-name": func(a *ActionRequest) { a.ResourceRef = "mutable-name" },
 		"contract-schema": func(a *ActionRequest) {
 			h := sha256.Sum256([]byte("different-fixture-schema"))

@@ -6,11 +6,11 @@ package postgres
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"net"
@@ -26,35 +26,44 @@ import (
 
 	"github.com/avaargsh/EngageGuard/internal/action"
 	"github.com/avaargsh/EngageGuard/internal/executorpep"
+	"github.com/avaargsh/EngageGuard/internal/issuer"
 )
 
 const acpObservedExecutorID = "spiffe://platform.example/ns/sandbox/sa/executor"
 
 type acpObservedGateProbe struct {
-	store executorpep.ResolvedLedger
-	root *x509.Certificate
-	roots *x509.CertPool
+	store                   executorpep.ResolvedLedger
+	root                    *x509.Certificate
+	roots                   *x509.CertPool
 	server, executor, other tls.Certificate
 }
 
 func newACPObservedGateProbe(t *testing.T, store executorpep.ResolvedLedger) *acpObservedGateProbe {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	ca := &x509.Certificate{
 		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, ca, ca, pub, key)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	root, err := x509.ParseCertificate(der)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	pool := x509.NewCertPool()
 	pool.AddCert(root)
 	leaf := func(serial int64, identity string) tls.Certificate {
 		p, k, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		c := &x509.Certificate{
 			SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
 			KeyUsage: x509.KeyUsageDigitalSignature,
@@ -64,12 +73,16 @@ func newACPObservedGateProbe(t *testing.T, store executorpep.ResolvedLedger) *ac
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 		} else {
 			u, err := url.Parse(identity)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			c.URIs = []*url.URL{u}
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		}
 		raw, err := x509.CreateCertificate(rand.Reader, c, root, p, key)
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		return tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: k}
 	}
 	return &acpObservedGateProbe{store: store, root: root, roots: pool,
@@ -78,15 +91,15 @@ func newACPObservedGateProbe(t *testing.T, store executorpep.ResolvedLedger) *ac
 }
 
 type acpGateCase struct {
-	name string
-	action action.ActionRequest
-	permit, attempt, client string
-	status int // 0 means TLS transport must fail before the handler.
-	liveReads, ledgerReads int32
-	liveFailAt int32
-	liveErr error
+	name                                  string
+	action                                action.ActionRequest
+	permit, attempt, client               string
+	status                                int // 0 means TLS transport must fail before the handler.
+	liveReads, ledgerReads                int32
+	liveFailAt                            int32
+	liveErr                               error
 	observeCurrent, driftAfterFirstLedger bool
-	afterFirstLedger func(context.Context) error
+	afterFirstLedger                      func(context.Context) error
 }
 
 func acpFixtureOwner(ctx context.Context, mode string) ([]byte, error) {
@@ -110,46 +123,138 @@ func acpObserveCurrent(ctx context.Context, a action.ActionRequest) error {
 		}
 		return executorpep.ErrUnavailable
 	}
-	if len(raw) > 4096 { return executorpep.ErrUnavailable }
+	if len(raw) > 4096 {
+		return executorpep.ErrUnavailable
+	}
 	var observed action.OCIStartBinding
-	if err := json.Unmarshal(raw, &observed); err != nil { return executorpep.ErrUnavailable }
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		return executorpep.ErrUnavailable
+	}
 	expected, err := a.OCIStartBinding()
-	if err != nil || observed != expected { return executorpep.ErrLiveDenied }
+	if err != nil || observed != expected {
+		return executorpep.ErrLiveDenied
+	}
 	return nil
 }
 
+// The subprocess uses the actual pinned Guard client, isolated from the
+// fixture writer and Guard database credentials. A denied observation is
+// distinguished from an unavailable or malformed source.
+func acpObserveRuntime(ctx context.Context, a action.ActionRequest, turn, attempt string) error {
+	binary := os.Getenv("ACP_OCI_RUNTIME_OBSERVER")
+	if !filepath.IsAbs(binary) || turn == "" || attempt == "" {
+		return executorpep.ErrUnavailable
+	}
+	cmd := exec.CommandContext(ctx, binary, a.TenantID, a.RunID, turn)
+	cmd.Env = []string{}
+	for _, name := range []string{"GUARD_RUNTIME_CA", "GUARD_RUNTIME_CERT", "GUARD_RUNTIME_KEY",
+		"GUARD_RUNTIME_EXECUTION_ORIGIN", "GUARD_RUNTIME_EXECUTION_SPIFFE", "GUARD_RUNTIME_TENANT"} {
+		if value := os.Getenv(name); value != "" {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		} else {
+			return executorpep.ErrUnavailable
+		}
+	}
+	raw, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 3 && ctx.Err() == nil {
+			return executorpep.ErrLiveDenied
+		}
+		return executorpep.ErrUnavailable
+	}
+	var got struct {
+		Tenant  string `json:"tenant"`
+		Run     string `json:"run"`
+		Attempt string `json:"attempt"`
+		Turn    string `json:"turn"`
+		Agent   string `json:"agent"`
+	}
+	if len(raw) > 4096 || json.Unmarshal(raw, &got) != nil {
+		return executorpep.ErrUnavailable
+	}
+	binding, err := a.OCIStartBinding()
+	if ctx.Err() != nil {
+		return executorpep.ErrUnavailable
+	}
+	if err != nil || got.Tenant != a.TenantID || got.Run != a.RunID || got.Agent != a.AgentID ||
+		got.Attempt != binding.RuntimeAttemptID || got.Attempt != attempt || got.Turn != turn {
+		return executorpep.ErrLiveDenied
+	}
+	return nil
+}
+
+type acpRuntimeIssueAuthority struct {
+	base *permitTestAuthority
+}
+
+func (a acpRuntimeIssueAuthority) VerifyIssue(ctx context.Context, request action.ActionRequest) (issuer.Authorization, error) {
+	auth, err := a.base.VerifyIssue(ctx, request)
+	if err != nil {
+		return issuer.Authorization{}, err
+	}
+	if err := acpObserveRuntime(ctx, request, auth.TurnID, auth.RuntimeAttemptID); err != nil {
+		if errors.Is(err, executorpep.ErrLiveDenied) {
+			return issuer.Authorization{}, issuer.ErrDenied
+		}
+		return issuer.Authorization{}, issuer.ErrUnavailable
+	}
+	return auth, nil
+}
+
 type acpObservedLive struct {
-	calls atomic.Int32
-	failAt int32
-	failure error
+	calls          atomic.Int32
+	failAt         int32
+	failure        error
 	observeCurrent bool
 }
 
 func (s *acpObservedLive) VerifyResolvedCurrent(ctx context.Context, executor, _, _ string, a action.ActionRequest) error {
-	if err := ctx.Err(); err != nil { return err }
-	if executor != acpObservedExecutorID { return executorpep.ErrLiveDenied }
-	if _, err := action.ActionHash(a); err != nil { return executorpep.ErrLiveDenied }
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if executor != acpObservedExecutorID {
+		return executorpep.ErrLiveDenied
+	}
+	if _, err := action.ActionHash(a); err != nil {
+		return executorpep.ErrLiveDenied
+	}
 	// Deliberately permissive fixture on valid actions so real ledger
 	// rejects altered object/attempt. This is NOT an authentic live source.
-	if s.calls.Add(1) == s.failAt { return s.failure }
-	if s.observeCurrent { return acpObserveCurrent(ctx, a) }
+	if s.calls.Add(1) == s.failAt {
+		return s.failure
+	}
+	binding, err := a.OCIStartBinding()
+	if err != nil {
+		return executorpep.ErrLiveDenied
+	}
+	if err := acpObserveRuntime(ctx, a, os.Getenv("ACP_OCI_RUNTIME_TURN"), binding.RuntimeAttemptID); err != nil {
+		return err
+	}
+	if s.observeCurrent {
+		return acpObserveCurrent(ctx, a)
+	}
 	return nil
 }
 
 type acpObservedLedger struct {
-	store executorpep.ResolvedLedger
-	calls atomic.Int32
+	store                 executorpep.ResolvedLedger
+	calls                 atomic.Int32
 	driftAfterFirstLedger bool
-	drifted atomic.Bool
-	afterFirstLedger func(context.Context) error
-	hookDone atomic.Bool
+	drifted               atomic.Bool
+	afterFirstLedger      func(context.Context) error
+	hookDone              atomic.Bool
 }
 
 func (l *acpObservedLedger) InspectResolvedPreEffectLedger(ctx context.Context, permit, attempt string, a action.ActionRequest) error {
 	n := l.calls.Add(1)
-	if err := l.store.InspectResolvedPreEffectLedger(ctx, permit, attempt, a); err != nil { return err }
+	if err := l.store.InspectResolvedPreEffectLedger(ctx, permit, attempt, a); err != nil {
+		return err
+	}
 	if n == 1 && l.afterFirstLedger != nil {
-		if err := l.afterFirstLedger(ctx); err != nil { return err }
+		if err := l.afterFirstLedger(ctx); err != nil {
+			return err
+		}
 		l.hookDone.Store(true)
 	}
 	if n == 1 && l.driftAfterFirstLedger {
@@ -178,18 +283,24 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 			}
 		}()
 		g, err := executorpep.NewResolvedGate(executorpep.Binding{
-			ExecutorSPIFFEID: acpObservedExecutorID, TenantID: "synthetic-tenant",
+			ExecutorSPIFFEID: acpObservedExecutorID, TenantID: os.Getenv("GUARD_RUNTIME_TENANT"),
 			Audience: action.SandboxOCIStartAudience, ClientRoot: p.root,
 		}, ledger, live)
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		// No request body, no externally configurable action/route, no effect.
 		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			err := g.Check(r.Context(), r.TLS, c.permit, c.attempt, c.action)
 			switch {
-			case err == nil: w.WriteHeader(http.StatusNoContent)
-			case errors.Is(err, executorpep.ErrBlocked): w.WriteHeader(http.StatusForbidden)
-			case errors.Is(err, executorpep.ErrUnavailable): w.WriteHeader(http.StatusServiceUnavailable)
-			default: w.WriteHeader(http.StatusInternalServerError)
+			case err == nil:
+				w.WriteHeader(http.StatusNoContent)
+			case errors.Is(err, executorpep.ErrBlocked):
+				w.WriteHeader(http.StatusForbidden)
+			case errors.Is(err, executorpep.ErrUnavailable):
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
 			}
 		}))
 		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
@@ -198,25 +309,38 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 		defer srv.Close()
 		config := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, RootCAs: p.roots}
 		switch c.client {
-		case "executor": config.Certificates = []tls.Certificate{p.executor}
-		case "other": config.Certificates = []tls.Certificate{p.other}
+		case "executor":
+			config.Certificates = []tls.Certificate{p.executor}
+		case "other":
+			config.Certificates = []tls.Certificate{p.other}
 		case "missing":
-		default: t.Fatal("unknown test identity")
+		default:
+			t.Fatal("unknown test identity")
 		}
 		transport := &http.Transport{TLSClientConfig: config, DisableKeepAlives: true}
 		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, Timeout: 15*time.Second}
+		client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		resp, err := client.Do(req)
-		if resp != nil { resp.Body.Close() }
+		if resp != nil {
+			resp.Body.Close()
+		}
 		if c.status == 0 {
-			if err == nil || resp != nil { t.Fatal("uncredentialed transport passed") }
+			if err == nil || resp != nil {
+				t.Fatal("uncredentialed transport passed")
+			}
 		} else if err != nil || resp == nil || resp.StatusCode != c.status {
 			t.Fatalf("unexpected preflight response: %v (error %v), want status %d", resp, err, c.status)
 		}
-		if c.afterFirstLedger != nil && !ledger.hookDone.Load() { t.Fatal("durable approval revocation hook did not commit") }
-		if c.driftAfterFirstLedger && !ledger.drifted.Load() { t.Fatal("real daemon drift not injected") }
+		if c.afterFirstLedger != nil && !ledger.hookDone.Load() {
+			t.Fatal("durable fixture transition hook did not commit")
+		}
+		if c.driftAfterFirstLedger && !ledger.drifted.Load() {
+			t.Fatal("real daemon drift not injected")
+		}
 		if live.calls.Load() != c.liveReads || ledger.calls.Load() != c.ledgerReads {
 			t.Fatalf("source read counts live=%d ledger=%d, want %d/%d", live.calls.Load(), ledger.calls.Load(), c.liveReads, c.ledgerReads)
 		}
@@ -229,20 +353,31 @@ func (p *acpObservedGateProbe) preTerminal(t *testing.T, ctx context.Context, pe
 	tenant.TenantID = "different-tenant"
 	audience := original
 	audience.Audience = "trusted-workspace-executor"
+	foreignAgent := original
+	foreignAgent.AgentID = "different-agent"
+	foreignRun := original
+	foreignRun.RunID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	if foreignRun.RunID == original.RunID {
+		t.Fatal("invalid negative Run fixture")
+	}
 	wrongAttempt := "00000000-0000-4000-8000-000000000001"
-	if wrongAttempt == attempt { t.Fatal("invalid negative attempt fixture") }
+	if wrongAttempt == attempt {
+		t.Fatal("invalid negative attempt fixture")
+	}
 	for _, c := range []acpGateCase{
-		{name:"exact", action:original, permit:permit, attempt:attempt, client:"executor", status:204, liveReads:2, ledgerReads:2},
-		{name:"live-owner-exact", action:original, permit:permit, attempt:attempt, client:"executor", status:204, liveReads:2, ledgerReads:2, observeCurrent:true},
-		{name:"live-owner-drift-between-pairs", action:original, permit:permit, attempt:attempt, client:"executor", status:403, liveReads:2, ledgerReads:1, observeCurrent:true, driftAfterFirstLedger:true},
-		{name:"missing-client-cert", action:original, permit:permit, attempt:attempt, client:"missing", status:0},
-		{name:"wrong-spiffe", action:original, permit:permit, attempt:attempt, client:"other", status:403},
-		{name:"foreign-tenant", action:tenant, permit:permit, attempt:attempt, client:"executor", status:403},
-		{name:"wrong-audience", action:audience, permit:permit, attempt:attempt, client:"executor", status:403},
-		{name:"wrong-attempt", action:original, permit:permit, attempt:wrongAttempt, client:"executor", status:403, liveReads:1, ledgerReads:1},
-		{name:"changed-configuration", action:changed, permit:permit, attempt:attempt, client:"executor", status:403, liveReads:1, ledgerReads:1},
-		{name:"second-live-denial", action:original, permit:permit, attempt:attempt, client:"executor", status:403, liveReads:2, ledgerReads:1, liveFailAt:2, liveErr:executorpep.ErrLiveDenied},
-		{name:"live-unavailable", action:original, permit:permit, attempt:attempt, client:"executor", status:503, liveReads:1, liveFailAt:1, liveErr:errors.New("synthetic source unavailable")},
+		{name: "exact", action: original, permit: permit, attempt: attempt, client: "executor", status: 204, liveReads: 2, ledgerReads: 2},
+		{name: "live-owner-exact", action: original, permit: permit, attempt: attempt, client: "executor", status: 204, liveReads: 2, ledgerReads: 2, observeCurrent: true},
+		{name: "live-owner-drift-between-pairs", action: original, permit: permit, attempt: attempt, client: "executor", status: 403, liveReads: 2, ledgerReads: 1, observeCurrent: true, driftAfterFirstLedger: true},
+		{name: "missing-client-cert", action: original, permit: permit, attempt: attempt, client: "missing", status: 0},
+		{name: "wrong-spiffe", action: original, permit: permit, attempt: attempt, client: "other", status: 403},
+		{name: "foreign-tenant", action: tenant, permit: permit, attempt: attempt, client: "executor", status: 403},
+		{name: "wrong-audience", action: audience, permit: permit, attempt: attempt, client: "executor", status: 403},
+		{name: "runtime-wrong-agent", action: foreignAgent, permit: permit, attempt: attempt, client: "executor", status: 403, liveReads: 1, observeCurrent: true},
+		{name: "runtime-absent-run", action: foreignRun, permit: permit, attempt: attempt, client: "executor", status: 403, liveReads: 1, observeCurrent: true},
+		{name: "wrong-attempt", action: original, permit: permit, attempt: wrongAttempt, client: "executor", status: 403, liveReads: 1, ledgerReads: 1},
+		{name: "changed-configuration", action: changed, permit: permit, attempt: attempt, client: "executor", status: 403, liveReads: 1, ledgerReads: 1},
+		{name: "second-live-denial", action: original, permit: permit, attempt: attempt, client: "executor", status: 403, liveReads: 2, ledgerReads: 1, liveFailAt: 2, liveErr: executorpep.ErrLiveDenied},
+		{name: "live-unavailable", action: original, permit: permit, attempt: attempt, client: "executor", status: 503, liveReads: 1, liveFailAt: 1, liveErr: errors.New("synthetic source unavailable")},
 	} {
 		p.check(t, ctx, c)
 	}
