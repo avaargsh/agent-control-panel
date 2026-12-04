@@ -63,7 +63,15 @@ Keep the local viewer bound to loopback. Do not expose port 8765 to a LAN, publi
 
 ## 3. Run one harmless completed turn
 
-Create an empty temporary directory and start Codex from that directory. Submit only this test request:
+Create an empty temporary directory and start Codex from that directory. Launch it through the pinned agento11y wrapper with Codex's native OS-enforced workspace sandbox and approval prompt:
+
+~~~bash
+agento11y codex --sandbox workspace-write --ask-for-approval on-request
+~~~
+
+The wrapper forwards these arguments to Codex at the pinned source. Codex documents workspace-write as limiting writes to the active workspace, with network access disabled by default. Do not use --add-dir, --yolo, danger-full-access, or enable sandbox network access. The prompt below is not a security boundary; the OS-enforced sandbox and disposable account are. If the installed Codex CLI does not support these flags, stop and verify its official command reference rather than dropping the sandbox.
+
+Submit only this test request:
 
 > This is a local telemetry smoke test. Work only in the current empty directory. Create a file named smoke.txt containing exactly "agento11y local capture smoke test", read it back, and report whether the contents match. Do not inspect parent directories, access other files, use network tools, or include any credentials or private data.
 
@@ -102,7 +110,7 @@ The repository includes a strict allowlist validator. Save the receipt using onl
   "schema_version": 1,
   "source_commit": "a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7",
   "agent": "codex",
-  "agento11y_version": "0.58.0",
+  "agento11y_version": "<exact output of agento11y --version>",
   "agent_version": "codex <version>",
   "os_family": "linux",
   "verified_at": "2026-12-04T03:00:00Z",
@@ -126,7 +134,8 @@ The repository includes a strict allowlist validator. Save the receipt using onl
 ~~~
 
 ~~~bash
-python3 validate_receipt.py receipt.json
+# Run from the ACP repository root.
+python3 experiments/agento11y-pilot/validate_receipt.py /path/to/receipt.json
 ~~~
 
 The validator rejects unknown fields (including prompts, session IDs, paths and tool content), duplicate JSON keys, oversized input, unpinned source revisions, unsafe forwarding/Guard flags, and missing-versus-zero ambiguity. A PASS validates the receipt shape and operator assertions; it is not cryptographic proof that a real capture occurred.
