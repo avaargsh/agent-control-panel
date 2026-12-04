@@ -74,7 +74,9 @@ func approvalDecide(args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, *endpoint, bytes.NewReader(body))
-	if err != nil { return errors.New(approvalDecisionUnknown) }
+	if err != nil {
+		return errors.New(approvalDecisionUnknown)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-store")
