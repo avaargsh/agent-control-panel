@@ -48,6 +48,66 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             execution(self.key, self.scope, span)
 
+    def test_allowlisted_timeline_metadata_and_source_timestamps(self):
+        self.raw['started_at'] = '2026-12-04T03:00:00.123456789Z'
+        self.raw['completed_at'] = '2026-12-04T03:00:01.000000001Z'
+        self.raw['output'][0]['parts'][0]['tool_call']['name'] = 'Read'
+        row = generation(self.key, self.scope, self.raw)
+        self.assertEqual(row['tool_call_names'], ['Read'])
+        self.assertEqual(row['started_at_unix_nano'], 1796353200123456789)
+        self.assertEqual(row['completed_at_unix_nano'], 1796353201000000001)
+        self.assertEqual(row['duration_ns'], 876543212)
+        self.assertNotIn('synthetic-secret', json.dumps(row))
+
+        span = {'conversation_id': 'session', 'tool_call_id': 'call',
+                'trace_id': '01' * 16, 'span_id': '02' * 8,
+                'tool_name': 'Read', 'started_at': '2026-12-04T03:00:01Z',
+                'completed_at': '2026-12-04T03:00:02.250000000Z',
+                'failed': False, 'error_type': 'tool_error',
+                'error_category': 'filesystem', 'process_exit_code': 0,
+                'arguments': 'synthetic-secret', 'error_message': 'synthetic-secret'}
+        event = execution(self.key, self.scope, span)
+        self.assertEqual(event['tool_name'], 'Read')
+        self.assertEqual(event['error_type'], 'tool_error')
+        self.assertEqual(event['error_category'], 'filesystem')
+        self.assertEqual(event['duration_ns'], 1250000000)
+        self.assertNotIn('synthetic-secret', json.dumps(event))
+
+    def test_missing_times_remain_unknown_and_invalid_time_pairs_fail(self):
+        row = generation(self.key, self.scope, self.raw)
+        self.assertIsNone(row['started_at_unix_nano'])
+        self.assertIsNone(row['completed_at_unix_nano'])
+        self.assertIsNone(row['duration_ns'])
+        span = {'conversation_id': 'session', 'tool_call_id': 'call',
+                'trace_id': '01' * 16, 'span_id': '02' * 8}
+        event = execution(self.key, self.scope, span)
+        self.assertIsNone(event['started_at_unix_nano'])
+        self.assertIsNone(event['completed_at_unix_nano'])
+        self.assertIsNone(event['duration_ns'])
+        for started, completed in (
+            ('2026-12-04T03:00:00Z', None),
+            (None, '2026-12-04T03:00:01Z'),
+            ('2026-12-04T03:00:02Z', '2026-12-04T03:00:01Z'),
+            ('2026-12-04T03:00:00', '2026-12-04T03:00:01Z'),
+            ('2026-12-04T03:00:00.1234567890Z', '2026-12-04T03:00:01Z'),
+        ):
+            bad = dict(self.raw, started_at=started, completed_at=completed)
+            with self.subTest(started=started, completed=completed), self.assertRaises(ValueError):
+                generation(self.key, self.scope, bad)
+
+    def test_tool_name_and_error_categories_are_bounded(self):
+        for name in ('', 'x' * 129, 'Read\\nSecret'):
+            span = {'conversation_id': 'session', 'tool_call_id': 'call',
+                    'trace_id': '01' * 16, 'span_id': '02' * 8,
+                    'tool_name': name}
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                execution(self.key, self.scope, span)
+        span = {'conversation_id': 'session', 'tool_call_id': 'call',
+                'trace_id': '01' * 16, 'span_id': '02' * 8,
+                'tool_name': 'Read', 'error_type': 'x' * 129}
+        with self.assertRaises(ValueError):
+            execution(self.key, self.scope, span)
+
     def test_reject_invalid_counts_and_bounds(self):
         for value in (True, -1, '01', '1e3', '9' * 21, 2**64):
             self.raw['usage']['input_tokens'] = value
