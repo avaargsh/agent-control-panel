@@ -118,6 +118,34 @@ def execution_spec_digest(live):
     return "sha256:" + digest(canonical(snapshot))
 
 
+def configuration_drift_fields(before, after):
+    # Diagnostics only: never output values, labels, environment keys or paths
+    # taken from the container. Compare top-level inspect configuration fields
+    # and known Docker schema member names, not arbitrary map keys.
+    changed = []
+    for section in ("Config", "HostConfig", "Mounts", "Path", "Args"):
+        left, right = before.get(section), after.get(section)
+        if canonical(left) == canonical(right):
+            continue
+        if section in ("Config", "HostConfig") and type(left) is dict and type(right) is dict:
+            for key in sorted(set(left) | set(right)):
+                if key not in left or key not in right or canonical(left[key]) != canonical(right[key]):
+                    # Docker configuration member names are identifiers.
+                    # Unknown/non-identifier keys are deliberately redacted.
+                    known = key if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", key) else "<redacted>"
+                    changed.append(section + "." + known)
+        else:
+            changed.append(section)
+    return sorted(set(changed))
+
+
+def diagnose_configuration_drift(before, after, stage):
+    if execution_spec_digest(before) != execution_spec_digest(after):
+        fields = configuration_drift_fields(before, after)
+        print("OCI_CONFIG_DRIFT stage=" + stage + " fields=" + ",".join(fields),
+              file=sys.stderr, flush=True)
+
+
 def validate_never_started(live):
     s = live.get("State")
     require(type(s) is dict and s.get("Status") == "created"
@@ -253,6 +281,7 @@ def run(image, directory, flags):
         # Re-observe the exact object immediately before the existing fixed
         # synthetic start. This is not an atomic provider/authorization fence.
         fresh = inspect(cid)
+        diagnose_configuration_drift(initial, fresh, "before-start")
         validate_binding(b, fresh)
         validate_never_started(fresh)
         with open(work / "controller.log", "wb") as output:
@@ -269,6 +298,7 @@ def run(image, directory, flags):
         require("OCI_KERNEL_PROFILE_PASS" in (work / "controller.log").read_text().splitlines(),
                 "actual kernel profile missing")
         live = inspect(cid)
+        diagnose_configuration_drift(initial, live, "after-start")
         validate_binding(b, live)
         s = live["State"]
         original = {"binding": b, "started_at": s["StartedAt"], "pid": s["Pid"]}

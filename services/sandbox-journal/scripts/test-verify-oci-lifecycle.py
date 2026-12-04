@@ -66,6 +66,18 @@ class LifecycleBindingTest(unittest.TestCase):
         with self.assertRaisesRegex(oci.Hold, "configuration mismatch"):
             oci.validate_binding(self.binding, drift)
 
+    def test_drift_diagnostics_report_fields_not_values(self):
+        drift = copy.deepcopy(self.live)
+        drift["Config"]["Env"] = ["SECRET_TOKEN=synthetic-value"]
+        drift["HostConfig"]["Memory"] = 134217728
+        drift["Mounts"][0]["Destination"] = "/private/synthetic"
+        self.assertEqual(oci.configuration_drift_fields(self.live, drift),
+                         ["Config.Env", "HostConfig.Memory", "Mounts"])
+        self.assertEqual(oci.configuration_drift_fields(self.live, self.live), [])
+        # A diagnostic result is never used as an authorization decision.
+        with self.assertRaisesRegex(oci.Hold, "configuration mismatch"):
+            oci.validate_binding(self.binding, drift)
+
     def test_missing_configuration_denied(self):
         for key in ("Config", "HostConfig", "Mounts", "Path", "Args"):
             with self.subTest(key=key):
