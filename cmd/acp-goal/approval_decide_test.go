@@ -19,10 +19,10 @@ const (
 func approvalDecisionReceiptForTest(status string, revoked bool, revision uint64) string {
 	raw, _ := json.Marshal(struct {
 		ApprovalID string `json:"approval_id"`
-		Status string `json:"status"`
-		Revision uint64 `json:"revision"`
-		Revoked bool `json:"revoked"`
-		ExpiresAt string `json:"expires_at"`
+		Status     string `json:"status"`
+		Revision   uint64 `json:"revision"`
+		Revoked    bool   `json:"revoked"`
+		ExpiresAt  string `json:"expires_at"`
 	}{testApprovalID, status, revision, revoked, "2020-01-01T00:00:00Z"})
 	return string(raw)
 }
@@ -48,12 +48,12 @@ func approvalDecisionArgs(t *testing.T, handler http.Handler, outcome string) []
 
 func TestDecodeApprovalDecisionReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		body string
-		outcome string
+		name         string
+		body         string
+		outcome      string
 		wantRevision uint64
-		wantRevoked bool
-		ok bool
+		wantRevoked  bool
+		ok           bool
 	}{
 		{"approved", approvalDecisionReceiptForTest("APPROVED", false, 2), "APPROVED", 2, false, true},
 		{"rejected", approvalDecisionReceiptForTest("REJECTED", false, 2), "REJECTED", 2, false, true},
@@ -63,9 +63,9 @@ func TestDecodeApprovalDecisionReceipt(t *testing.T) {
 		{"wrong revision", approvalDecisionReceiptForTest("APPROVED", false, 1), "APPROVED", 2, false, false},
 		{"revoked wrong revision", approvalDecisionReceiptForTest("APPROVED", true, 2), "APPROVED", 2, true, false},
 		{"missing revoked", strings.Replace(approvalDecisionReceiptForTest("APPROVED", false, 2), `,"revoked":false`, "", 1), "APPROVED", 2, false, false},
-		{"unknown field", strings.TrimSuffix(approvalDecisionReceiptForTest("APPROVED", false, 2), "}")+`, "permit":"secret"}`, "APPROVED", 2, false, false},
+		{"unknown field", strings.TrimSuffix(approvalDecisionReceiptForTest("APPROVED", false, 2), "}") + `, "permit":"secret"}`, "APPROVED", 2, false, false},
 		{"duplicate status", strings.Replace(approvalDecisionReceiptForTest("APPROVED", false, 2), `"status":"APPROVED"`, `"status":"REJECTED","status":"APPROVED"`, 1), "APPROVED", 2, false, false},
-		{"trailing value", approvalDecisionReceiptForTest("APPROVED", false, 2)+`{}`, "APPROVED", 2, false, false},
+		{"trailing value", approvalDecisionReceiptForTest("APPROVED", false, 2) + `{}`, "APPROVED", 2, false, false},
 		{"invalid expiry", strings.Replace(approvalDecisionReceiptForTest("APPROVED", false, 2), "2020-01-01T00:00:00Z", "not-a-time", 1), "APPROVED", 2, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,10 +173,10 @@ func TestApprovalDecideCLIReconcilesAmbiguousCommitWithSameIdentity(t *testing.T
 
 func TestApprovalDecideCLIFailsClosedOnConflictAndUntrustedReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name   string
 		status int
-		body string
-		want string
+		body   string
+		want   string
 	}{
 		{"conflict", http.StatusConflict, "private conflict detail", "conflict"},
 		{"unknown commit", http.StatusServiceUnavailable, "private commit detail", "UNKNOWN/HOLD"},
