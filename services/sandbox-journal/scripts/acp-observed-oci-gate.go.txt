@@ -31,13 +31,13 @@ import (
 const acpObservedExecutorID = "spiffe://platform.example/ns/sandbox/sa/executor"
 
 type acpObservedGateProbe struct {
-	store *Store
+	store executorpep.ResolvedLedger
 	root *x509.Certificate
 	roots *x509.CertPool
 	server, executor, other tls.Certificate
 }
 
-func newACPObservedGateProbe(t *testing.T, store *Store) *acpObservedGateProbe {
+func newACPObservedGateProbe(t *testing.T, store executorpep.ResolvedLedger) *acpObservedGateProbe {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil { t.Fatal(err) }
@@ -86,6 +86,7 @@ type acpGateCase struct {
 	liveFailAt int32
 	liveErr error
 	observeCurrent, driftAfterFirstLedger bool
+	afterFirstLedger func(context.Context) error
 }
 
 func acpFixtureOwner(ctx context.Context, mode string) ([]byte, error) {
@@ -136,15 +137,21 @@ func (s *acpObservedLive) VerifyResolvedCurrent(ctx context.Context, executor, _
 }
 
 type acpObservedLedger struct {
-	store *Store
+	store executorpep.ResolvedLedger
 	calls atomic.Int32
 	driftAfterFirstLedger bool
 	drifted atomic.Bool
+	afterFirstLedger func(context.Context) error
+	hookDone atomic.Bool
 }
 
 func (l *acpObservedLedger) InspectResolvedPreEffectLedger(ctx context.Context, permit, attempt string, a action.ActionRequest) error {
 	n := l.calls.Add(1)
 	if err := l.store.InspectResolvedPreEffectLedger(ctx, permit, attempt, a); err != nil { return err }
+	if n == 1 && l.afterFirstLedger != nil {
+		if err := l.afterFirstLedger(ctx); err != nil { return err }
+		l.hookDone.Store(true)
+	}
 	if n == 1 && l.driftAfterFirstLedger {
 		raw, err := acpFixtureOwner(ctx, "--fixture-drift")
 		if err != nil || !bytes.Equal(raw, []byte("OCI_OWNER_DRIFT_APPLIED\n")) {
@@ -159,7 +166,7 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 	t.Helper()
 	t.Run(c.name, func(t *testing.T) {
 		live := &acpObservedLive{failAt: c.liveFailAt, failure: c.liveErr, observeCurrent: c.observeCurrent}
-		ledger := &acpObservedLedger{store: p.store, driftAfterFirstLedger: c.driftAfterFirstLedger}
+		ledger := &acpObservedLedger{store: p.store, driftAfterFirstLedger: c.driftAfterFirstLedger, afterFirstLedger: c.afterFirstLedger}
 		defer func() {
 			if ledger.drifted.Load() {
 				restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -208,6 +215,7 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 		} else if err != nil || resp == nil || resp.StatusCode != c.status {
 			t.Fatalf("unexpected preflight response: %v (error %v), want status %d", resp, err, c.status)
 		}
+		if c.afterFirstLedger != nil && !ledger.hookDone.Load() { t.Fatal("durable approval revocation hook did not commit") }
 		if c.driftAfterFirstLedger && !ledger.drifted.Load() { t.Fatal("real daemon drift not injected") }
 		if live.calls.Load() != c.liveReads || ledger.calls.Load() != c.ledgerReads {
 			t.Fatalf("source read counts live=%d ledger=%d, want %d/%d", live.calls.Load(), ledger.calls.Load(), c.liveReads, c.ledgerReads)

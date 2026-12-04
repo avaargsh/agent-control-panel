@@ -2,7 +2,8 @@ package postgres
 
 // Ephemeral Guard module test while the original OCI fixture is still
 // never-started. Only the fixed fixture owner may inspect or inject bounded
-// drift. No dispatch; approval and Runtime authority remain synthetic.
+// drift. Durable approval is real; reviewer, risk and Runtime inputs are
+// synthetic. No provider dispatch or production authority.
 import (
 	"bytes"
 	"context"
@@ -18,6 +19,9 @@ import (
 
 	"github.com/avaargsh/EngageGuard/internal/action"
 	"github.com/avaargsh/EngageGuard/internal/issuer"
+	"github.com/avaargsh/EngageGuard/internal/approval"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestACPObservedOCIPermitLedger(t *testing.T) {
@@ -114,10 +118,29 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			writer, err := approval.NewPostgres(db, store.trustedSchema)
+			if err != nil { t.Fatal(err) }
+			cfg, err := pgx.ParseConfig(os.Getenv("GUARD_PG_DSN"))
+			if err != nil { t.Fatal(err) }
+			readerDB := stdlib.OpenDB(*cfg)
+			defer readerDB.Close()
+			reader, err := approval.NewPostgres(readerDB, store.trustedSchema)
+			if err != nil { t.Fatal(err) }
+			approvalBinding := approval.Binding{
+				TenantID: resolved.TenantID, OperationID: resolved.OperationID,
+				ActionHash: hash, PolicyVersion: resolved.PolicyVersion,
+			}
+			risk := &lifecycleRiskSource{evidence: issuer.RiskEvidence{
+				Binding: issuer.ReviewBinding(approvalBinding),
+				Revision: authority.result.RiskRevision, Status: issuer.RiskAllowed,
+				ValidUntil: authority.result.ValidUntil,
+			}}
+			review, err := issuer.NewReviewBoundAuthority(authority, reader, risk, time.Now)
+			if err != nil { t.Fatal(err) }
 			service, err := issuer.New(issuer.Config{
 				IssuerIdentity: "spiffe://platform.example/ns/guard/sa/issuer",
-				MaxTTL: 5 * time.Minute, Now: func() time.Time { return now },
-			}, authority, ledger)
+				MaxTTL: 5 * time.Minute, Now: time.Now,
+			}, review, ledger)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,6 +151,26 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 					t.Fatalf("ledger count got %d want %d: %v", count, want, err)
 				}
 			}
+			assertDenied := func() {
+				t.Helper()
+				if p, err := service.Issue(ctx, resolved); !errors.Is(err, issuer.ErrDenied) || p != (issuer.ScopedPermit{}) {
+					t.Fatalf("inactive approval issued/replayed Permit: %v", err)
+				}
+			}
+			assertDenied()
+			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
+			expiry := now.Add(time.Minute)
+			pending, err := writer.Create(ctx, approvalBinding, authority.result.ApprovalRef, "fixture-requester", expiry)
+			if err != nil { t.Fatal(err) }
+			assertDenied()
+			assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 1)
+			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
+			approved, err := writer.Ledger().Decide(ctx, approval.Decision{
+				ID: "fixture-approve", ApprovalID: pending.ID, Binding: approvalBinding,
+				Reviewer: "fixture-reviewer", Outcome: approval.Approved,
+			}, pending.Revision)
+			if err != nil { t.Fatal(err) }
+			assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 2)
 			authority.result.RuntimeAttemptID = "different-attempt"
 			if denied, err := service.Issue(ctx, resolved); !errors.Is(err, issuer.ErrDenied) || denied.PermitID != "" {
 				t.Fatalf("wrong attempt issuance not denied: %v", err)
@@ -138,8 +181,9 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if permit.Draft.Values().RuntimeAttemptID != binding.RuntimeAttemptID {
-				t.Fatal("permit lost original runtime attempt")
+			if v := permit.Draft.Values(); v.RuntimeAttemptID != binding.RuntimeAttemptID ||
+				v.ApprovalRef != approved.ID || v.ActionHash != hash || !v.ExpiresAt.Equal(approved.ExpiresAt) {
+				t.Fatal("permit lost exact approval/attempt/deadline binding")
 			}
 			changed := resolved
 			changedBinding := binding
@@ -165,13 +209,39 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, changed); !errors.Is(err, ErrPreEffectBlocked) {
 				t.Fatalf("changed configuration preflight not denied: %v", err)
 			}
-			probe := newACPObservedGateProbe(t, store)
+			strict, err := NewApprovalBoundPreEffectLedger(store)
+			if err != nil { t.Fatal(err) }
+			probe := newACPObservedGateProbe(t, strict)
 			probe.preTerminal(t, ctx, permit.PermitID, intent.AttemptID, resolved, changed)
 			if terminal == "unknown" {
 				if _, err := store.MarkDispatchUnknown(ctx, resolved.TenantID, resolved.OperationID, intent.AttemptID, "ACK_LOST"); err != nil {
 					t.Fatal(err)
 				}
 			} else {
+				// Commit the real approval revocation after the first successful
+				// strict ledger read. Both OCI observations remain current.
+				probe.check(t, ctx, acpGateCase{
+					name: "approval-revoked-between-pairs", action: resolved,
+					permit: permit.PermitID, attempt: intent.AttemptID,
+					client: "executor", status: 403, liveReads: 2, ledgerReads: 2,
+					observeCurrent: true, afterFirstLedger: func(ctx context.Context) error {
+						_, err := writer.Ledger().Revoke(ctx, approval.Revocation{
+							ID: "fixture-revoke", ApprovalID: approved.ID,
+							Binding: approvalBinding, Actor: "fixture-security-reviewer",
+						}, approved.Revision)
+						return err
+					},
+				})
+				assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 3)
+				if _, err := reader.GetEffectiveApproved(ctx, approvalBinding, approved.ID); !errors.Is(err, approval.ErrInactive) {
+					t.Fatalf("revoked approval remained effective: %v", err)
+				}
+				var permitRevoked bool
+				if err := db.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM guard_permits WHERE permit_id=$1::uuid", permit.PermitID).Scan(&permitRevoked); err != nil || permitRevoked {
+					t.Fatalf("approval gate mutated Permit: %t %v", permitRevoked, err)
+				}
+				assertDenied()
+				t.Log("ACP_GUARD_OCI_APPROVAL_REVOCATION_PASS permit_not_revoked=true dispatch=false")
 				revoked, err := store.RevokeScopedPermit(ctx, resolved.TenantID, permit.PermitID, "sandbox-security-review", "SECURITY_RESPONSE")
 				if err != nil || !revoked {
 					t.Fatalf("revoke: %t %v", revoked, err)
@@ -186,6 +256,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			})
 			t.Log("ACP_GUARD_OCI_MTLS_GATE_PASS terminal=" + terminal + " synthetic_authority=true dispatch=false")
 			t.Log("ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=" + terminal + " dispatch=false")
+			t.Log("ACP_GUARD_OCI_DURABLE_APPROVAL_PASS terminal=" + terminal + " dispatch=false")
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 1)
 			assertCount("SELECT count(*) FROM guard_operation_intents WHERE permit_id=$1::uuid", permit.PermitID, 1)
 			t.Log("ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=" + terminal + " permits=1 claims=1 dispatch=false")

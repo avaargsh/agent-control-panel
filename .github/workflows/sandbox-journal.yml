@@ -105,7 +105,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: fd6202b5c27ade334027a071a694d05f614dedc7
+          ref: 03a69ed4aaef30ca46e898929438b45e258b1640
           path: .guard-oci-contract
           persist-credentials: false
       - name: Compile pinned Guard ledger test (no execution)
@@ -113,7 +113,7 @@ jobs:
         working-directory: .guard-oci-contract
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "fd6202b5c27ade334027a071a694d05f614dedc7"
+          test "$(git rev-parse HEAD)" = "03a69ed4aaef30ca46e898929438b45e258b1640"
           test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
           test ! -e internal/acceptance/postgres/acp_observed_oci_gate_test.go
           cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
@@ -144,6 +144,9 @@ jobs:
           grep -Fxq 'OCI_DISTINCT_LIFECYCLE_OBJECT_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_DURABLE_APPROVAL_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_DURABLE_APPROVAL_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_APPROVAL_REVOCATION_PASS permit_not_revoked=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
@@ -205,7 +208,7 @@ jobs:
         timeout-minutes: 3
         run: |
           set -euo pipefail
-          test "$(git -C .guard-oci-contract rev-parse HEAD)" = "fd6202b5c27ade334027a071a694d05f614dedc7"
+          test "$(git -C .guard-oci-contract rev-parse HEAD)" = "03a69ed4aaef30ca46e898929438b45e258b1640"
           test -n "$ACP_OCI_CONTRACT_FIXTURE"
           test -s "$ACP_OCI_CONTRACT_FIXTURE"
           test ! -e .guard-oci-contract/internal/action/acp_observed_oci_contract_test.go
