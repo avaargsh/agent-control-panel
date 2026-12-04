@@ -195,6 +195,18 @@ jobs:
             'Not connected' 'No task admission or execution'; do
             grep -Fq "$text" "$evidence/operations.html"
           done
+          # The actual browser DOM must expose the same safe command exercised above.
+          for text in 'Prepare a synthetic Goal offline' \
+            'bin/acp-goal prepare --file docs/examples/issue-goal.example.json' \
+            'proposal only; no admitted RunIntent or executed Run' \
+            'No credentials, database, or network required'; do
+            grep -Fq "$text" "$evidence/operations.html"
+          done
+          if grep -Eq '<(form|script|button)([[:space:]]|>)|acp-goal submit' "$evidence/operations.html"; then
+            echo 'Unexpected executable action in read-only Goal guide' >&2
+            exit 1
+          fi
+          echo ACP_OFFLINE_GOAL_GUIDE_BROWSER_PASS
           "${browser[@]}" --user-data-dir="$demo/chrome-shot" --window-size=1280,900 \
             --screenshot="$evidence/operations.png" "$base/operations" > "$demo/chrome-shot.log" 2>&1
           python3 - "$evidence/operations.png" <<'PY'
