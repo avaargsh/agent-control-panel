@@ -209,14 +209,18 @@ jobs:
           echo ACP_OFFLINE_GOAL_GUIDE_BROWSER_PASS
           "${browser[@]}" --user-data-dir="$demo/chrome-shot" --window-size=1280,900 \
             --screenshot="$evidence/operations.png" "$base/operations" > "$demo/chrome-shot.log" 2>&1
-          python3 - "$evidence/operations.png" <<'PY'
+          "${browser[@]}" --user-data-dir="$demo/chrome-mobile" --window-size=390,844 --force-device-scale-factor=1 \
+            --screenshot="$evidence/operations-mobile.png" "$base/operations" > "$demo/chrome-mobile.log" 2>&1
+          python3 - "$evidence/operations.png" "$evidence/operations-mobile.png" <<'PY'
           import struct, sys
           from pathlib import Path
-          data = Path(sys.argv[1]).read_bytes()
-          assert data[:8] == b'\x89PNG\r\n\x1a\n'
-          assert data[12:16] == b'IHDR'
-          assert struct.unpack('>II', data[16:24]) == (1280, 900)
+          for filename, expected in zip(sys.argv[1:], ((1280, 900), (390, 844)), strict=True):
+              data = Path(filename).read_bytes()
+              assert data[:8] == b'\x89PNG\r\n\x1a\n', filename
+              assert data[12:16] == b'IHDR', filename
+              assert struct.unpack('>II', data[16:24]) == expected, filename
           PY
+          echo ACP_OFFLINE_OPERATIONS_MOBILE_CAPTURE_PASS
           printf 'tested_commit=%s\nsource_head=%s\noperations=installed_read_only\nvisual_model=NOT_RUN\nproduction=false\n' \
             "$revision" "$SOURCE_HEAD_SHA" > "$evidence/BUILD-INFO.txt"
           echo ACP_OFFLINE_OPERATIONS_CHROMIUM_PASS
