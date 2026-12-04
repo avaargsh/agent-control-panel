@@ -74,13 +74,14 @@ func validGuardReviewerActionSPIFFE(identity string) bool {
 }
 
 func NewGuardReviewerActionEvidenceClient(
-	origin, expectedSPIFFE, tenant string, roots *x509.CertPool, credential tls.Certificate,
+	origin, expectedServerSPIFFE, expectedClientSPIFFE, tenant string, roots *x509.CertPool, credential tls.Certificate,
 ) (*GuardReviewerActionEvidenceClient, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" ||
 		u.User != nil || u.Opaque != "" || u.Path != "" || u.RawPath != "" ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.String() != origin ||
-		!validGuardReviewerActionSPIFFE(expectedSPIFFE) ||
+		!validGuardReviewerActionSPIFFE(expectedServerSPIFFE) ||
+		!validGuardReviewerActionSPIFFE(expectedClientSPIFFE) ||
 		!validPolicyID(tenant) || roots == nil || len(roots.Subjects()) == 0 ||
 		len(credential.Certificate) == 0 || credential.PrivateKey == nil {
 		return nil, ErrPolicyUnavailable
@@ -89,7 +90,7 @@ func NewGuardReviewerActionEvidenceClient(
 	if err != nil || leaf == nil || leaf.IsCA ||
 		leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
 		len(leaf.URIs) != 1 || leaf.URIs[0] == nil ||
-		!validGuardReviewerActionSPIFFE(leaf.URIs[0].String()) {
+		leaf.URIs[0].String() != expectedClientSPIFFE {
 		return nil, ErrPolicyUnavailable
 	}
 	now := time.Now()
@@ -114,7 +115,7 @@ func NewGuardReviewerActionEvidenceClient(
 				server := state.PeerCertificates[0]
 				now := time.Now()
 				if server == nil || server.IsCA || len(server.URIs) != 1 ||
-					server.URIs[0] == nil || server.URIs[0].String() != expectedSPIFFE ||
+					server.URIs[0] == nil || server.URIs[0].String() != expectedServerSPIFFE ||
 					now.Before(server.NotBefore) || !now.Before(server.NotAfter) ||
 					server.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
 					!hasReviewerServerAuth(server) {
