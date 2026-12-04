@@ -78,3 +78,27 @@ control or proof of authenticated tenancy. The fixture uses an ephemeral key;
 production key custody/rotation, snapshot consistency, source authentication,
 retention, backend transport and real-agent capture remain unimplemented.
 The harness does not emit raw data or send any events to shared storage.
+
+
+## Experimental OTLP snapshot wire mapping
+
+The `otlp_projection.py` helper encodes already projected observations as
+the protobuf JSON mapping of an OTLP ExportTraceServiceRequest (base64 byte
+fields, decimal strings for uint64). This is not the OTLP/HTTP hex-ID JSON
+wire format; parse into official protobuf messages for gRPC transport.
+External snapshot-only spans use explicit `acp.observation.*` attributes,
+not authoritative Runtime spans or gen_ai billing usage. Missing token
+counts remain absent; unsigned counts are decimal strings. Snapshot time is
+not event time or duration; do not interpret these as real execution latency.
+A shared call reference is not a causal parent relationship. Deterministic
+transport IDs are domain-separated from the external reference, with in-batch
+collision checks only. Preserve the exact encoded request on retry; durable
+deduplication, delivery, source trust, retention and key management are
+separate unresolved requirements. No authentication or network operation is
+performed by the helper.
+
+Next integration gate: use the existing LLM Telemetry Pipeline's pinned
+Collector/Jaeger dual-scope lab (TLS bearer ingest and mTLS query) with
+the generated protobuf request, check exact readback and denial on wrong
+credentials, and keep the authoritative usage ledger untouched. Do not
+deploy another receiver or treat a fixture as a real user session.
