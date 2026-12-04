@@ -10,12 +10,20 @@ SCOPE = ('tenant-a', 'project-a', 'installation-a')
 STAMP = 1796349600000000000
 
 
-def fixture(scope=SCOPE):
+def fixture(scope=SCOPE, with_times=False):
     raw = {'id': 'generation', 'conversation_id': 'session', 'input': ['secret-canary'],
            'usage': {'input_tokens': '0', 'output_tokens': str(2**64 - 1)},
-           'output': [{'parts': [{'tool_call': {'id': 'call', 'input_json': 'secret-canary'}}]}]}
+           'output': [{'parts': [{'tool_call': {'id': 'call', 'name': 'Read',
+                                                 'input_json': 'secret-canary'}}]}]}
     tool = {'conversation_id': 'session', 'tool_call_id': 'call', 'trace_id': '01'*16,
-            'span_id': '02'*8, 'failed': True, 'process_exit_code': 0}
+            'span_id': '02'*8, 'tool_name': 'Read', 'failed': True, 'process_exit_code': 0}
+    if with_times:
+        raw['started_at'] = '2026-12-04T03:00:00.123456789Z'
+        raw['completed_at'] = '2026-12-04T03:00:01.000000001Z'
+        tool['started_at'] = '2026-12-04T03:00:01Z'
+        tool['completed_at'] = '2026-12-04T03:00:02.250000000Z'
+        tool['error_type'] = 'tool_error'
+        tool['error_category'] = 'filesystem'
     return {'generations': [generation(KEY, scope, raw)], 'executions': [execution(KEY, scope, tool)]}
 
 
@@ -77,6 +85,24 @@ class OTLPProjectionTest(unittest.TestCase):
         for stamp in (True, 0, -1, 2**64):
             with self.assertRaises(ValueError):
                 export_request(fixture(), stamp)
+
+    def test_source_timestamps_and_tool_names_are_preserved_without_content(self):
+        result = export_request(fixture(with_times=True), STAMP)
+        g, e = spans(result)
+        ga, ea = attrs(g), attrs(e)
+        self.assertEqual(g['startTimeUnixNano'], '1796353200123456789')
+        self.assertEqual(g['endTimeUnixNano'], '1796353201000000001')
+        self.assertEqual(e['startTimeUnixNano'], '1796353201000000000')
+        self.assertEqual(e['endTimeUnixNano'], '1796353202250000000')
+        self.assertEqual(ga['acp.observation.timestamp_semantics']['stringValue'], 'source_event_time')
+        self.assertEqual(ea['acp.observation.timestamp_semantics']['stringValue'], 'source_event_time')
+        self.assertEqual(ga['acp.observation.duration_ns']['stringValue'], '876543212')
+        self.assertEqual(ea['acp.observation.duration_ns']['stringValue'], '1250000000')
+        self.assertEqual(ga['acp.observation.tool_call_names']['arrayValue']['values'][0]['stringValue'], 'Read')
+        self.assertEqual(ea['acp.observation.tool_name']['stringValue'], 'Read')
+        self.assertEqual(ea['acp.observation.error_type']['stringValue'], 'tool_error')
+        self.assertEqual(ea['acp.observation.error_category']['stringValue'], 'filesystem')
+        self.assertNotIn('secret-canary', json.dumps(result))
 
     def test_proposal_only_stays_proposal(self):
         raw = fixture()
