@@ -101,23 +101,28 @@ def generation(key, scope, raw):
     if model is None:
         model = {}
     model = _object(model)
-    calls, names = [], []
+    calls = {}
+    proposals = 0
     for message in _array(raw.get('output', [])):
         for part in _array(_object(message).get('parts', [])):
             part = _object(part)
             if 'tool_call' in part:
                 call = _object(part['tool_call'])
-                if len(calls) >= 128:
+                proposals += 1
+                if proposals > 128:
                     raise ValueError('too many tool proposals')
-                calls.append(_ref(key, scope, 'call', session, call.get('id')))
-                names.append(_label(call.get('name')))
+                ref = _ref(key, scope, 'call', session, call.get('id'))
+                name = _label(call.get('name'))
+                if ref in calls and calls[ref] != name:
+                    raise ValueError('conflicting tool proposal label')
+                calls[ref] = name
     started, completed, duration = _timeline(raw)
     return {'source': 'agento11y', 'kind': 'generation',
             'session_ref': _ref(key, scope, 'session', session),
             'generation_ref': _ref(key, scope, 'generation', session, raw.get('id')),
             'usage': {k: _count(usage[k]) if k in usage else None for k in
                       ('input_tokens', 'output_tokens', 'total_tokens')},
-            'tool_call_refs': calls, 'tool_call_names': names,
+            'tool_call_refs': list(calls), 'tool_call_names': list(calls.values()),
             'started_at_unix_nano': started, 'completed_at_unix_nano': completed,
             'duration_ns': duration,
             'agent_name': _label(raw.get('agent_name')),

@@ -111,6 +111,19 @@ class OTLPProjectionTest(unittest.TestCase):
         self.assertEqual(ga['acp.observation.model_name']['stringValue'], 'gpt-test')
         self.assertNotIn('secret-canary', json.dumps(result))
 
+    def test_missing_tool_names_use_reserved_empty_string_without_losing_alignment(self):
+        row = fixture()
+        generation = row['generations'][0]
+        generation['tool_call_names'] = [None, 'Read']
+        generation['tool_call_refs'].append('b' * 64)
+        output = attrs(spans(export_request(row, STAMP))[0])
+        self.assertEqual(output['acp.observation.tool_call_names']['arrayValue']['values'],
+                         [{'stringValue': ''}, {'stringValue': 'Read'}])
+        self.assertEqual(len(output['acp.observation.tool_call_refs']['arrayValue']['values']), 2)
+        generation['tool_call_names'][0] = ''
+        with self.assertRaises(ValueError):
+            export_request(row, STAMP)
+
     def test_proposal_only_stays_proposal(self):
         raw = fixture()
         raw['executions'] = []

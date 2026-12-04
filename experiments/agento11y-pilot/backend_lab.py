@@ -187,10 +187,10 @@ def lab(source, export_dir, sender):
                 except (OSError, urllib.error.URLError):
                     time.sleep(1)
             else: raise RuntimeError('fixture readiness failed')
-        requests = {name:json.loads((export_dir/(name+'.json')).read_bytes()) for name in ('a','b','usage')}
+        requests = {name:json.loads((export_dir/(name+'.json')).read_bytes()) for name in ('a','b','usage','unnamed')}
         send('a','b','b','deny')
         send('b','a','a','deny')
-        for scope,name in (('a','a'),('b','b'),('a','usage')):
+        for scope,name in (('a','a'),('b','b'),('a','usage'),('a','unnamed')):
             send(scope,scope,name,'allow')
             wait(scope,requests[name])
         for scope,other in (('a','b'),('b','a')):
@@ -202,8 +202,10 @@ def lab(source, export_dir, sender):
                 except urllib.error.URLError as error:
                     if not isinstance(error.reason,ssl.SSLError): raise
                 else: raise ValueError('wrong or absent certificate accepted')
-        body = query('b','b',ids(requests['usage'])[0])
-        if body and rows(body): raise ValueError('cross-scope usage trace visible')
+        for name in ('usage', 'unnamed'):
+            body = query('b','b',ids(requests[name])[0])
+            if body and rows(body): raise ValueError('cross-scope fixture trace visible')
+        print('PASS missing tool name preserves call-array alignment through protobuf and backend')
         print('PASS exact snapshot span attributes, including tool call references and usage absence')
         print('PASS actual Collector TLS bearer ingress and Jaeger mTLS scoped snapshot readback')
     finally:

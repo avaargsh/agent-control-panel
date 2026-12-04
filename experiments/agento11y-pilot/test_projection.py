@@ -110,6 +110,19 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             execution(self.key, self.scope, span)
 
+    def test_duplicate_proposals_preserve_first_order_and_reject_conflicting_names(self):
+        part = self.raw['output'][0]['parts'][0]
+        part['tool_call']['name'] = 'Read'
+        parts = self.raw['output'][0]['parts']
+        parts.extend([{'tool_call': {'id': 'other', 'name': 'Write'}},
+                      {'tool_call': {'id': 'call', 'name': 'Read'}}])
+        row = generation(self.key, self.scope, self.raw)
+        self.assertEqual(len(row['tool_call_refs']), 2)
+        self.assertEqual(row['tool_call_names'], ['Read', 'Write'])
+        parts[-1]['tool_call']['name'] = 'Write'
+        with self.assertRaises(ValueError):
+            generation(self.key, self.scope, self.raw)
+
     def test_reject_invalid_counts_and_bounds(self):
         for value in (True, -1, '01', '1e3', '9' * 21, 2**64):
             self.raw['usage']['input_tokens'] = value

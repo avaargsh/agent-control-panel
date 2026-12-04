@@ -223,8 +223,15 @@ def check(binary, upstream, export_dir=None):
                         other["executions"][0]["execution_ref"] != e["execution_ref"],
                         "scope reference collision")
                 if export_dir is not None:
+                    # Dedicated synthetic wire edge case: derive distinct
+                    # transport IDs, then simulate an absent proposal label.
+                    # This is not evidence that a real source omitted its label.
+                    unnamed = project_session(key, (*scope[:2], "fixture-unnamed"),
+                                              SESSION, generation_data, span_data)
+                    unnamed["generations"][0]["tool_call_names"] = [None] * len(g["tool_call_refs"])
                     # Only fixture projections escape the isolated namespace.
-                    for name, snapshot in (("a", projected), ("b", other), ("usage", counts)):
+                    for name, snapshot in (("a", projected), ("b", other), ("usage", counts),
+                                           ("unnamed", unnamed)):
                         payload = json.dumps(export_request(snapshot, time.time_ns())).encode()
                         require(all(value.encode() not in payload for value in (CANARY, SESSION, CALL)),
                                 "raw fixture content in export")

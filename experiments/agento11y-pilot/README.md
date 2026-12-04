@@ -124,3 +124,16 @@ The same disposable Daemon harness exports only synthetic projected snapshots in
 Before any real Codex capture, follow [REAL-AGENT-CAPTURE.md](REAL-AGENT-CAPTURE.md). It requires a disposable OS account and workspace, Local only mode, no Cloud/OTLP credentials or forwarding, Guards disabled, Codex workspace sandboxing and a sanitized receipt. The upstream local store retains full conversation content; do not use a normal work account or real project data.
 
 The proposed LTP/ACP trust boundary and dynamic authorization dependency are documented in [TENANT-INTEGRATION-CONTRACT.md](TENANT-INTEGRATION-CONTRACT.md).
+
+
+### Tool call label presence
+
+Projected proposal references and optional names are parallel ordered arrays.
+Exactly repeated reference/name pairs collapse; conflicting names for the same
+reference reject the snapshot. The protobuf JSON wire mapping uses a reserved
+empty `stringValue` for an absent proposal name (never `nullValue`, which is not
+an OTLP AnyValue field). Genuine names remain non-empty; the consumer must
+interpret the reserved value as unknown, not as a reported tool name. The
+synthetic backend acceptance fixture exercises this representation through
+the official protobuf client, the pinned Collector and Jaeger, including
+negative cross-scope queries. It is not proof of a real unnamed tool capture.

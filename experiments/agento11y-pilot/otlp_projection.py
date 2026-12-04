@@ -131,7 +131,9 @@ def export_request(snapshot, timestamp_ns):
                 name_values = []
                 for name in names:
                     if name is None:
-                        name_values.append({'nullValue': 'NULL_VALUE'})
+                        # AnyValue has no nullValue. Empty string is reserved for
+                        # absent names; genuine names must be non-empty.
+                        name_values.append({'stringValue': ''})
                     elif (not isinstance(name, str) or not name.strip() or len(name) > 128
                           or any(ord(char) < 32 or ord(char) == 127 for char in name)):
                         raise ValueError('invalid tool call name')
