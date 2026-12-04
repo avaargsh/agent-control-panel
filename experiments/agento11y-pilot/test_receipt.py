@@ -97,6 +97,13 @@ class ReceiptValidationTest(unittest.TestCase):
         with self.assertRaises(ReceiptError):
             validate_receipt(receipt)
 
+    def test_rejects_non_string_discriminators(self):
+        for field, value in (("agent", []), ("os_family", {}), ("usage_state", [])):
+            receipt = valid_receipt()
+            receipt[field] = value
+            with self.subTest(field=field), self.assertRaises(ReceiptError):
+                validate_receipt(receipt)
+
     def test_loader_rejects_duplicate_json_keys_and_oversized_receipts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "receipt.json"
