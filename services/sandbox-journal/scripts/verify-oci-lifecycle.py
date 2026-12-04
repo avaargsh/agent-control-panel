@@ -100,8 +100,39 @@ def inspect(cid):
     return data[0]
 
 
+def execution_spec_digest(live):
+    # Fixture-local observation, NOT the normative cross-service OCI contract.
+    # Hash the daemon's complete configuration objects, not caller arguments.
+    # Never persist or print raw configuration (even in this synthetic fixture).
+    snapshot = {}
+    for key, expected in (("Config", dict), ("HostConfig", dict),
+                          ("Mounts", list), ("Path", str), ("Args", list)):
+        value = live.get(key)
+        require(type(value) is expected, "incomplete execution configuration")
+        snapshot[key] = value
+    require(bool(snapshot["Config"]) and bool(snapshot["HostConfig"])
+            and snapshot["Path"].startswith("/")
+            and all(type(v) is str for v in snapshot["Args"])
+            and all(type(v) is dict for v in snapshot["Mounts"]),
+            "invalid execution configuration")
+    return "sha256:" + digest(canonical(snapshot))
+
+
+def validate_never_started(live):
+    s = live.get("State")
+    require(type(s) is dict and s.get("Status") == "created"
+            and all(s.get(k) is False for k in ("Running", "Paused", "Restarting", "Dead"))
+            and type(s.get("Pid")) is int and s["Pid"] == 0
+            and all(type(s.get(k)) is str and
+                    re.fullmatch(r"0001-01-01T00:00:00(?:\.0+)?Z", s[k])
+                    for k in ("StartedAt", "FinishedAt"))
+            and type(live.get("RestartCount")) is int and live["RestartCount"] == 0,
+            "original never-started state unverified")
+
+
 def validate_binding(b, live):
-    require(set(b) == {"scope", "nonce", "engine", "image", "id"}, "binding shape")
+    require(set(b) == {"scope", "nonce", "engine", "image", "id", "execution_spec_digest"},
+            "binding shape")
     require(b["scope"] == scope(b["nonce"]) and b["engine"] == local_engine(),
             "scope or engine mismatch")
     require(bool(ID.fullmatch(b["id"])) and b["image"].startswith("sha256:")
@@ -113,6 +144,8 @@ def validate_binding(b, live):
             and labels.get("acp.oci.binding") == digest(canonical(b["scope"]))
             and live["HostConfig"]["RestartPolicy"]["Name"] == "no"
             and live["RestartCount"] == 0, "original object binding mismatch")
+    require(b["execution_spec_digest"] == execution_spec_digest(live),
+            "original execution configuration mismatch")
 
 
 def live_state(b, original):
@@ -209,11 +242,19 @@ def run(image, directory, flags):
 
     try:
         cid = create(identity)
-        b = {"scope": identity, "nonce": nonce, "engine": engine, "image": image_id, "id": cid}
-        validate_binding(b, inspect(cid))
+        initial = inspect(cid)
+        validate_never_started(initial)
+        b = {"scope": identity, "nonce": nonce, "engine": engine, "image": image_id,
+             "id": cid, "execution_spec_digest": execution_spec_digest(initial)}
+        validate_binding(b, initial)
         # Persist original object ID BEFORE attempting its start.
         binding_hash = publish(work / "binding.json", b)
         require(read_record(work / "binding.json", binding_hash) == b, "binding replay")
+        # Re-observe the exact object immediately before the existing fixed
+        # synthetic start. This is not an atomic provider/authorization fence.
+        fresh = inspect(cid)
+        validate_binding(b, fresh)
+        validate_never_started(fresh)
         with open(work / "controller.log", "wb") as output:
             controller = subprocess.Popen(["docker", "container", "start", "--attach", cid],
                                           stdout=output, stderr=subprocess.STDOUT)
