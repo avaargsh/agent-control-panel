@@ -75,7 +75,17 @@ def verify(body, request):
         observed = {a['key']: a['value'] for a in attributes}
         expected_attrs = {a['key']: a['value'] for a in original['attributes']}
         if len(observed) != len(attributes) or observed.keys() != expected_attrs.keys():
-            raise ValueError('unexpected, missing or duplicate span attribute')
+            # Only synthetic fixture keys, never attribute values, are reported.
+            # Unknown names are reduced to safe printable identifier characters.
+            missing = sorted(expected_attrs.keys() - observed.keys())
+            extra = sorted(observed.keys() - expected_attrs.keys())
+            def safe_key(key):
+                return key if len(key) <= 128 and all(c.isascii() and
+                    (c.isalnum() or c in '._-') for c in key) else '<non-identifier>'
+            raise ValueError('unexpected, missing or duplicate span attribute: '
+                             f'span={original["name"]} missing={missing} '
+                             f'extra={[safe_key(k) for k in extra]} '
+                             f'duplicates={len(attributes)-len(observed)}')
         for key, value in expected_attrs.items():
             if not attribute_matches(observed[key], value):
                 raise ValueError('metadata readback mismatch: ' + key)
