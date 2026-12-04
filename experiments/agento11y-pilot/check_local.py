@@ -13,6 +13,8 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
+from store_projection import MAX_BYTES, project_session
+
 UPSTREAM = "a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7"
 CANARY = "ghp_" + "a" * 36  # synthetic string; never a real credential
 SESSION = "codex-sess-1"
@@ -93,6 +95,14 @@ def wait_endpoint(binary, env, proc):
     raise RuntimeError("local daemon startup timeout")
 
 
+def read_snapshot(path):
+    # Only used with known fixture paths in this experiment's disposable home.
+    with path.open("rb") as source:
+        data = source.read(MAX_BYTES + 1)
+    require(len(data) <= MAX_BYTES, "snapshot exceeds pilot limit")
+    return data
+
+
 def guard_check(binary, env, command, expected, code, rule=None):
     data = json.loads(cli(binary, env, "guards", "test", "--json", "--agent",
                           "codex", "--", command, code=code))
@@ -157,7 +167,8 @@ def check(binary, upstream):
                 require(len(response["results"]) == 2
                         and all(item["accepted"] for item in response["results"]),
                         "usage presence exports not accepted")
-                raw = (state / "conversations/usage-presence.jsonl").read_text().splitlines()
+                usage_data = read_snapshot(state / "conversations/usage-presence.jsonl")
+                raw = usage_data.splitlines()
                 raw_by_id = {item["generation_id"]: item["generation"]
                              for item in map(json.loads, raw)}
                 require("usage" not in raw_by_id["missing-usage"]
@@ -169,7 +180,8 @@ def check(binary, upstream):
                 print("PASS source usage presence retained; viewer zero is ambiguous", flush=True)
                 # An actual execute_tool span, not a tool call inferred to have run.
                 json_request(endpoint, "/otlp/v1/traces", "POST", trace)
-                spans = (state / "tool-spans" / (SESSION + ".jsonl")).read_text().splitlines()
+                span_data = read_snapshot(state / "tool-spans" / (SESSION + ".jsonl"))
+                spans = span_data.decode("utf-8").splitlines()
                 require(len(spans) == 1, "tool span not persisted")
                 span = json.loads(spans[0])
                 require(span["conversation_id"] == SESSION and span["tool_call_id"] == CALL
@@ -182,6 +194,34 @@ def check(binary, upstream):
                 require(CANARY not in spans[0] and "secret result" not in spans[0]
                         and "secret exception" not in spans[0], "tool span leaked content")
                 print("PASS synthetic generation + separate tool execution correlation; local content retained",
+                      flush=True)
+                # Project persisted daemon output, not the original injected payload.
+                generation_data = read_snapshot(state / "conversations" / (SESSION + ".jsonl"))
+                require(CANARY.encode() in generation_data, "raw fixture canary missing")
+                key = os.urandom(32)
+                scope = ("fixture-tenant", "fixture-project", "fixture-installation")
+                projected = project_session(key, scope, SESSION, generation_data, span_data)
+                require(len(projected["generations"]) == len(projected["executions"]) == 1,
+                        "unexpected projected cardinality")
+                g, e = projected["generations"][0], projected["executions"][0]
+                require(g["session_ref"] == e["session_ref"] and
+                        g["tool_call_refs"] == [e["tool_call_ref"]], "projection join mismatch")
+                require(g["usage"] == {"input_tokens": 120, "output_tokens": 40, "total_tokens": 160}
+                        and e["failed"] is True and e["process_exit_code"] == 0,
+                        "projected usage or status mismatch")
+                encoded = json.dumps(projected)
+                require(all(value not in encoded for value in (CANARY, SESSION, CALL)),
+                        "raw content or identifiers in projection")
+                counts = project_session(key, scope, "usage-presence", usage_data, b"")
+                require(len(counts["generations"]) == 2 and not counts["executions"] and
+                        {tuple(row["usage"].values()) for row in counts["generations"]}
+                        == {(None, None, None), (0, 0, 0)}, "projected usage presence mismatch")
+                other = project_session(key, ("other-tenant", *scope[1:]), SESSION,
+                                        generation_data, span_data)
+                require(other["generations"][0]["session_ref"] != g["session_ref"] and
+                        other["executions"][0]["execution_ref"] != e["execution_ref"],
+                        "scope reference collision")
+                print("PASS persisted daemon metadata projection; raw identifiers omitted; scoped references",
                       flush=True)
                 packs = ("secrets", "files", "git", "destructive", "permissions", "disk")
                 json_request(endpoint, "/api/v1/guards", "PUT",

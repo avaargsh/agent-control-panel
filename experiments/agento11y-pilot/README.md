@@ -62,3 +62,19 @@ a real local agent installation.
   metadata-only ACP timeline, missing-vs-zero semantics, cross-tenant negatives,
   resource/cost limits, and CI review. No production readiness or main protection
   exception is implied.
+
+
+## Experimental metadata projection
+
+`projection.py` and `store_projection.py` are offline experiment helpers, not
+serving APIs or a production ingestion contract. The existing isolated daemon
+harness now checks the actual persisted generation and tool-span JSONL using
+these helpers. Each snapshot is limited to 1 MiB and 256 records; invalid JSON,
+duplicate JSON keys, mismatched sessions and conflicting projected metadata
+are rejected. Identical projected records are collapsed, which is not proof
+that the original payloads were identical. External references are HMAC scoped
+by a trusted caller's tenant/project/installation tuple; this is not access
+control or proof of authenticated tenancy. The fixture uses an ephemeral key;
+production key custody/rotation, snapshot consistency, source authentication,
+retention, backend transport and real-agent capture remain unimplemented.
+The harness does not emit raw data or send any events to shared storage.
