@@ -252,7 +252,7 @@ func TestGuardReviewerActionEvidenceClientMapsExplicitDenial(t *testing.T) {
 	}
 	server.StartTLS()
 	defer server.Close()
-	client, err := NewGuardReviewerActionEvidenceClient(server.URL, guardActionEvidenceTestServerSPIFFE, "tenant-a", roots, clientCert)
+	client, err := NewGuardReviewerActionEvidenceClient(server.URL, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE, "tenant-a", roots, clientCert)
 	if err != nil {
 		t.Fatal(err)
 	}
