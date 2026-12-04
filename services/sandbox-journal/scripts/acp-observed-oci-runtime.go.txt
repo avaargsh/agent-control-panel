@@ -48,12 +48,13 @@ func main() {
 	}
 	// Only the necessary binding leaves the read process.
 	if err := json.NewEncoder(os.Stdout).Encode(struct {
-		Tenant  string `json:"tenant"`
-		Run     string `json:"run"`
-		Attempt string `json:"attempt"`
-		Turn    string `json:"turn"`
-		Agent   string `json:"agent"`
-	}{s.TenantID, s.RunID, s.RunAttemptID, s.TurnID, s.AgentID}); err != nil {
+		Tenant    string `json:"tenant"`
+		Run       string `json:"run"`
+		Attempt   string `json:"attempt"`
+		Turn      string `json:"turn"`
+		Execution string `json:"execution"`
+		Agent     string `json:"agent"`
+	}{s.TenantID, s.RunID, s.RunAttemptID, s.TurnID, s.TemporalExecutionID, s.AgentID}); err != nil {
 		os.Exit(2)
 	}
 }

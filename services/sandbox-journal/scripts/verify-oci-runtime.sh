@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # CI only. Reuse the pinned Guard live-Runtime fixture contract with a single
-# Run and fixed OCI test; no Temporal worker, real reviewer or protected effect.
+# Run and fixed OCI test. Initial execution is real Temporal; reviewer/risk
+# remain fixtures and no protected effect is dispatched.
 set -euo pipefail
 : "${ACP_OCI_RUNTIME_OBSERVER:?pinned Guard test observer required}"
+: "${ACP_OCI_RUNTIME_RECOVERY_BIN:?pinned Runtime Temporal test required}"
 : "${RUNTIME_EXECUTION_AUTHORITY_BIN:?pinned Runtime authority required}"
 : "${GUARD_RUNTIME_EXECUTION_TEST_DSN:?isolated read-only role required}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,7 +13,18 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(mktemp -d)"
 pid=""
 execution_pid=""
+recovery_pid=""
 cleanup() {
+  local rc=$?
+  if [[ -n "$recovery_pid" ]]; then
+    # Failure-only cleanup of the private Runtime test process group,
+    # including its owned Temporal dev server and Worker subprocess.
+    kill -- "-$recovery_pid" 2>/dev/null || true
+    wait "$recovery_pid" 2>/dev/null || true
+  fi
+  if [[ "$rc" != 0 && -f "$root/recovery.log" ]]; then
+    cat "$root/recovery.log" >&2
+  fi
   if [[ -n "$execution_pid" ]]; then
     kill "$execution_pid" 2>/dev/null || true
     wait "$execution_pid" 2>/dev/null || true
@@ -86,29 +99,44 @@ PY
 )"
 export GUARD_RUNTIME_RUN
 
-# A real API admission created the Run. Model only its execution history in
-# this disposable database, never claim that a Temporal Worker ran it.
-identities="$(psql "$GUARD_RUNTIME_TEST_FIXTURE_DSN" -v ON_ERROR_STOP=1 -v run="$GUARD_RUNTIME_RUN" -qAt <<'SQL'
-BEGIN;
-UPDATE runs SET status='RUNNING',updated_at=clock_timestamp()
-WHERE tenant_id='tenant-1' AND run_id=:'run'::uuid;
-INSERT INTO runtime_run_attempts(tenant_id,run_id,run_attempt_id,workflow_id,temporal_execution_id)
-SELECT tenant_id,run_id,pg_catalog.gen_random_uuid(),workflow_id,pg_catalog.gen_random_uuid()
-FROM runs WHERE tenant_id='tenant-1' AND run_id=:'run'::uuid
-RETURNING run_attempt_id::text AS attempt \gset
-INSERT INTO runtime_current_attempts(tenant_id,run_id,attempt_id,generation,breaker_epoch)
-VALUES ('tenant-1',:'run'::uuid,:'attempt'::uuid,1,1);
-INSERT INTO runtime_decision_turns(tenant_id,run_id,run_attempt_id,turn_id,invocation_id,turn_index)
-SELECT 'tenant-1',:'run'::uuid,:'attempt'::uuid,id,id,1
-FROM (SELECT pg_catalog.gen_random_uuid() AS id) AS fixture
-RETURNING turn_id::text AS turn \gset
-COMMIT;
-SELECT :'attempt' || '|' || :'turn';
-SQL
+# The actual Runtime Outbox and reference-only Temporal Worker create and
+# persist this execution. The first Worker waits while Guard owns PENDING.
+export ACP_OCI_RUNTIME_RECOVERY_DIR="$root/recovery"
+mkdir -m 0700 "$ACP_OCI_RUNTIME_RECOVERY_DIR"
+setsid env -i PATH="$PATH" HOME="$HOME" \
+  ACP_OCI_TEMPORAL_FIXTURE=1 TEST_DATABASE_URL="$GUARD_RUNTIME_TEST_FIXTURE_DSN" \
+  GUARD_RUNTIME_TENANT="$GUARD_RUNTIME_TENANT" GUARD_RUNTIME_RUN="$GUARD_RUNTIME_RUN" \
+  ACP_OCI_RUNTIME_RECOVERY_DIR="$ACP_OCI_RUNTIME_RECOVERY_DIR" \
+  "$ACP_OCI_RUNTIME_RECOVERY_BIN" -test.v -test.run='^TestACPOCIApprovalTemporalRecovery$' -test.timeout=250s >"$root/recovery.log" 2>&1 &
+recovery_pid=$!
+ready=0
+for _ in $(seq 1 120); do
+  if ! kill -0 "$recovery_pid" 2>/dev/null; then
+    echo 'isolated Runtime Temporal recovery test exited early' >&2
+    exit 1
+  fi
+  if [[ -s "$ACP_OCI_RUNTIME_RECOVERY_DIR/runtime-ready.json" ]]; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[[ "$ready" == 1 ]]
+identities="$(python3 - "$ACP_OCI_RUNTIME_RECOVERY_DIR/runtime-ready.json" <<'PY'
+import json, os, sys, uuid
+with open(sys.argv[1], encoding="utf-8") as f:
+    value = json.load(f)
+assert set(value) == {"tenant", "run", "attempt", "turn", "execution"}
+assert value["tenant"] == os.environ["GUARD_RUNTIME_TENANT"]
+assert value["run"] == os.environ["GUARD_RUNTIME_RUN"]
+for key in ("run", "attempt", "turn", "execution"):
+    assert str(uuid.UUID(value[key])) == value[key]
+print("|".join(value[key] for key in ("attempt", "turn", "execution")))
+PY
 )"
-IFS='|' read -r ACP_OCI_RUNTIME_ATTEMPT ACP_OCI_RUNTIME_TURN <<< "$identities"
-export ACP_OCI_RUNTIME_ATTEMPT ACP_OCI_RUNTIME_TURN
-test -n "$ACP_OCI_RUNTIME_ATTEMPT" && test -n "$ACP_OCI_RUNTIME_TURN"
+IFS='|' read -r ACP_OCI_RUNTIME_ATTEMPT ACP_OCI_RUNTIME_TURN ACP_OCI_RUNTIME_EXECUTION <<< "$identities"
+export ACP_OCI_RUNTIME_ATTEMPT ACP_OCI_RUNTIME_TURN ACP_OCI_RUNTIME_EXECUTION
+test -n "$ACP_OCI_RUNTIME_ATTEMPT" && test -n "$ACP_OCI_RUNTIME_TURN" && test -n "$ACP_OCI_RUNTIME_EXECUTION"
 export GUARD_RUNTIME_CA="$root/ca.crt" GUARD_RUNTIME_CERT="$root/guard.crt" GUARD_RUNTIME_KEY="$root/guard.key"
 # The dedicated Runtime execution reader uses a different server identity
 # and a SELECT-only PostgreSQL role, not the ACP API's writer credential.
@@ -167,9 +195,20 @@ assert observed == {
     "run": os.environ["GUARD_RUNTIME_RUN"],
     "attempt": os.environ["ACP_OCI_RUNTIME_ATTEMPT"],
     "turn": os.environ["ACP_OCI_RUNTIME_TURN"],
+    "execution": os.environ["ACP_OCI_RUNTIME_EXECUTION"],
     "agent": "agent-1",
 }
 PY
 echo 'ACP_OCI_RUNTIME_RECEIPT_OBSERVED isolated_attempt_turn=true'
 umask "$original_umask"
 bash "$script_dir/verify-oci-isolation.sh"
+# Parent has kept the original Guard object never-started and retired it.
+# Only now allow cancellation of the isolated canonical Workflow.
+printf '%s\n' done >"$ACP_OCI_RUNTIME_RECOVERY_DIR/oci-done.tmp"
+mv "$ACP_OCI_RUNTIME_RECOVERY_DIR/oci-done.tmp" "$ACP_OCI_RUNTIME_RECOVERY_DIR/oci-done"
+wait "$recovery_pid"
+recovery_pid=""
+cat "$root/recovery.log"
+grep -Fq -- '--- PASS: TestACPOCIApprovalTemporalRecovery ' "$root/recovery.log"
+grep -Fq 'ACP_OCI_TEMPORAL_SAME_RUN_RECOVERY_PASS sigkill=true same_execution=true attempts=1 turns=1 checkpoints=1 dispatch=false' "$root/recovery.log"
+grep -Fq 'ACP_OCI_TEMPORAL_CANCELLED_PASS run_cancelled=true dispatch=false' "$root/recovery.log"

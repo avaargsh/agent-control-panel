@@ -2,8 +2,9 @@ package postgres
 
 // Ephemeral Guard module test while the original OCI fixture is still
 // never-started. Only the fixed fixture owner may inspect or inject bounded
-// drift. Durable approval and Runtime reads are real; reviewer, risk and
-// Attempt/Turn creation are isolated fixtures. No dispatch or production authority.
+// drift. Durable approval and the initial Runtime Temporal execution are real;
+// reviewer, risk and the later supersession mutation are isolated fixtures.
+// No dispatch or production authority.
 import (
 	"bytes"
 	"context"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,39 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
+
+func recoverPendingApproval(t *testing.T, ctx context.Context) {
+	t.Helper()
+	dir := os.Getenv("ACP_OCI_RUNTIME_RECOVERY_DIR")
+	info, err := os.Stat(dir)
+	if err != nil || !filepath.IsAbs(dir) || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("isolated Runtime recovery directory required")
+	}
+	marker := filepath.Join(dir, "approval-pending")
+	if err := os.WriteFile(marker+".tmp", []byte("pending\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(marker+".tmp", marker); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		raw, err := os.ReadFile(filepath.Join(dir, "runtime-recovered"))
+		if err == nil {
+			if string(raw) != "recovered\n" {
+				t.Fatal("unexpected Runtime recovery marker")
+			}
+			return
+		}
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("pending approval did not survive bounded Worker recovery")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
 
 func TestACPObservedOCIPermitLedger(t *testing.T) {
 	if os.Getenv("GUARD_PG_DSN") == "" || os.Getenv("ACP_OCI_LIVE_SCRIPT") == "" {
@@ -74,7 +109,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 	for _, terminal := range []string{"unknown", "revoked", "superseded"} {
 		t.Run(terminal, func(t *testing.T) {
 			store, db := integrationStore(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 			defer cancel()
 			submission := action.ActionSubmission{
 				SchemaVersion: "action-submission.v1", RunID: fixture.RunID,
@@ -116,7 +151,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 				StepID: resolved.StepID, CapabilityID: resolved.Capability.ID, CapabilityVersion: resolved.Capability.Version,
 				CapabilityContractSHA256: resolved.Capability.ContractSHA256, ActionHash: hash,
 				ToolBindingDigest: resolved.ToolBindingDigest, PolicyVersion: resolved.PolicyVersion,
-				Audience: resolved.Audience, ValidUntil: now.Add(2 * time.Minute),
+				Audience: resolved.Audience, ValidUntil: now.Add(3 * time.Minute),
 			}}
 			ledger, err := NewPermitIssuerLedger(store)
 			if err != nil {
@@ -171,7 +206,7 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			}
 			assertDenied()
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
-			expiry := now.Add(time.Minute)
+			expiry := now.Add(2 * time.Minute)
 			pending, err := writer.Create(ctx, approvalBinding, authority.result.ApprovalRef, "fixture-requester", expiry)
 			if err != nil {
 				t.Fatal(err)
@@ -179,6 +214,30 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			assertDenied()
 			assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 1)
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
+			if terminal == "unknown" {
+				// Ensure PENDING is durably committed and has no Permit before
+				// telling the independent Runtime process to kill its Worker.
+				before, err := reader.Get(ctx, approvalBinding, pending.ID)
+				if err != nil || before.Status != approval.Pending || before.Revision != 1 || before.ID != pending.ID ||
+					before.Binding != approvalBinding {
+					t.Fatalf("pending approval not durably visible: %v", err)
+				}
+				recoverPendingApproval(t, ctx)
+				reconnectedDB := stdlib.OpenDB(*cfg)
+				defer reconnectedDB.Close()
+				reconnected, err := approval.NewPostgres(reconnectedDB, store.trustedSchema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := reconnected.Get(ctx, approvalBinding, pending.ID)
+				if err != nil || after != before {
+					t.Fatalf("independent reconnect lost or changed pending approval: %v", err)
+				}
+				assertDenied()
+				assertCount("SELECT count(*) FROM guard_approval_events WHERE operation_id=$1", op.OperationID, 1)
+				assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
+				t.Log("ACP_GUARD_OCI_PENDING_APPROVAL_RECOVERY_PASS revision=1 permits=0 dispatch=false")
+			}
 			approved, err := writer.Ledger().Decide(ctx, approval.Decision{
 				ID: "fixture-approve", ApprovalID: pending.ID, Binding: approvalBinding,
 				Reviewer: "fixture-reviewer", Outcome: approval.Approved,

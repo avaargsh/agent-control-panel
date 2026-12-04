@@ -164,11 +164,12 @@ func acpObserveRuntime(ctx context.Context, a action.ActionRequest, turn, attemp
 		return executorpep.ErrUnavailable
 	}
 	var got struct {
-		Tenant  string `json:"tenant"`
-		Run     string `json:"run"`
-		Attempt string `json:"attempt"`
-		Turn    string `json:"turn"`
-		Agent   string `json:"agent"`
+		Tenant    string `json:"tenant"`
+		Run       string `json:"run"`
+		Attempt   string `json:"attempt"`
+		Turn      string `json:"turn"`
+		Execution string `json:"execution"`
+		Agent     string `json:"agent"`
 	}
 	if len(raw) > 4096 || json.Unmarshal(raw, &got) != nil {
 		return executorpep.ErrUnavailable
@@ -178,7 +179,8 @@ func acpObserveRuntime(ctx context.Context, a action.ActionRequest, turn, attemp
 		return executorpep.ErrUnavailable
 	}
 	if err != nil || got.Tenant != a.TenantID || got.Run != a.RunID || got.Agent != a.AgentID ||
-		got.Attempt != binding.RuntimeAttemptID || got.Attempt != attempt || got.Turn != turn {
+		got.Attempt != binding.RuntimeAttemptID || got.Attempt != attempt || got.Turn != turn ||
+		got.Execution == "" || got.Execution != os.Getenv("ACP_OCI_RUNTIME_EXECUTION") {
 		return executorpep.ErrLiveDenied
 	}
 	return nil
@@ -381,4 +383,15 @@ func (p *acpObservedGateProbe) preTerminal(t *testing.T, ctx context.Context, pe
 	} {
 		p.check(t, ctx, c)
 	}
+	t.Run("wrong-temporal-execution", func(t *testing.T) {
+		const foreignExecution = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		if foreignExecution == os.Getenv("ACP_OCI_RUNTIME_EXECUTION") {
+			t.Fatal("invalid negative Temporal execution fixture")
+		}
+		t.Setenv("ACP_OCI_RUNTIME_EXECUTION", foreignExecution)
+		p.check(t, ctx, acpGateCase{
+			name: "mismatch", action: original, permit: permit, attempt: attempt,
+			client: "executor", status: 403, liveReads: 1, observeCurrent: true,
+		})
+	})
 }

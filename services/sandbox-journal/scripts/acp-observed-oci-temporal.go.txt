@@ -1,0 +1,257 @@
+package acpocifixture
+
+// CI-only driver compiled in the fixed Runtime checkout. The actual
+// Runtime Outbox, AcceptedDecision Workflow and preparation Activity own
+// the initial Run/Attempt/Turn. Only the synchronization markers are shared
+// with the separate Guard approval test; no cross-database credentials.
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/agent-runtime/internal/activities"
+	"github.com/avaargsh/agent-runtime/internal/run"
+	"github.com/avaargsh/agent-runtime/internal/startdispatch"
+	"github.com/avaargsh/agent-runtime/internal/store/postgres"
+	"github.com/avaargsh/agent-runtime/internal/workflows"
+	"github.com/jackc/pgx/v5/pgxpool"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+)
+
+func required(t *testing.T, name string) string {
+	t.Helper()
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	t.Fatalf("missing isolated fixture %s", name)
+	return ""
+}
+
+func startWorker(t *testing.T, c client.Client, pool *pgxpool.Pool) worker.Worker {
+	t.Helper()
+	w := worker.New(c, workflows.AcceptedDecisionQueue, worker.Options{})
+	w.RegisterWorkflowWithOptions(workflows.AcceptedDecision, workflow.RegisterOptions{Name: workflows.AcceptedDecisionWorkflow})
+	w.RegisterActivity(&activities.DecisionPreparation{Store: postgres.New(pool)})
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// This separate OS process runs the unmodified reference-only Worker.
+// The parent will kill it only after a committed Guard PENDING marker.
+func TestACPOCIApprovalWorker(t *testing.T) {
+	if os.Getenv("ACP_OCI_TEMPORAL_CHILD") != "1" {
+		t.Skip("isolated Worker subprocess only")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, required(t, "TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	c, err := client.Dial(client.Options{HostPort: required(t, "ACP_OCI_TEMPORAL_ADDRESS")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	w := startWorker(t, c, pool)
+	defer w.Stop()
+	<-ctx.Done()
+	t.Fatal("first Worker did not receive the expected SIGKILL")
+}
+
+func publish(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitMarker(t *testing.T, ctx context.Context, dir, name, expected string) {
+	t.Helper()
+	for {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			if string(b) != expected+"\n" {
+				t.Fatal("unexpected synchronization marker " + name)
+			}
+			return
+		}
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s: %v", name, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func checkpoint(t *testing.T, ctx context.Context, c client.Client, ref run.AcceptedDecisionRef, execution string) run.DecisionCheckpoint {
+	t.Helper()
+	limit, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for limit.Err() == nil {
+		read, stop := context.WithTimeout(limit, 3*time.Second)
+		var cp run.DecisionCheckpoint
+		q, err := c.QueryWorkflow(read, ref.WorkflowID, execution, workflows.AcceptedDecisionCheckpointQuery)
+		if err == nil && q.Get(&cp) == nil && cp.Phase == run.DecisionWaitingAuthority &&
+			cp.AcceptedDecisionRef == ref && cp.ExecutionID == execution && cp.AttemptID != "" && cp.TurnID != "" {
+			stop()
+			return cp
+		}
+		stop()
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("same Temporal Workflow did not reach WAITING_AUTHORITY")
+	return run.DecisionCheckpoint{}
+}
+
+func TestACPOCIApprovalTemporalRecovery(t *testing.T) {
+	if os.Getenv("ACP_OCI_TEMPORAL_FIXTURE") != "1" {
+		t.Skip("source-pinned disposable acceptance only")
+	}
+	dir := required(t, "ACP_OCI_RUNTIME_RECOVERY_DIR")
+	info, err := os.Stat(dir)
+	if err != nil || !filepath.IsAbs(dir) || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("private recovery directory required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	dsn := required(t, "TEST_DATABASE_URL")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	store := postgres.New(pool)
+	tenant, id := required(t, "GUARD_RUNTIME_TENANT"), required(t, "GUARD_RUNTIME_RUN")
+	// Read the exact already-admitted Run; never seed an Attempt, a Turn
+	// or an execution ID through SQL. The listener owns the admission.
+	var intent, digest string
+	if err := pool.QueryRow(ctx, "SELECT run_intent_id::text,source_request_digest FROM runs WHERE tenant_id=$1 AND run_id=$2::uuid", tenant, id).Scan(&intent, &digest); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.LookupIntent(ctx, tenant, intent, digest)
+	if err != nil || receipt.RunID != id || receipt.WorkflowID != "agent-run/v1/"+id {
+		t.Fatalf("missing exact admitted Run: %v", err)
+	}
+	ref := run.AcceptedDecisionRef{TenantID: tenant, RunID: id, WorkflowID: receipt.WorkflowID, RunIntentID: intent, RequestDigest: digest}
+	assertCounts := func(status string, turns int, cp run.DecisionCheckpoint) {
+		t.Helper()
+		var runs, starts, delivered, attempts, gotTurns, checkpoints int
+		var gotStatus, attemptID, turnID, executionID string
+		err := pool.QueryRow(ctx, `
+			SELECT (SELECT count(*) FROM runs),
+			 (SELECT count(*) FROM runtime_outbox WHERE event_type='RUN_START_REQUESTED'),
+			 (SELECT count(delivered_at) FROM runtime_outbox WHERE event_type='RUN_START_REQUESTED'),
+			 (SELECT count(*) FROM runtime_run_attempts), (SELECT count(*) FROM runtime_decision_turns),
+			 (SELECT count(*) FROM runtime_decision_checkpoints), r.status,
+			 c.attempt_id::text, c.turn_id::text, c.execution_id::text
+			FROM runs r JOIN runtime_decision_checkpoints c ON c.tenant_id=r.tenant_id AND c.run_id=r.run_id
+			WHERE r.tenant_id=$1 AND r.run_id=$2::uuid
+		`, tenant, id).Scan(&runs, &starts, &delivered, &attempts, &gotTurns, &checkpoints, &gotStatus, &attemptID, &turnID, &executionID)
+		if err != nil || runs != 1 || starts != 1 || delivered != 1 || attempts != 1 || gotTurns != turns || checkpoints != 1 ||
+			gotStatus != status || attemptID != cp.AttemptID || turnID != cp.TurnID || executionID != cp.ExecutionID {
+			t.Fatalf("durable execution identity/counts differ: runs=%d starts=%d delivered=%d attempts=%d turns=%d checkpoints=%d status=%s err=%v", runs, starts, delivered, attempts, gotTurns, checkpoints, gotStatus, err)
+		}
+	}
+	server, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{
+		CachedDownload: testsuite.CachedDownload{Version: "v1.10.0"},
+		DBFilename:     filepath.Join(t.TempDir(), "approval-history.db"), LogLevel: "error",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop()
+	c := server.Client()
+	defer c.Close()
+	started, err := startdispatch.DispatchAcceptedDecisionOnce(ctx, store, c, "oci-approval-fixture", time.Minute, time.Second)
+	if err != nil || !started.Delivered || !started.Found || started.RunID != id || started.ExecutionID == "" {
+		t.Fatalf("actual Runtime Outbox did not start canonical Workflow: %+v %v", started, err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^TestACPOCIApprovalWorker$", "-test.timeout=200s")
+	child.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "TEST_DATABASE_URL=" + dsn,
+		"ACP_OCI_TEMPORAL_CHILD=1", "ACP_OCI_TEMPORAL_ADDRESS=" + server.FrontendHostPort()}
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	}()
+	before := checkpoint(t, ctx, c, ref, started.ExecutionID)
+	assertCounts("RUNNING", 1, before)
+	// The workflow has actually acknowledged its preparation Activity and
+	// is durably waiting. The peer cannot send a Decision or approval grant.
+	raw, err := json.Marshal(map[string]string{"tenant": tenant, "run": id, "attempt": before.AttemptID, "turn": before.TurnID, "execution": before.ExecutionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(t, dir, "runtime-ready.json", raw)
+	waitMarker(t, ctx, dir, "approval-pending", "pending")
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	killErr := child.Wait()
+	waited = true
+	var exit *exec.ExitError
+	if !errors.As(killErr, &exit) || exit.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("expected actual Worker SIGKILL: %v", killErr)
+	}
+	w := startWorker(t, c, pool)
+	defer w.Stop()
+	after := checkpoint(t, ctx, c, ref, before.ExecutionID)
+	if after != before {
+		t.Fatal("replayed Worker changed durable checkpoint")
+	}
+	assertCounts("RUNNING", 1, after)
+	desc, err := c.DescribeWorkflowExecution(ctx, ref.WorkflowID, before.ExecutionID)
+	if err != nil || desc.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		t.Fatalf("recovered Workflow not RUNNING: %v", err)
+	}
+	again, err := startdispatch.DispatchAcceptedDecisionOnce(ctx, store, c, "oci-approval-restarted", time.Minute, time.Second)
+	if err != nil || again.Found {
+		t.Fatalf("recovery re-claimed delivered start: %+v %v", again, err)
+	}
+	t.Log("ACP_OCI_TEMPORAL_SAME_RUN_RECOVERY_PASS sigkill=true same_execution=true attempts=1 turns=1 checkpoints=1 dispatch=false")
+	publish(t, dir, "runtime-recovered", []byte("recovered\n"))
+	waitMarker(t, ctx, dir, "oci-done", "done")
+	// The existing supersession regression inserts one newer Turn in the
+	// isolated fixture after recovery; do not claim a real second Turn.
+	if err := c.CancelWorkflow(ctx, ref.WorkflowID, before.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	var canceled *temporal.CanceledError
+	if err := c.GetWorkflow(ctx, ref.WorkflowID, before.ExecutionID).Get(ctx, nil); !errors.As(err, &canceled) {
+		t.Fatalf("isolated Workflow did not cancel safely: %v", err)
+	}
+	assertCounts("CANCELLED", 2, before)
+	t.Log("ACP_OCI_TEMPORAL_CANCELLED_PASS run_cancelled=true dispatch=false")
+}

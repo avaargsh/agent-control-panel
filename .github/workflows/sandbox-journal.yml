@@ -137,6 +137,11 @@ jobs:
           go mod verify
           go build -trimpath -o "$RUNNER_TEMP/acp-oci-runtime-api" ./cmd/acp-api
           go build -trimpath -o "$RUNNER_TEMP/acp-oci-runtime-authority" ./cmd/guard-authority-api
+          test ! -e internal/acpocifixture
+          mkdir -p internal/acpocifixture
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-temporal.go.txt internal/acpocifixture/recovery_test.go
+          gofmt -w internal/acpocifixture/recovery_test.go
+          go test -race -c -o "$RUNNER_TEMP/acp-oci-runtime-recovery.test" ./internal/acpocifixture
       - name: Compile pinned Guard ledger test (no execution)
         timeout-minutes: 3
         working-directory: .guard-oci-contract
@@ -162,6 +167,7 @@ jobs:
           RUNTIME_SAFETY_BIN: ${{ runner.temp }}/acp-oci-runtime-api
           RUNTIME_EXECUTION_AUTHORITY_BIN: ${{ runner.temp }}/acp-oci-runtime-authority
           ACP_OCI_RUNTIME_OBSERVER: ${{ runner.temp }}/acp-oci-runtime-observer
+          ACP_OCI_RUNTIME_RECOVERY_BIN: ${{ runner.temp }}/acp-oci-runtime-recovery.test
           GUARD_RUNTIME_TEST_FIXTURE_DSN: postgres://runtime_ci:isolated-runtime-only@127.0.0.1:5433/runtime_oci_contract_ci?sslmode=disable
           GUARD_RUNTIME_EXECUTION_TEST_DSN: postgres://guard_execution_reader:isolated-reader-only@127.0.0.1:5433/runtime_oci_contract_ci?sslmode=disable
           GUARD_PG_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/guard_oci_contract_ci?sslmode=disable
@@ -188,6 +194,9 @@ jobs:
           grep -Fq 'ACP_GUARD_OCI_APPROVAL_REVOCATION_PASS permit_not_revoked=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'ACP_OCI_RUNTIME_RECEIPT_OBSERVED isolated_attempt_turn=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_RUNTIME_IDENTITY_PASS isolated_attempt_turn=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_PENDING_APPROVAL_RECOVERY_PASS revision=1 permits=0 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_OCI_TEMPORAL_SAME_RUN_RECOVERY_PASS sigkill=true same_execution=true attempts=1 turns=1 checkpoints=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_OCI_TEMPORAL_CANCELLED_PASS run_cancelled=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_RUNTIME_SUPERSESSION_PASS approval_active=true permit_active=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=superseded permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/sandbox-oci-kernel.log"
