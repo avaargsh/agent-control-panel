@@ -169,6 +169,7 @@ func (c *GuardReviewerActionEvidenceClient) ResolveReviewerActionEvidence(
 	if request.RequestID == "" || !reviewerOperationID.MatchString(request.RequestID) ||
 		len(request.Challenge) != 32 || !isLowerHex(request.Challenge) ||
 		!validPolicyID(request.IssuerPrincipal) ||
+		request.IssuerPrincipal == request.Intent.PrincipalID ||
 		request.Intent.TenantID != c.tenant ||
 		!validPolicyID(request.Intent.ProjectID) ||
 		!validPolicyID(request.Intent.PrincipalID) ||

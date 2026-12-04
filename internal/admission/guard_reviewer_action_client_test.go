@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -273,5 +274,42 @@ func TestGuardReviewerActionEvidenceClientMapsExplicitDenial(t *testing.T) {
 	defer client.CloseIdleConnections()
 	if _, err := client.ResolveReviewerActionEvidence(context.Background(), nil, request); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("explicit Guard denial mapped to %v", err)
+	}
+}
+
+func TestGuardReviewerActionEvidenceClientRejectsSelfGrantBeforeNetwork(t *testing.T) {
+	request := newGuardActionEvidenceTestRequest()
+	request.IssuerPrincipal = request.Intent.PrincipalID
+	roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE)
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots,
+	}
+	server.StartTLS()
+	defer server.Close()
+	client, err := NewGuardReviewerActionEvidenceClient(server.URL, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE, "tenant-a", roots, clientCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	for _, command := range []string{"issue", "revoke"} {
+		t.Run(command, func(t *testing.T) {
+			q := request
+			q.Intent.Command = command
+			if command == "revoke" {
+				q.Intent.ExpiresAt = time.Time{}
+			}
+			if _, err := client.ResolveReviewerActionEvidence(context.Background(), nil, q); !errors.Is(err, ErrPolicyDenied) {
+				t.Fatalf("self-directed reviewer request mapped to %v", err)
+			}
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("self-directed reviewer request reached Guard: %d calls", got)
+			}
+		})
 	}
 }
