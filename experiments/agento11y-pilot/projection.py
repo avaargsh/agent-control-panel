@@ -1,10 +1,17 @@
 """Experimental offline metadata projection; scope is supplied by a trusted caller.
 Not an ingress, authenticator, billing event, or canonical Runtime identity.
 """
+import calendar
 import hashlib
 import hmac
 import json
 import re
+from datetime import datetime, timezone
+
+
+_TIME_RE = re.compile(
+    r"^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:\\d{2})$"
+)
 
 
 def _id(value):
@@ -43,24 +50,81 @@ def _array(value):
     return value
 
 
+def _label(value):
+    """Keep only short, non-empty categorical labels; never accept content blobs."""
+    if value is None:
+        return None
+    if (not isinstance(value, str) or not value.strip() or len(value) > 128
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise ValueError('invalid observation label')
+    return value
+
+
+def _time_ns(value):
+    """Parse RFC3339Nano to integer Unix nanoseconds without float rounding."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError('invalid observation timestamp')
+    match = _TIME_RE.fullmatch(value)
+    if match is None:
+        raise ValueError('invalid observation timestamp')
+    base, fraction, zone = match.groups()
+    try:
+        parsed = datetime.fromisoformat(base + ('+00:00' if zone == 'Z' else zone))
+    except ValueError:
+        raise ValueError('invalid observation timestamp') from None
+    seconds = calendar.timegm(parsed.astimezone(timezone.utc).utctimetuple())
+    fractional_ns = int((fraction or '').ljust(9, '0'))
+    timestamp = seconds * 1_000_000_000 + fractional_ns
+    if not 0 < timestamp < 2**64:
+        raise ValueError('observation timestamp outside supported range')
+    return timestamp
+
+
+def _timeline(raw):
+    started = _time_ns(raw.get('started_at'))
+    completed = _time_ns(raw.get('completed_at'))
+    if (started is None) != (completed is None):
+        raise ValueError('incomplete observation time pair')
+    if started is not None and completed < started:
+        raise ValueError('observation completion precedes start')
+    duration = completed - started if started is not None else None
+    return started, completed, duration
+
+
 def generation(key, scope, raw):
     raw = _object(raw)
     session = _id(raw.get('conversation_id'))
     usage = _object(raw.get('usage', {}))
-    calls = []
+    model = raw.get('model')
+    if model is None:
+        model = {}
+    model = _object(model)
+    calls, names = [], []
     for message in _array(raw.get('output', [])):
         for part in _array(_object(message).get('parts', [])):
-            if 'tool_call' in _object(part):
+            part = _object(part)
+            if 'tool_call' in part:
                 call = _object(part['tool_call'])
                 if len(calls) >= 128:
                     raise ValueError('too many tool proposals')
                 calls.append(_ref(key, scope, 'call', session, call.get('id')))
+                names.append(_label(call.get('name')))
+    started, completed, duration = _timeline(raw)
     return {'source': 'agento11y', 'kind': 'generation',
             'session_ref': _ref(key, scope, 'session', session),
             'generation_ref': _ref(key, scope, 'generation', session, raw.get('id')),
             'usage': {k: _count(usage[k]) if k in usage else None for k in
                       ('input_tokens', 'output_tokens', 'total_tokens')},
-            'tool_call_refs': list(dict.fromkeys(calls))}
+            'tool_call_refs': calls, 'tool_call_names': names,
+            'started_at_unix_nano': started, 'completed_at_unix_nano': completed,
+            'duration_ns': duration,
+            'agent_name': _label(raw.get('agent_name')),
+            'agent_version': _label(raw.get('agent_version')),
+            'operation_name': _label(raw.get('operation_name')),
+            'model_provider': _label(model.get('provider')),
+            'model_name': _label(model.get('name'))}
 
 
 def execution(key, scope, raw):
@@ -76,8 +140,14 @@ def execution(key, scope, raw):
         raise ValueError('invalid failure flag')
     if exit_code is not None and (type(exit_code) is not int or not -2**31 <= exit_code < 2**31):
         raise ValueError('invalid process exit code')
+    started, completed, duration = _timeline(raw)
     return {'source': 'agento11y', 'kind': 'tool_execution',
             'session_ref': _ref(key, scope, 'session', session),
             'tool_call_ref': _ref(key, scope, 'call', session, raw.get('tool_call_id')),
             'execution_ref': _ref(key, scope, 'execution', trace, span),
+            'tool_name': _label(raw.get('tool_name')),
+            'error_type': _label(raw.get('error_type')),
+            'error_category': _label(raw.get('error_category')),
+            'started_at_unix_nano': started, 'completed_at_unix_nano': completed,
+            'duration_ns': duration,
             'failed': failed, 'process_exit_code': exit_code}
