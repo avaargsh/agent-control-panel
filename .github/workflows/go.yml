@@ -179,6 +179,35 @@ jobs:
           grep -F 'No task admission or execution' "$demo/operations.html"
           [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/operations")" == 405 ]]
           [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/run-intents")" == 404 ]]
+          # Real browser rendering of the installed, read-only Operations page.
+          # No model credentials, npm dependencies, remote sites or sandbox bypass.
+          chrome="$(command -v google-chrome || command -v chromium)"
+          evidence="$RUNNER_TEMP/acp-operations-browser"
+          mkdir -p "$evidence" "$demo/chrome-home"
+          "$chrome" --version > "$evidence/browser-version.txt"
+          browser=(env -i PATH="$PATH" HOME="$demo/chrome-home" LANG=C.UTF-8 timeout 45s "$chrome"
+            --headless --disable-background-networking --disable-dev-shm-usage
+            --no-first-run --no-default-browser-check --no-proxy-server)
+          "${browser[@]}" --user-data-dir="$demo/chrome-dom" --dump-dom "$base/operations" \
+            > "$evidence/operations.html" 2> "$demo/chrome-dom.log"
+          for text in '<title>ACP Operations</title>' 'LOCAL DEVELOPMENT · READ ONLY' '<strong>Ready</strong>' \
+            'Operations process only. Readiness does not certify database or Runtime health.' \
+            'Not connected' 'No task admission or execution'; do
+            grep -Fq "$text" "$evidence/operations.html"
+          done
+          "${browser[@]}" --user-data-dir="$demo/chrome-shot" --window-size=1280,900 \
+            --screenshot="$evidence/operations.png" "$base/operations" > "$demo/chrome-shot.log" 2>&1
+          python3 - "$evidence/operations.png" <<'PY'
+          import struct, sys
+          from pathlib import Path
+          data = Path(sys.argv[1]).read_bytes()
+          assert data[:8] == b'\x89PNG\r\n\x1a\n'
+          assert data[12:16] == b'IHDR'
+          assert struct.unpack('>II', data[16:24]) == (1280, 900)
+          PY
+          printf 'tested_commit=%s\nsource_head=%s\noperations=installed_read_only\nvisual_model=NOT_RUN\nproduction=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA" > "$evidence/BUILD-INFO.txt"
+          echo ACP_OFFLINE_OPERATIONS_CHROMIUM_PASS
           kill -TERM "$service_pid"
           for ((attempt=0; attempt<200; attempt++)); do
             kill -0 "$service_pid" 2>/dev/null || break
@@ -357,6 +386,13 @@ jobs:
             exit 1
           fi
       # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store installed Operations browser evidence (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-operations-browser-${{ github.sha }}
+          path: ${{ runner.temp }}/acp-operations-browser/
+          if-no-files-found: error
+          retention-days: 7
       - name: Store verified offline preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
         with:
