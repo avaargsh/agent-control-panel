@@ -367,3 +367,64 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  approval-recovery:
+    runs-on: ubuntu-latest
+    env:
+      GUARD_PG_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
+      GUARD_APPROVAL_SHA: 7a73d7846092cf3b8cb0c935fc2be6113b1b2b1f
+      EXPECTED_ACP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build literal ACP source and validate reviewer CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_ACP_SHA"
+          go test -race -count=1 -v ./cmd/acp-goal -run '^TestApprovalStatusCLI'
+          CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/acp-goal" ./cmd/acp-goal
+          go version -m "$RUNNER_TEMP/acp-goal" | grep -F "vcs.revision=$EXPECTED_ACP_SHA"
+          go version -m "$RUNNER_TEMP/acp-goal" | grep -F 'vcs.modified=false'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/EngageGuard
+          ref: 7a73d7846092cf3b8cb0c935fc2be6113b1b2b1f
+          path: guard-approval-source
+          persist-credentials: false
+      - name: Require actual ACP process, Guard mTLS and PostgreSQL recovery
+        shell: bash
+        working-directory: guard-approval-source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GUARD_APPROVAL_SHA"
+          export ACP_APPROVAL_CLI_BIN="$RUNNER_TEMP/acp-goal"
+          test -x "$ACP_APPROVAL_CLI_BIN" && test -n "$GUARD_PG_DSN"
+          log="$RUNNER_TEMP/acp-approval-recovery.log"
+          go test -race -count=1 -v ./internal/approval -run '^TestPostgresApprovalIndependentPools$' | tee "$log"
+          grep -F -- '--- PASS: TestPostgresApprovalIndependentPools (' "$log"
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=PENDING revision=1 revoked=false dispatch=false' "$log")" -eq 2
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=APPROVED revision=2 revoked=false dispatch=false' "$log")" -eq 1
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=APPROVED revision=3 revoked=true dispatch=false' "$log")" -eq 1
+          printf 'ACP_GUARD_APPROVAL_CLI_INTEROP_PASS acp=%s guard=%s dispatch=false production=false\n' "$EXPECTED_ACP_SHA" "$GUARD_APPROVAL_SHA"

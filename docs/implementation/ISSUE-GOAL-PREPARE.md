@@ -2,6 +2,42 @@
 
 This is the **offline** user-facing input step toward ACP's GitHub Issue → PR Golden Path. It prepares a strictly validated, immutable input proposal; **prepare alone** does not submit a Goal, admit a RunIntent, start a Runtime Run, contact GitHub, enforce budgets, run a model, or grant any protected operation. An opt-in, loopback-only HTTPS admission host and an explicit `acp-goal submit` client are present in main following [PR #86](https://github.com/avaargsh/agent-control-panel/pull/86). They only admit an ACP RunIntent; they do not dispatch or create a PR. The read-only `acp-goal status` command can reconcile the original admission after an ambiguous ACK; it is not a Runtime status or permission to retry. These remain non-production features. See [the TLS host and client guide](ISSUE-GOAL-TLS-HOST.md).
 
+## Recover an approval reference (read-only connected candidate)
+
+If the reviewer knows the original **Operation ID** but lost the Approval ID
+after disconnecting, the CLI can ask EngageGuard for that exact operation's
+latest durable approval snapshot. This is separate from ACP RunIntent status.
+It requires an independently provisioned **reviewer** mTLS credential and
+the Guard review service; it is not part of the offline demo.
+
+```bash
+acp-goal approval-status --operation-id "$OPERATION_ID" \
+  --url https://127.0.0.1:8443/internal/v1/approvals:query-operation \
+  --ca-file /path/to/guard-ca.pem --cert-file /path/to/reviewer.pem \
+  --key-file /path/to/reviewer.key \
+  --reviewer-spiffe spiffe://review.example/reviewer/alice \
+  --server-spiffe spiffe://review.example/ns/guard/sa/approval
+```
+
+Use the exact configured local endpoint, CA and SPIFFE identities; the example
+names are placeholders. The private key must be a private regular file (0600;
+no symlink). The CLI accepts only direct numeric loopback HTTPS with TLS 1.3,
+normal server hostname/IP and CA verification, and the exact configured
+reviewer and Guard server certificate identities. It sends only the Operation
+ID and never uses the Goal API token or a Runtime workload credential.
+
+On success the JSON records `operation_id`, `approval_id`, `status`,
+`revision`, `revoked` and `expires_at`. The receipt remains **historical**:
+an expired or revoked approval can still be observed, and even APPROVED is
+not a Scoped Permit or permission to execute. A rejected, missing, malformed
+or unavailable reply yields nonzero exit and no JSON result (UNKNOWN/HOLD);
+do not infer that the approval is absent or create a replacement.
+
+The Guard endpoint is an isolated candidate, not a provisioned production
+listener. Issuance of reviewer credentials, the browser BFF, real reviewer
+permission authority, approval mutations and protected dispatch are separate
+gates. No credentials are shipped in the offline preview.
+
 ## Try the offline demo
 
 From the repository root, use the Go version declared in `go.mod` or the patched version pinned in CI. Build the CLI and prepare the bundled manifest without editing it.
