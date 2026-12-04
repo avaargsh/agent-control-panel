@@ -372,7 +372,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GUARD_PG_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
-      GUARD_APPROVAL_SHA: 2772e3fbd05a7092891e9b0ffc355afdbf646230
+      GUARD_APPROVAL_SHA: 574d765eca194f89c0e6f4c20e836f211b778ab4
       EXPECTED_ACP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     services:
       postgres:
