@@ -111,7 +111,7 @@ func newGuardActionEvidenceTestTLS(t *testing.T, serverURI, clientURI string) (*
 	return roots, issue(2, "guard", serverURI, true), issue(3, "acp", clientURI, false)
 }
 
-func guardActionEvidenceTestRequest() ReviewerActionEvidenceRequest {
+func newGuardActionEvidenceTestRequest() ReviewerActionEvidenceRequest {
 	return ReviewerActionEvidenceRequest{
 		RequestID:       "22222222-2222-4222-8222-222222222222",
 		Challenge:       strings.Repeat("d", 32),
@@ -126,7 +126,7 @@ func guardActionEvidenceTestRequest() ReviewerActionEvidenceRequest {
 }
 
 func TestGuardReviewerActionEvidenceClientUsesPinnedTLSAndExactReceipt(t *testing.T) {
-	request := guardActionEvidenceTestRequest()
+	request := newGuardActionEvidenceTestRequest()
 	roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE)
 	expected := guardActionEvidenceTestRequest{
 		SchemaVersion: GuardReviewerActionEvidenceSchema,
