@@ -148,10 +148,16 @@ func TestGuardReviewerActionEvidenceClientUsesPinnedTLSAndExactReceipt(t *testin
 			t.Errorf("request binding mismatch: %+v err=%v", got, err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(guardActionEvidenceTestReceipt{
+		raw, err := json.Marshal(guardActionEvidenceTestReceipt{
 			Request: expected, SourceDigest: strings.Repeat("b", 64),
 			ExpiresAt: time.Now().UTC().Add(time.Minute), Status: "VERIFIED",
 		})
+		if err != nil {
+			t.Errorf("marshal receipt: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(raw)
 	}))
 	server.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert},
@@ -208,7 +214,13 @@ func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDr
 					tc.receiptMut(&receipt)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(receipt)
+				raw, err := json.Marshal(receipt)
+				if err != nil {
+					t.Errorf("marshal receipt: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write(raw)
 			}))
 			server.TLS = &tls.Config{
 				MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert},
@@ -229,7 +241,7 @@ func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDr
 }
 
 func TestGuardReviewerActionEvidenceClientMapsExplicitDenial(t *testing.T) {
-	request := guardActionEvidenceTestRequest()
+	request := newGuardActionEvidenceTestRequest()
 	roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
