@@ -12,6 +12,8 @@ STAMP = 1796349600000000000
 
 def fixture(scope=SCOPE, with_times=False):
     raw = {'id': 'generation', 'conversation_id': 'session', 'input': ['secret-canary'],
+           'agent_name': 'codex', 'agent_version': '1.2.3', 'operation_name': 'invoke_agent',
+           'model': {'provider': 'openai', 'name': 'gpt-test'},
            'usage': {'input_tokens': '0', 'output_tokens': str(2**64 - 1)},
            'output': [{'parts': [{'tool_call': {'id': 'call', 'name': 'Read',
                                                  'input_json': 'secret-canary'}}]}]}
@@ -102,6 +104,11 @@ class OTLPProjectionTest(unittest.TestCase):
         self.assertEqual(ea['acp.observation.tool_name']['stringValue'], 'Read')
         self.assertEqual(ea['acp.observation.error_type']['stringValue'], 'tool_error')
         self.assertEqual(ea['acp.observation.error_category']['stringValue'], 'filesystem')
+        self.assertEqual(ga['acp.observation.agent_name']['stringValue'], 'codex')
+        self.assertEqual(ga['acp.observation.agent_version']['stringValue'], '1.2.3')
+        self.assertEqual(ga['acp.observation.operation_name']['stringValue'], 'invoke_agent')
+        self.assertEqual(ga['acp.observation.model_provider']['stringValue'], 'openai')
+        self.assertEqual(ga['acp.observation.model_name']['stringValue'], 'gpt-test')
         self.assertNotIn('secret-canary', json.dumps(result))
 
     def test_proposal_only_stays_proposal(self):
