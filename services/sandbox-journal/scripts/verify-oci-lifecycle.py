@@ -350,7 +350,7 @@ def fixture_owner_probe(mode, path, expected, changed_digest=None):
 def run_guard_while_created(work, expected, b, changed_digest):
     binary = os.environ.get("ACP_OCI_LEDGER_TEST_BINARY")
     if not binary:
-        return
+        return False
     require(Path(binary).is_absolute() and Path(binary).is_file()
             and os.environ.get("ACP_OCI_CONTRACT_FIXTURE") and os.environ.get("GUARD_PG_DSN"),
             "pinned test binary and private fixture/database required")
@@ -369,6 +369,19 @@ def run_guard_while_created(work, expected, b, changed_digest):
     validate_binding(b, current)
     validate_never_started(current)
     print("OCI_OWNER_GATE_ORIGINAL_STILL_CREATED_PASS", flush=True)
+    return True
+
+
+def retire_guard_fixture(b):
+    # Never start the exact object whose synthetic Guard claims are now
+    # UNKNOWN/revoked. Removal is non-force and only for the original
+    # fixture-owned full ID after a fresh never-started check.
+    current = inspect(b["id"])
+    validate_binding(b, current)
+    validate_never_started(current)
+    require(docker("container", "rm", b["id"]) == b["id"], "guard fixture remove unverified")
+    require(local_engine() == b["engine"] and not present(b["id"]), "guard fixture still present")
+    print("OCI_OWNER_GATE_RETIRED_WITHOUT_START", flush=True)
 
 
 def run(image, directory, flags):
@@ -396,7 +409,7 @@ def run(image, directory, flags):
         owned.append(cid)
         return cid
 
-    try:
+    def create_bound():
         cid = create(identity)
         initial = inspect(cid)
         validate_never_started(initial)
@@ -406,12 +419,28 @@ def run(image, directory, flags):
         print("OCI_OOM_POLICY_OBSERVED stage=created form=" +
               oom_policy_form(initial["HostConfig"]), flush=True)
         validate_binding(b, initial)
-        # Persist original object ID BEFORE attempting its start.
         binding_hash = publish(work / "binding.json", b)
         require(read_record(work / "binding.json", binding_hash) == b, "binding replay")
+        return cid, initial, b, binding_hash
+
+    try:
+        cid, initial, b, binding_hash = create_bound()
         changed_digest = observe_real_memory_drift(b, initial)
         publish_guard_contract_fixture(b, changed_digest)
-        run_guard_while_created(work, binding_hash, b, changed_digest)
+        if run_guard_while_created(work, binding_hash, b, changed_digest):
+            guard_cid, guard_scope = cid, identity
+            retire_guard_fixture(b)
+            # Preserve the original Guard receipt; independent lifecycle
+            # canary gets a new nonce, name, scope, object and receipt.
+            work = parent / "recovery"
+            work.mkdir(mode=0o700)
+            nonce = uuid.uuid4().hex
+            name = "acp-sandbox-oci-life-" + nonce
+            identity = scope(nonce)
+            cid, initial, b, binding_hash = create_bound()
+            require(cid != guard_cid and identity != guard_scope and not present(guard_cid),
+                    "independent lifecycle fixture required")
+            print("OCI_DISTINCT_LIFECYCLE_OBJECT_PASS", flush=True)
         # Re-observe the exact object immediately before the existing fixed
         # synthetic start. This is not an atomic provider/authorization fence.
         fresh = inspect(cid)

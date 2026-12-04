@@ -140,6 +140,32 @@ class LifecycleBindingTest(unittest.TestCase):
         with self.assertRaises(oci.Hold):
             oci.validate_never_started(drift)
 
+    def test_retire_guard_fixture_removes_only_exact_never_started_id(self):
+        with patch.object(oci, "inspect", return_value=self.live), \
+             patch.object(oci, "docker", return_value=self.binding["id"]) as docker, \
+             patch.object(oci, "present", return_value=False):
+            oci.retire_guard_fixture(self.binding)
+            docker.assert_called_once_with("container", "rm", self.binding["id"])
+
+    def test_retire_guard_fixture_denies_started_or_changed_object(self):
+        started = copy.deepcopy(self.live)
+        started["State"]["Status"] = "exited"
+        drifted = copy.deepcopy(self.live)
+        drifted["HostConfig"]["Memory"] = 134217728
+        for live in (started, drifted):
+            with self.subTest(live=live), patch.object(oci, "inspect", return_value=live), \
+                 patch.object(oci, "docker") as docker:
+                with self.assertRaises(oci.Hold):
+                    oci.retire_guard_fixture(self.binding)
+                docker.assert_not_called()
+
+    def test_retire_guard_fixture_requires_verified_absence(self):
+        with patch.object(oci, "inspect", return_value=self.live), \
+             patch.object(oci, "docker", return_value=self.binding["id"]), \
+             patch.object(oci, "present", return_value=True):
+            with self.assertRaisesRegex(oci.Hold, "still present"):
+                oci.retire_guard_fixture(self.binding)
+
     def test_old_receipt_cannot_be_adopted(self):
         old = dict(self.binding)
         del old["execution_spec_digest"]

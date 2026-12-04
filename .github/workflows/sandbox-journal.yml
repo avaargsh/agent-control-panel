@@ -140,6 +140,8 @@ jobs:
           grep -Fxq 'OCI_REAL_CONFIG_DRIFT_DENIED_BEFORE_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'OCI_REAL_CONFIG_RESTORE_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'OCI_OWNER_GATE_ORIGINAL_STILL_CREATED_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_OWNER_GATE_RETIRED_WITHOUT_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_DISTINCT_LIFECYCLE_OBJECT_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/sandbox-oci-kernel.log"
