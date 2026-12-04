@@ -63,7 +63,9 @@ func approvalStatus(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	client, closeClient, err := newApprovalReviewerClient(*ca, *cert, *key, *reviewer, *server)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer closeClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
