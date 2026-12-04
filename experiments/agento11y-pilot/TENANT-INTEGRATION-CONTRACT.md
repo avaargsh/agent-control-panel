@@ -5,12 +5,14 @@
 
 ## 1. Verified baseline and what it does not prove
 
-At ACP pilot HEAD `9098311c725689d7eb22df681ae6d34866721727`:
+At ACP pilot HEAD `02f99bacbcca6c0beb8efd24c45fae70d98024bd`:
 
-- The isolated pilot passes 28 Python tests and runs the pinned upstream AgentO11y regression executables.
+- The isolated pilot passes 41 Python tests and runs the pinned upstream AgentO11y regression executables.
 - The CI lab sends synthetic OTLP to two disposable Collector TLS/Bearer endpoints and reads the traces back through separate Jaeger mTLS query trust domains.
 - The tests verify wrong-scope ingest denial, query-certificate denial, same Trace ID isolation and no cross-scope visibility.
 - The local projection strips content fields, uses HMAC-scoped external references, preserves missing token usage, and distinguishes generation/tool-call proposal from separately observed tool execution.
+- The offline projection now preserves source generation and tool-execution timestamps at RFC3339Nano precision, computes duration only from a complete valid pair, and emits explicit snapshot-export semantics when source times are absent. Agent/model/operation/tool labels and categorical error metadata are allowlisted; content and raw exception text remain excluded.
+- Backend readback verification uses an independent wire fixture, rejects boolean/integer type coercion, and emits escaped attribute names without values in synthetic diagnostics.
 - The runbook prepares a real Codex capture in a disposable Linux account. **No real agent session has yet been captured.**
 
 These are synthetic static trust-domain tests. They do not prove dynamic OIDC/JWT authentication, current membership resolution, shared-backend tenant authorization, production ingestion, durable delivery, retention, HA or production readiness.
