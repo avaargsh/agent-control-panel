@@ -1,4 +1,4 @@
-"""Experimental protobuf-JSON encoding for snapshot observations, not live spans.
+"""Experimental protobuf-JSON encoding for metadata-only observation snapshots.
 
 No transport, authentication, billing, or Runtime identity authority. The caller
 must retain the exact encoded request for retry; re-encoding is not a receipt.
@@ -9,6 +9,9 @@ import re
 
 PREFIX = 'acp.observation.'
 COMMON = {'source', 'kind', 'session_ref'}
+TIMELINE = {'started_at_unix_nano', 'completed_at_unix_nano', 'duration_ns'}
+GENERATION_LABELS = {'agent_name', 'agent_version', 'operation_name', 'model_provider', 'model_name'}
+EXECUTION_LABELS = {'tool_name', 'error_type', 'error_category'}
 USAGE = {'input_tokens', 'output_tokens', 'total_tokens'}
 
 
@@ -34,12 +37,37 @@ def _attr(key, kind, value):
     return {'key': PREFIX + key, 'value': {kind: value}}
 
 
+def _timestamp_pair(row):
+    start = row['started_at_unix_nano']
+    end = row['completed_at_unix_nano']
+    duration = row['duration_ns']
+    if start is None:
+        if end is not None or duration is not None:
+            raise ValueError('incomplete projected timestamp pair')
+        return None
+    if (type(start) is not int or type(end) is not int or type(duration) is not int
+            or not 0 < start <= end < 2**64 or duration != end - start):
+        raise ValueError('invalid projected event time')
+    return start, end
+
+
+def _optional_labels(attrs, row, names):
+    for key in sorted(names):
+        value = row[key]
+        if value is None:
+            continue
+        if (not isinstance(value, str) or not value.strip() or len(value) > 128
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            raise ValueError('invalid projected label')
+        attrs.append(_attr(key, 'stringValue', value))
+
+
 def export_request(snapshot, timestamp_ns):
     """Encode one scoped session as an OTLP ExportTraceServiceRequest JSON mapping.
 
-    IDs are transport-only derived IDs, not upstream or canonical Runtime IDs.
-    Timestamps describe snapshot export, NOT model/tool start or latency.
-    No parent span is inferred from a shared tool-call reference.
+    Source event timestamps are used only when both start and completion are
+    present and validated. Otherwise the OTLP span is a zero-duration snapshot
+    export timestamp, explicitly marked as such. No parent span is inferred.
     """
     _keys(snapshot, {'generations', 'executions'})
     if type(timestamp_ns) is not int or not 0 < timestamp_ns < 2**64:
@@ -52,8 +80,10 @@ def export_request(snapshot, timestamp_ns):
             raise ValueError('invalid observation count')
         for row in events:
             ref_field = 'generation_ref' if kind == 'generation' else 'execution_ref'
-            extra = {'usage', 'tool_call_refs'} if kind == 'generation' else {'tool_call_ref', 'failed', 'process_exit_code'}
-            _keys(row, COMMON | {ref_field} | extra)
+            extra = (USAGE | {'tool_call_refs', 'tool_call_names'} | GENERATION_LABELS
+                     if kind == 'generation'
+                     else {'tool_call_ref', 'failed', 'process_exit_code'} | EXECUTION_LABELS)
+            _keys(row, COMMON | {ref_field} | extra | TIMELINE)
             if row['source'] != 'agento11y' or row['kind'] != kind:
                 raise ValueError('invalid observation source or kind')
             current = _ref(row['session_ref'])
@@ -65,10 +95,19 @@ def export_request(snapshot, timestamp_ns):
             if span_id in seen:
                 raise ValueError('duplicate or colliding transport span')
             seen.add(span_id)
+            times = _timestamp_pair(row)
+            if times is None:
+                start_time = end_time = timestamp_ns
+                timestamp_semantics = 'snapshot_export'
+            else:
+                start_time, end_time = times
+                timestamp_semantics = 'source_event_time'
             attrs = [_attr('source', 'stringValue', 'agento11y'),
                      _attr('session_ref', 'stringValue', session),
                      _attr(ref_field, 'stringValue', ref),
-                     _attr('timestamp_semantics', 'stringValue', 'snapshot_export')]
+                     _attr('timestamp_semantics', 'stringValue', timestamp_semantics)]
+            if row['duration_ns'] is not None:
+                attrs.append(_attr('duration_ns', 'stringValue', str(row['duration_ns'])))
             if kind == 'generation':
                 usage = row['usage']
                 _keys(usage, USAGE)
@@ -80,13 +119,26 @@ def export_request(snapshot, timestamp_ns):
                         # Decimal string preserves unsigned 64-bit precision.
                         attrs.append(_attr(key, 'stringValue', str(count)))
                 calls = row['tool_call_refs']
-                if type(calls) is not list or len(calls) > 128:
-                    raise ValueError('invalid call references')
+                names = row['tool_call_names']
+                if (type(calls) is not list or type(names) is not list or len(calls) > 128
+                        or len(names) != len(calls)):
+                    raise ValueError('invalid call references or names')
                 calls = [_ref(call) for call in calls]
                 if len(set(calls)) != len(calls):
                     raise ValueError('duplicate call reference')
                 attrs.append(_attr('tool_call_refs', 'arrayValue',
                                    {'values': [{'stringValue': call} for call in calls]}))
+                name_values = []
+                for name in names:
+                    if name is None:
+                        name_values.append({'nullValue': 'NULL_VALUE'})
+                    elif (not isinstance(name, str) or not name.strip() or len(name) > 128
+                          or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+                        raise ValueError('invalid tool call name')
+                    else:
+                        name_values.append({'stringValue': name})
+                attrs.append(_attr('tool_call_names', 'arrayValue', {'values': name_values}))
+                _optional_labels(attrs, row, GENERATION_LABELS)
             else:
                 attrs.append(_attr('tool_call_ref', 'stringValue', _ref(row['tool_call_ref'])))
                 failed, code = row['failed'], row['process_exit_code']
@@ -98,10 +150,11 @@ def export_request(snapshot, timestamp_ns):
                     if type(code) is not int or not -2**31 <= code < 2**31:
                         raise ValueError('invalid observed exit code')
                     attrs.append(_attr('process_exit_code', 'intValue', str(code)))
+                _optional_labels(attrs, row, EXECUTION_LABELS)
             rows.append({'traceId': _wire_id(b'acp.snapshot.trace.v1/', session, 16),
                          'spanId': span_id, 'name': 'external.' + kind + '.snapshot',
-                         'kind': 'SPAN_KIND_INTERNAL', 'startTimeUnixNano': str(timestamp_ns),
-                         'endTimeUnixNano': str(timestamp_ns), 'attributes': attrs})
+                         'kind': 'SPAN_KIND_INTERNAL', 'startTimeUnixNano': str(start_time),
+                         'endTimeUnixNano': str(end_time), 'attributes': attrs})
     if not rows:
         raise ValueError('empty observation snapshot')
     return {'resourceSpans': [{'resource': {'attributes': [{'key': 'service.name',
