@@ -410,7 +410,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           repository: avaargsh/EngageGuard
-          ref: 7a73d7846092cf3b8cb0c935fc2be6113b1b2b1f
+          ref: 574d765eca194f89c0e6f4c20e836f211b778ab4
           path: guard-approval-source
           persist-credentials: false
       - name: Require actual ACP process, Guard mTLS and PostgreSQL recovery
