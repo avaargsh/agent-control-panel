@@ -105,7 +105,12 @@ jobs:
         working-directory: services/sandbox-journal
         timeout-minutes: 4
         run: |
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/acp-oci-contract.XXXXXX")"
+          export ACP_OCI_CONTRACT_FIXTURE="$fixture_dir/binding.json"
           bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          test -s "$ACP_OCI_CONTRACT_FIXTURE"
+          grep -Fxq 'OCI_GUARD_CONTRACT_FIXTURE_WRITTEN synthetic_only=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          printf 'ACP_OCI_CONTRACT_FIXTURE=%s\n' "$ACP_OCI_CONTRACT_FIXTURE" >> "$GITHUB_ENV"
           grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority' "$RUNNER_TEMP/sandbox-oci-kernel.log"
       - name: Smoke sandboxctl against isolated PostgreSQL (read-only)
@@ -156,3 +161,26 @@ jobs:
           text = pathlib.Path(sys.argv[2]).read_text()
           assert "Dispatch: DENIED" in text and "Release: UNVERIFIED" in text
           PY
+      - name: Checkout pinned Guard contract implementation (test only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/EngageGuard
+          ref: fd6202b5c27ade334027a071a694d05f614dedc7
+          path: .guard-oci-contract
+          persist-credentials: false
+      - name: Verify actual Guard ActionHash against observed synthetic OCI binding
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$(git -C .guard-oci-contract rev-parse HEAD)" = "fd6202b5c27ade334027a071a694d05f614dedc7"
+          test -n "$ACP_OCI_CONTRACT_FIXTURE"
+          test -s "$ACP_OCI_CONTRACT_FIXTURE"
+          test ! -e .guard-oci-contract/internal/action/acp_observed_oci_contract_test.go
+          cp services/sandbox-journal/scripts/acp-observed-oci-contract.go.txt .guard-oci-contract/internal/action/acp_observed_oci_contract_test.go
+          cd .guard-oci-contract
+          gofmt -w internal/action/acp_observed_oci_contract_test.go
+          go mod verify
+          go test -race -count=1 -v ./internal/action -run '^TestACPObservedOCIStartContract$' | tee "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          grep -Eq '^--- PASS: TestACPObservedOCIStartContract \(' "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          grep -Fq 'ACP_GUARD_OCI_CONTRACT_PASS synthetic_only=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"

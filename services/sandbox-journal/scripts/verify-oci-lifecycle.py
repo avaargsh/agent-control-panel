@@ -404,7 +404,46 @@ def run(image, directory, flags):
         for cid in owned:
             if present(cid):
                 docker("container", "rm", "-f", cid)
+    publish_guard_contract_fixture(b, initial)
     print("SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority", flush=True)
+
+
+def publish_guard_contract_fixture(binding, initial):
+    # Optional CI-only transfer of synthetic observation, never an attestation
+    # or Permit. No raw Docker inspect, credentials or synthetic_permit leave
+    # this harness. The original configuration and scope came from the fixed
+    # disposable workload, not a live Runtime or authorization service.
+    destination = os.environ.get("ACP_OCI_CONTRACT_FIXTURE")
+    if not destination:
+        return
+    path = Path(destination)
+    require(path.is_absolute() and path.name == "binding.json"
+            and not path.parent.is_symlink(), "private contract fixture path")
+    info = path.parent.stat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "private contract fixture directory")
+    s = binding["scope"]
+    request = {"schema": "acp.synthetic-oci-request.v1", "tenant_id": s["tenant"],
+               "run_id": s["run"], "runtime_attempt_id": s["runtime_attempt"],
+               "sandbox_uid": s["sandbox"], "command_id": s["command"], "mode": "lifecycle"}
+    arguments = {"runtime_attempt_id": s["runtime_attempt"], "sandbox_uid": s["sandbox"],
+                 "command_id": s["command"], "request_digest": "sha256:" + digest(canonical(request)),
+                 "engine_id": binding["engine"], "container_id": binding["id"],
+                 "image_id": binding["image"], "execution_spec_digest": binding["execution_spec_digest"]}
+    # A deliberate in-memory variation of the observed original, never a
+    # real Docker configuration mutation or a second authorized operation.
+    drift = dict(initial)
+    drift["HostConfig"] = dict(initial["HostConfig"])
+    memory = drift["HostConfig"].get("Memory")
+    require(type(memory) is int and memory == 67108864, "unexpected fixture memory")
+    drift["HostConfig"]["Memory"] = memory * 2
+    changed_digest = execution_spec_digest(drift)
+    require(changed_digest != arguments["execution_spec_digest"], "config digest did not bind memory")
+    publish(path, {"schema": "acp.synthetic-oci-guard-binding.v1",
+                   "execution_spec_schema": EXECUTION_SPEC_SCHEMA, "synthetic_only": True,
+                   "tenant_id": s["tenant"], "run_id": s["run"], "arguments": arguments,
+                   "changed_execution_spec_digest": changed_digest})
+    print("OCI_GUARD_CONTRACT_FIXTURE_WRITTEN synthetic_only=true", flush=True)
 
 
 def main():
