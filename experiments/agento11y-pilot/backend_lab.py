@@ -42,17 +42,20 @@ def ids(request):
 
 
 def attribute_matches(observed, expected):
+    # Python equality conflates bool and integer. Compare JSON types as well
+    # as values so e.g. boolValue=1 is not accepted as boolValue=true.
+    exact = json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)
     if 'arrayValue' not in expected:
-        return observed == expected
+        return exact
     # Jaeger may return a typed OTLP array or a JSON string containing the
     # same ordered string array. Neither form may lose or add references.
     values = expected['arrayValue']['values']
-    if observed == expected or (not values and observed == {'arrayValue': {}}):
+    if exact or (not values and observed == {'arrayValue': {}}):
         return True
     if type(observed) is dict and set(observed) == {'stringValue'}:
         try:
             return json.loads(observed['stringValue']) == [v['stringValue'] for v in values]
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, KeyError):
             return False
     return False
 
@@ -75,13 +78,13 @@ def verify(body, request):
         observed = {a['key']: a['value'] for a in attributes}
         expected_attrs = {a['key']: a['value'] for a in original['attributes']}
         if len(observed) != len(attributes) or observed.keys() != expected_attrs.keys():
-            # Only synthetic fixture keys, never attribute values, are reported.
-            # Unknown names are reduced to safe printable identifier characters.
+            # The disposable lab contains only synthetic fixtures. Report
+            # bounded ASCII-escaped keys (not values, IDs, or response bodies).
+            # Never use this diagnostic for real-session content.
             missing = sorted(expected_attrs.keys() - observed.keys())
             extra = sorted(observed.keys() - expected_attrs.keys())
             def safe_key(key):
-                return key if len(key) <= 128 and all(c.isascii() and
-                    (c.isalnum() or c in '._-') for c in key) else '<non-identifier>'
+                return ascii(key[:128]) + ('<truncated>' if len(key) > 128 else '')
             raise ValueError('unexpected, missing or duplicate span attribute: '
                              f'span={original["name"]} missing={missing} '
                              f'extra={[safe_key(k) for k in extra]} '

@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import unittest
@@ -5,13 +6,22 @@ import urllib.error
 import urllib.request
 
 from backend_lab import verify, ids, NoRedirect
-from otlp_projection import export_request
-from test_otlp_projection import fixture, STAMP
 
 
 class BackendReadbackTest(unittest.TestCase):
     def setUp(self):
-        self.request = export_request(fixture(), STAMP)
+        # Independent wire fixture: verification must not rely on the producer.
+        trace = base64.b64encode(bytes.fromhex('01' * 16)).decode()
+        def span(span_id, name, attrs):
+            return {'traceId': trace, 'spanId': base64.b64encode(bytes.fromhex(span_id * 8)).decode(),
+                    'name': name, 'attributes': [
+                        {'key': 'acp.observation.' + k, 'value': v} for k, v in attrs.items()]}
+        self.request = {'resourceSpans': [{'scopeSpans': [{'spans': [
+            span('02', 'external.generation.snapshot', {
+                'input_tokens': {'stringValue': '0'},
+                'tool_call_refs': {'arrayValue': {'values': [{'stringValue': 'a' * 64}]}}}),
+            span('03', 'external.tool_execution.snapshot', {'failed': {'boolValue': True}})
+        ]}]}]}
         tid, expected = ids(self.request)
         self.actual = copy.deepcopy(list(expected.values()))
         for sid, row in zip(expected, self.actual):
@@ -58,6 +68,20 @@ class BackendReadbackTest(unittest.TestCase):
         req = urllib.request.Request('https://127.0.0.1:17686/api/v3/traces/fixture')
         with self.assertRaises(urllib.error.HTTPError):
             NoRedirect().redirect_request(req, None, 302, 'Found', {}, 'https://example.invalid/')
+
+    def test_reject_bool_reencoded_as_number(self):
+        self.actual[1]['attributes'][0]['value'] = {'boolValue': 1}
+        with self.assertRaises(ValueError):
+            verify(self.body, self.request)
+
+    def test_unknown_key_diagnostic_shows_escaped_key_without_value(self):
+        self.actual[1]['attributes'].append({
+            'key': 'unexpected key\n', 'value': {'stringValue': 'must-not-log-this-value'}})
+        with self.assertRaises(ValueError) as error:
+            verify(self.body, self.request)
+        self.assertIn('unexpected key', str(error.exception))
+        self.assertIn('\\n', str(error.exception))
+        self.assertNotIn('must-not-log-this-value', str(error.exception))
 
     def test_reject_mutated_scalar(self):
         self.attr('input_tokens')['value'] = {'stringValue': '1'}
