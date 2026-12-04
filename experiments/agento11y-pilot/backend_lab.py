@@ -14,8 +14,16 @@ import urllib.request
 
 
 def run(*args, env=None):
-    subprocess.run(args, env=env, check=True, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, timeout=180)
+    try:
+        subprocess.run(args, env=env, check=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, timeout=180)
+    except subprocess.CalledProcessError as error:
+        stdout = (error.stdout or "")[-4000:]
+        stderr = (error.stderr or "")[-4000:]
+        raise RuntimeError(
+            f"command failed ({error.returncode}): {args[0]}\n"
+            f"stdout: {stdout}\nstderr: {stderr}"
+        ) from error
 
 
 def openssl(*args):
@@ -57,10 +65,12 @@ def lab(source, export_dir, sender):
     root = Path(tempfile.mkdtemp(prefix='acp-observation-backend-'))
     suffix = secrets.token_hex(6)
     configured = {}
+
     def compose(scope, *args):
         run('docker', 'compose', '--project-name', 'acp-observation-'+suffix+'-'+scope,
             '-f', str(source/'deployments/trace-query-lab/compose.yaml'), *args,
             env=configured[scope])
+
     def query(scope, client, tid):
         port = {'a':17686,'b':27686}[scope]
         ctx = ssl.create_default_context(cafile=str(root/'server.pem'))
@@ -78,6 +88,7 @@ def lab(source, export_dir, sender):
         except urllib.error.HTTPError as error:
             if error.code == 404: return None
             raise
+
     def wait(scope, req):
         tid, _ = ids(req)
         for _ in range(30):
@@ -90,10 +101,18 @@ def lab(source, export_dir, sender):
                 pass
             time.sleep(1)
         raise RuntimeError('missing fixture readback')
+
     def send(scope, credential, name, decision):
         port = {'a':14317,'b':24317}[scope]
-        run(str(sender), f'127.0.0.1:{port}', str(root/'server.pem'),
-            str(root/credential/'token'), str(export_dir/(name+'.json')), decision)
+        try:
+            run(str(sender), f'127.0.0.1:{port}', str(root/'server.pem'),
+                str(root/credential/'token'), str(export_dir/(name+'.json')), decision)
+        except RuntimeError as error:
+            raise RuntimeError(
+                f"ingest decision={decision} target_scope={scope} "
+                f"credential_scope={credential}: {error}"
+            ) from error
+
     try:
         openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
                 '-addext','subjectAltName=IP:127.0.0.1','-keyout',root/'server.key','-out',root/'server.pem')
@@ -147,7 +166,7 @@ def lab(source, export_dir, sender):
         failed=False
         for scope in configured:
             try: compose(scope,'down','--remove-orphans')
-            except (subprocess.SubprocessError,OSError): failed=True
+            except (subprocess.SubprocessError,OSError,RuntimeError): failed=True
         if failed: raise RuntimeError('fixture cleanup failed; private state retained')
         import shutil
         shutil.rmtree(root)
