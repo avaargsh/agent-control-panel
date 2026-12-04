@@ -165,6 +165,8 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, changed); !errors.Is(err, ErrPreEffectBlocked) {
 				t.Fatalf("changed configuration preflight not denied: %v", err)
 			}
+			probe := newACPObservedGateProbe(t, store)
+			probe.preTerminal(t, ctx, permit.PermitID, intent.AttemptID, resolved, changed)
 			if terminal == "unknown" {
 				if _, err := store.MarkDispatchUnknown(ctx, resolved.TenantID, resolved.OperationID, intent.AttemptID, "ACK_LOST"); err != nil {
 					t.Fatal(err)
@@ -178,6 +180,11 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, resolved); !errors.Is(err, ErrPreEffectBlocked) {
 				t.Fatalf("terminal ledger state allowed preflight: %v", err)
 			}
+			probe.check(t, ctx, acpGateCase{
+				name: "terminal-" + terminal, action: resolved, permit: permit.PermitID,
+				attempt: intent.AttemptID, client: "executor", status: 403, liveReads: 1, ledgerReads: 1,
+			})
+			t.Log("ACP_GUARD_OCI_MTLS_GATE_PASS terminal=" + terminal + " synthetic_authority=true dispatch=false")
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 1)
 			assertCount("SELECT count(*) FROM guard_operation_intents WHERE permit_id=$1::uuid", permit.PermitID, 1)
 			t.Log("ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=" + terminal + " permits=1 claims=1 dispatch=false")

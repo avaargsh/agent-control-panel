@@ -195,9 +195,13 @@ jobs:
           trap 'rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"; psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c "DROP DATABASE guard_oci_contract_ci"' EXIT
           test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
           cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
-          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          test ! -e internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-gate.go.txt internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go internal/acceptance/postgres/acp_observed_oci_gate_test.go
           go test -race -count=1 -v ./internal/acceptance/postgres -run '^TestACPObservedOCIPermitLedger$' | tee "$RUNNER_TEMP/acp-guard-oci-ledger.log"
           grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
           grep -Fq 'ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=unknown synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=revoked synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
