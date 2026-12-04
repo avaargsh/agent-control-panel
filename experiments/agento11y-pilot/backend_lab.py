@@ -41,6 +41,27 @@ def ids(request):
         base64.b64decode(span['spanId']).hex(): span for span in spans}
 
 
+def attribute_matches(observed, expected):
+    if 'arrayValue' not in expected:
+        return observed == expected
+    # Jaeger may return a typed OTLP array or a JSON string containing the
+    # same ordered string array. Neither form may lose or add references.
+    values = expected['arrayValue']['values']
+    if observed == expected or (not values and observed == {'arrayValue': {}}):
+        return True
+    if type(observed) is dict and set(observed) == {'stringValue'}:
+        try:
+            return json.loads(observed['stringValue']) == [v['stringValue'] for v in values]
+        except (ValueError, TypeError):
+            return False
+    return False
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'fixture redirect rejected', headers, fp)
+
+
 def verify(body, request):
     tid, expected = ids(request)
     actual = rows(body)
@@ -50,11 +71,14 @@ def verify(body, request):
         original = expected[span['spanId'].lower()]
         if span['traceId'].lower() != tid or span['name'] != original['name']:
             raise ValueError('unexpected trace identity or name')
-        observed = {a['key']: a['value'] for a in span.get('attributes', [])}
-        for a in original['attributes']:
-            # Jaeger may normalize array attributes; check scalar contract exactly.
-            if 'arrayValue' not in a['value'] and observed.get(a['key']) != a['value']:
-                raise ValueError('metadata readback mismatch')
+        attributes = span.get('attributes', [])
+        observed = {a['key']: a['value'] for a in attributes}
+        expected_attrs = {a['key']: a['value'] for a in original['attributes']}
+        if len(observed) != len(attributes) or observed.keys() != expected_attrs.keys():
+            raise ValueError('unexpected, missing or duplicate span attribute')
+        for key, value in expected_attrs.items():
+            if not attribute_matches(observed[key], value):
+                raise ValueError('metadata readback mismatch: ' + key)
     encoded = json.dumps(body)
     if any(x in encoded for x in ('ghp_' + 'a'*36, 'codex-sess-1', 'tu-codex-1')):
         raise ValueError('raw fixture content leaked')
@@ -78,7 +102,7 @@ def lab(source, export_dir, sender):
             ctx.load_cert_chain(root/client/'client.pem', root/client/'client.key')
         # Explicitly bypass ambient proxies for this disposable loopback fixture.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                             urllib.request.HTTPSHandler(context=ctx))
+                                             urllib.request.HTTPSHandler(context=ctx), NoRedirect())
         request = urllib.request.Request(f'https://127.0.0.1:{port}/api/v3/traces/{tid}')
         try:
             with opener.open(request, timeout=4) as response:
@@ -97,6 +121,8 @@ def lab(source, export_dir, sender):
                 if body and rows(body):
                     verify(body, req)
                     return
+            except urllib.error.HTTPError:
+                raise
             except (OSError, urllib.error.URLError):
                 pass
             time.sleep(1)
@@ -143,6 +169,8 @@ def lab(source, export_dir, sender):
                     query(scope,scope,'01'*16)
                     with socket.create_connection(('127.0.0.1', {'a':14317,'b':24317}[scope]),2):
                         break
+                except urllib.error.HTTPError:
+                    raise
                 except (OSError, urllib.error.URLError):
                     time.sleep(1)
             else: raise RuntimeError('fixture readiness failed')
@@ -161,6 +189,9 @@ def lab(source, export_dir, sender):
                 except urllib.error.URLError as error:
                     if not isinstance(error.reason,ssl.SSLError): raise
                 else: raise ValueError('wrong or absent certificate accepted')
+        body = query('b','b',ids(requests['usage'])[0])
+        if body and rows(body): raise ValueError('cross-scope usage trace visible')
+        print('PASS exact snapshot span attributes, including tool call references and usage absence')
         print('PASS actual Collector TLS bearer ingress and Jaeger mTLS scoped snapshot readback')
     finally:
         failed=False
