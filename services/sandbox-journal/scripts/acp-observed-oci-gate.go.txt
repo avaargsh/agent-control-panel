@@ -1,10 +1,12 @@
 package postgres
 
 // Test-only loopback transport. Actual TLS 1.3 verified peer and actual
-// PostgreSQL ledger; synthetic live authority and no provider/dispatch API.
-// The observed OCI object was already cleaned up by the fixture.
+// PostgreSQL ledger and fresh exact-ID fixture owner reads; other live
+// authority remains synthetic. No provider dispatch API.
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -15,6 +17,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,12 +85,43 @@ type acpGateCase struct {
 	liveReads, ledgerReads int32
 	liveFailAt int32
 	liveErr error
+	observeCurrent, driftAfterFirstLedger bool
+}
+
+func acpFixtureOwner(ctx context.Context, mode string) ([]byte, error) {
+	python, script, receipt, hash := os.Getenv("ACP_OCI_LIVE_PYTHON"), os.Getenv("ACP_OCI_LIVE_SCRIPT"), os.Getenv("ACP_OCI_LIVE_RECEIPT"), os.Getenv("ACP_OCI_LIVE_HASH")
+	if !filepath.IsAbs(python) || !filepath.IsAbs(script) || !filepath.IsAbs(receipt) || len(hash) != 64 {
+		return nil, errors.New("missing pinned fixture owner")
+	}
+	args := []string{"-I", "-B", script, mode, receipt, hash}
+	if mode != "--observe-created" {
+		args = append(args, os.Getenv("ACP_OCI_LIVE_CHANGED_DIGEST"))
+	}
+	return exec.CommandContext(ctx, python, args...).CombinedOutput()
+}
+
+func acpObserveCurrent(ctx context.Context, a action.ActionRequest) error {
+	raw, err := acpFixtureOwner(ctx, "--observe-created")
+	if err != nil {
+		// Distinguish a confirmed config mismatch from an unavailable source.
+		if bytes.Equal(raw, []byte("OCI_LIFECYCLE_HOLD: original execution configuration mismatch\n")) {
+			return executorpep.ErrLiveDenied
+		}
+		return executorpep.ErrUnavailable
+	}
+	if len(raw) > 4096 { return executorpep.ErrUnavailable }
+	var observed action.OCIStartBinding
+	if err := json.Unmarshal(raw, &observed); err != nil { return executorpep.ErrUnavailable }
+	expected, err := a.OCIStartBinding()
+	if err != nil || observed != expected { return executorpep.ErrLiveDenied }
+	return nil
 }
 
 type acpObservedLive struct {
 	calls atomic.Int32
 	failAt int32
 	failure error
+	observeCurrent bool
 }
 
 func (s *acpObservedLive) VerifyResolvedCurrent(ctx context.Context, executor, _, _ string, a action.ActionRequest) error {
@@ -95,24 +131,45 @@ func (s *acpObservedLive) VerifyResolvedCurrent(ctx context.Context, executor, _
 	// Deliberately permissive fixture on valid actions so real ledger
 	// rejects altered object/attempt. This is NOT an authentic live source.
 	if s.calls.Add(1) == s.failAt { return s.failure }
+	if s.observeCurrent { return acpObserveCurrent(ctx, a) }
 	return nil
 }
 
 type acpObservedLedger struct {
 	store *Store
 	calls atomic.Int32
+	driftAfterFirstLedger bool
+	drifted atomic.Bool
 }
 
 func (l *acpObservedLedger) InspectResolvedPreEffectLedger(ctx context.Context, permit, attempt string, a action.ActionRequest) error {
-	l.calls.Add(1)
-	return l.store.InspectResolvedPreEffectLedger(ctx, permit, attempt, a)
+	n := l.calls.Add(1)
+	if err := l.store.InspectResolvedPreEffectLedger(ctx, permit, attempt, a); err != nil { return err }
+	if n == 1 && l.driftAfterFirstLedger {
+		raw, err := acpFixtureOwner(ctx, "--fixture-drift")
+		if err != nil || !bytes.Equal(raw, []byte("OCI_OWNER_DRIFT_APPLIED\n")) {
+			return errors.New("fixture drift injection failed")
+		}
+		l.drifted.Store(true)
+	}
+	return nil
 }
 
 func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGateCase) {
 	t.Helper()
 	t.Run(c.name, func(t *testing.T) {
-		live := &acpObservedLive{failAt: c.liveFailAt, failure: c.liveErr}
-		ledger := &acpObservedLedger{store: p.store}
+		live := &acpObservedLive{failAt: c.liveFailAt, failure: c.liveErr, observeCurrent: c.observeCurrent}
+		ledger := &acpObservedLedger{store: p.store, driftAfterFirstLedger: c.driftAfterFirstLedger}
+		defer func() {
+			if ledger.drifted.Load() {
+				restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				raw, err := acpFixtureOwner(restoreCtx, "--fixture-restore")
+				if err != nil || !bytes.Equal(raw, []byte("OCI_OWNER_ORIGINAL_RESTORED\n")) {
+					t.Error("exact fixture restoration failed; parent must abort before start")
+				}
+			}
+		}()
 		g, err := executorpep.NewResolvedGate(executorpep.Binding{
 			ExecutorSPIFFEID: acpObservedExecutorID, TenantID: "synthetic-tenant",
 			Audience: action.SandboxOCIStartAudience, ClientRoot: p.root,
@@ -141,7 +198,7 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 		}
 		transport := &http.Transport{TLSClientConfig: config, DisableKeepAlives: true}
 		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, Timeout: 5*time.Second}
+		client := &http.Client{Transport: transport, Timeout: 15*time.Second}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil { t.Fatal(err) }
 		resp, err := client.Do(req)
@@ -151,6 +208,7 @@ func (p *acpObservedGateProbe) check(t *testing.T, ctx context.Context, c acpGat
 		} else if err != nil || resp == nil || resp.StatusCode != c.status {
 			t.Fatalf("unexpected preflight response: %v (error %v), want status %d", resp, err, c.status)
 		}
+		if c.driftAfterFirstLedger && !ledger.drifted.Load() { t.Fatal("real daemon drift not injected") }
 		if live.calls.Load() != c.liveReads || ledger.calls.Load() != c.ledgerReads {
 			t.Fatalf("source read counts live=%d ledger=%d, want %d/%d", live.calls.Load(), ledger.calls.Load(), c.liveReads, c.ledgerReads)
 		}
@@ -167,6 +225,8 @@ func (p *acpObservedGateProbe) preTerminal(t *testing.T, ctx context.Context, pe
 	if wrongAttempt == attempt { t.Fatal("invalid negative attempt fixture") }
 	for _, c := range []acpGateCase{
 		{name:"exact", action:original, permit:permit, attempt:attempt, client:"executor", status:204, liveReads:2, ledgerReads:2},
+		{name:"live-owner-exact", action:original, permit:permit, attempt:attempt, client:"executor", status:204, liveReads:2, ledgerReads:2, observeCurrent:true},
+		{name:"live-owner-drift-between-pairs", action:original, permit:permit, attempt:attempt, client:"executor", status:403, liveReads:2, ledgerReads:1, observeCurrent:true, driftAfterFirstLedger:true},
 		{name:"missing-client-cert", action:original, permit:permit, attempt:attempt, client:"missing", status:0},
 		{name:"wrong-spiffe", action:original, permit:permit, attempt:attempt, client:"other", status:403},
 		{name:"foreign-tenant", action:tenant, permit:permit, attempt:attempt, client:"executor", status:403},

@@ -1,8 +1,8 @@
 package postgres
 
-// Ephemeral Guard module test; OCI object has already been cleaned up by
-// the ACP fixed synthetic harness. Never start, stop or inspect a provider
-// from this test. Test authority is not live approval or Runtime authority.
+// Ephemeral Guard module test while the original OCI fixture is still
+// never-started. Only the fixed fixture owner may inspect or inject bounded
+// drift. No dispatch; approval and Runtime authority remain synthetic.
 import (
 	"bytes"
 	"context"
@@ -21,7 +21,7 @@ import (
 )
 
 func TestACPObservedOCIPermitLedger(t *testing.T) {
-	if os.Getenv("GUARD_PG_DSN") == "" {
+	if os.Getenv("GUARD_PG_DSN") == "" || os.Getenv("ACP_OCI_LIVE_SCRIPT") == "" {
 		t.Fatal("real isolated Guard PostgreSQL database required")
 	}
 	f, err := os.Open(os.Getenv("ACP_OCI_CONTRACT_FIXTURE"))
@@ -182,9 +182,10 @@ func TestACPObservedOCIPermitLedger(t *testing.T) {
 			}
 			probe.check(t, ctx, acpGateCase{
 				name: "terminal-" + terminal, action: resolved, permit: permit.PermitID,
-				attempt: intent.AttemptID, client: "executor", status: 403, liveReads: 1, ledgerReads: 1,
+				attempt: intent.AttemptID, client: "executor", status: 403, liveReads: 1, ledgerReads: 1, observeCurrent: true,
 			})
 			t.Log("ACP_GUARD_OCI_MTLS_GATE_PASS terminal=" + terminal + " synthetic_authority=true dispatch=false")
+			t.Log("ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=" + terminal + " dispatch=false")
 			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 1)
 			assertCount("SELECT count(*) FROM guard_operation_intents WHERE permit_id=$1::uuid", permit.PermitID, 1)
 			t.Log("ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=" + terminal + " permits=1 claims=1 dispatch=false")

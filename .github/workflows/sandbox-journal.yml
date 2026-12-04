@@ -101,10 +101,37 @@ jobs:
             echo 'Demo left a Docker network' >&2
             exit 1
           fi
-      - name: Fixed synthetic OCI cgroup enforcement (non-dispatch)
-        working-directory: services/sandbox-journal
-        timeout-minutes: 4
+      - name: Checkout pinned Guard contract implementation (test only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/EngageGuard
+          ref: fd6202b5c27ade334027a071a694d05f614dedc7
+          path: .guard-oci-contract
+          persist-credentials: false
+      - name: Compile pinned Guard ledger test (no execution)
+        timeout-minutes: 3
+        working-directory: .guard-oci-contract
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fd6202b5c27ade334027a071a694d05f614dedc7"
+          test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          test ! -e internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-gate.go.txt internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          go mod verify
+          go test -race -c -o "$RUNNER_TEMP/acp-guard-oci-ledger.test" ./internal/acceptance/postgres
+      - name: Fixed synthetic OCI cgroup enforcement and live owner preflight (non-dispatch)
+        working-directory: services/sandbox-journal
+        timeout-minutes: 5
+        env:
+          GUARD_PG_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/guard_oci_contract_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE guard_oci_contract_ci'
+          trap 'psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c "DROP DATABASE guard_oci_contract_ci"' EXIT
+          export ACP_OCI_LEDGER_TEST_BINARY="$RUNNER_TEMP/acp-guard-oci-ledger.test"
+          test -x "$ACP_OCI_LEDGER_TEST_BINARY"
           fixture_dir="$(mktemp -d "$RUNNER_TEMP/acp-oci-contract.XXXXXX")"
           export ACP_OCI_CONTRACT_FIXTURE="$fixture_dir/binding.json"
           bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
@@ -112,6 +139,15 @@ jobs:
           grep -Fxq 'OCI_GUARD_CONTRACT_FIXTURE_WRITTEN synthetic_only=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'OCI_REAL_CONFIG_DRIFT_DENIED_BEFORE_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'OCI_REAL_CONFIG_RESTORE_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_OWNER_GATE_ORIGINAL_STILL_CREATED_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=unknown synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=revoked synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           printf 'ACP_OCI_CONTRACT_FIXTURE=%s\n' "$ACP_OCI_CONTRACT_FIXTURE" >> "$GITHUB_ENV"
           grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority' "$RUNNER_TEMP/sandbox-oci-kernel.log"
@@ -163,13 +199,6 @@ jobs:
           text = pathlib.Path(sys.argv[2]).read_text()
           assert "Dispatch: DENIED" in text and "Release: UNVERIFIED" in text
           PY
-      - name: Checkout pinned Guard contract implementation (test only)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: avaargsh/EngageGuard
-          ref: fd6202b5c27ade334027a071a694d05f614dedc7
-          path: .guard-oci-contract
-          persist-credentials: false
       - name: Verify actual Guard ActionHash against observed synthetic OCI binding
         timeout-minutes: 3
         run: |
@@ -185,25 +214,4 @@ jobs:
           go test -race -count=1 -v ./internal/action -run '^TestACPObservedOCIStartContract$' | tee "$RUNNER_TEMP/acp-guard-oci-contract.log"
           grep -Eq '^--- PASS: TestACPObservedOCIStartContract \(' "$RUNNER_TEMP/acp-guard-oci-contract.log"
           grep -Fq 'ACP_GUARD_OCI_CONTRACT_PASS synthetic_only=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-contract.log"
-      - name: Verify observed OCI binding through isolated Guard Permit ledger
-        timeout-minutes: 3
-        working-directory: .guard-oci-contract
-        env:
-          GUARD_PG_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/guard_oci_contract_ci?sslmode=disable
-        run: |
-          set -euo pipefail
-          test -s "$ACP_OCI_CONTRACT_FIXTURE"
-          psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE guard_oci_contract_ci'
-          trap 'rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"; psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c "DROP DATABASE guard_oci_contract_ci"' EXIT
-          test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
-          cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
-          test ! -e internal/acceptance/postgres/acp_observed_oci_gate_test.go
-          cp ../services/sandbox-journal/scripts/acp-observed-oci-gate.go.txt internal/acceptance/postgres/acp_observed_oci_gate_test.go
-          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go internal/acceptance/postgres/acp_observed_oci_gate_test.go
-          go test -race -count=1 -v ./internal/acceptance/postgres -run '^TestACPObservedOCIPermitLedger$' | tee "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Fq 'ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=unknown synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
-          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=revoked synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"
