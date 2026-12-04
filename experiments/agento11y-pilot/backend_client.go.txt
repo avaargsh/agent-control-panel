@@ -1,0 +1,91 @@
+// Disposable fixture sender, compiled with the pinned upstream Go module.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+func failf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
+}
+
+func read(path string) []byte {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 1048576 {
+		failf("invalid fixture input")
+	}
+	return b
+}
+
+func main() {
+	if len(os.Args) != 6 {
+		failf("invalid fixture arguments")
+	}
+	endpoint := os.Args[1]
+	if endpoint != "127.0.0.1:14317" && endpoint != "127.0.0.1:24317" {
+		failf("invalid fixture endpoint")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(read(os.Args[2])) {
+		failf("invalid fixture server certificate")
+	}
+	token := strings.TrimSpace(string(read(os.Args[3])))
+	if len(token) != 64 {
+		failf("invalid fixture token")
+	}
+	req := new(collector.ExportTraceServiceRequest)
+	if err := protojson.Unmarshal(read(os.Args[4]), req); err != nil {
+		failf("invalid fixture request: %v", err)
+	}
+	conn, err := grpc.NewClient(
+		"dns:///"+endpoint,
+		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+			RootCAs: roots,
+			MinVersion: tls.VersionTLS12,
+		})),
+		grpc.WithDisableServiceConfig(),
+	)
+	if err != nil {
+		failf("create fixture client: %v", err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	resp, err := collector.NewTraceServiceClient(conn).Export(ctx, req, grpc.WaitForReady(true))
+
+	switch os.Args[5] {
+	case "deny":
+		if code := status.Code(err); code != codes.Unauthenticated && code != codes.PermissionDenied {
+			failf("expected authentication denial, got code=%s err=%v", code, err)
+		}
+	case "allow":
+		if err != nil {
+			failf("expected accepted ingest, got code=%s err=%v", status.Code(err), err)
+		}
+		if resp == nil {
+			failf("expected non-nil ingest response")
+		}
+		if rejected := resp.GetPartialSuccess().GetRejectedSpans(); rejected != 0 {
+			failf("collector partially rejected %d spans", rejected)
+		}
+	default:
+		failf("invalid fixture decision")
+	}
+}
