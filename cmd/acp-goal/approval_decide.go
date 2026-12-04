@@ -81,7 +81,9 @@ func approvalDecide(args []string, stdout, stderr io.Writer) error {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-store")
 	resp, err := client.Do(req)
-	if err != nil { return errors.New(approvalDecisionUnknown) }
+	if err != nil {
+		return errors.New(approvalDecisionUnknown)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		switch resp.StatusCode {
