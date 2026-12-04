@@ -1,0 +1,60 @@
+package main
+
+// CI-only executable built inside the isolated, source-pinned Guard checkout.
+// Use the actual Guard Runtime authority client; not a provider or grant.
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/avaargsh/EngageGuard/internal/admission"
+)
+
+func main() {
+	if len(os.Args) != 4 {
+		os.Exit(2)
+	}
+	ca, err := os.ReadFile(os.Getenv("GUARD_RUNTIME_CA"))
+	if err != nil {
+		os.Exit(2)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		os.Exit(2)
+	}
+	cert, err := tls.LoadX509KeyPair(os.Getenv("GUARD_RUNTIME_CERT"), os.Getenv("GUARD_RUNTIME_KEY"))
+	if err != nil {
+		os.Exit(2)
+	}
+	client, err := admission.NewRuntimeGuardExecutionAuthorityClient(
+		os.Getenv("GUARD_RUNTIME_EXECUTION_ORIGIN"), os.Getenv("GUARD_RUNTIME_EXECUTION_SPIFFE"),
+		os.Getenv("GUARD_RUNTIME_TENANT"), roots, cert)
+	if err != nil {
+		os.Exit(2)
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := client.GetGuardExecutionAuthority(ctx, os.Args[1], os.Args[2], os.Args[3])
+	if errors.Is(err, admission.ErrForbidden) {
+		os.Exit(3)
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	// Only the necessary binding leaves the read process.
+	if err := json.NewEncoder(os.Stdout).Encode(struct {
+		Tenant    string `json:"tenant"`
+		Run       string `json:"run"`
+		Attempt   string `json:"attempt"`
+		Turn      string `json:"turn"`
+		Execution string `json:"execution"`
+		Agent     string `json:"agent"`
+	}{s.TenantID, s.RunID, s.RunAttemptID, s.TurnID, s.TemporalExecutionID, s.AgentID}); err != nil {
+		os.Exit(2)
+	}
+}

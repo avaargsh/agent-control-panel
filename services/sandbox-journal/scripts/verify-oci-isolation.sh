@@ -90,4 +90,5 @@ if grep -q '_PASS' "$temp/negative.log"; then
 fi
 echo 'OCI_WRONG_PROFILE_DENIED'
 echo "SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement"
+python3 -I -B "$root/scripts/test-verify-oci-lifecycle.py"
 python3 -I -B "$root/scripts/verify-oci-lifecycle.py" "$image" "$temp" -- "${flags[@]}"
