@@ -39,6 +39,26 @@ class StoreProjectionTest(unittest.TestCase):
         self.assertNotIn('synthetic-secret', json.dumps(result))
         self.assertNotIn(SESSION, json.dumps(result))
 
+    def test_persisted_source_timestamps_and_tool_name_survive_allowlist(self):
+        g = generation(usage={'input_tokens': '2'})
+        g['generation']['started_at'] = '2026-12-04T03:00:00.123456789Z'
+        g['generation']['completed_at'] = '2026-12-04T03:00:01.000000001Z'
+        s = span()
+        s['tool_name'] = 'Read'
+        s['started_at'] = '2026-12-04T03:00:01Z'
+        s['completed_at'] = '2026-12-04T03:00:02.250000000Z'
+        s['error_type'] = 'tool_error'
+        s['error_category'] = 'filesystem'
+        result = project_session(KEY, SCOPE, SESSION, lines(g), lines(s))
+        generation_event, execution_event = result['generations'][0], result['executions'][0]
+        self.assertEqual(generation_event['duration_ns'], 876543212)
+        self.assertEqual(generation_event['started_at_unix_nano'], 1796353200123456789)
+        self.assertEqual(execution_event['tool_name'], 'Read')
+        self.assertEqual(execution_event['duration_ns'], 1250000000)
+        self.assertEqual(execution_event['error_type'], 'tool_error')
+        self.assertEqual(execution_event['error_category'], 'filesystem')
+        self.assertNotIn('synthetic-secret', json.dumps(result))
+
     def test_proposal_does_not_invent_execution(self):
         result = project_session(KEY, SCOPE, SESSION, lines(generation()), b'')
         self.assertEqual(result['executions'], [])
