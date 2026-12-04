@@ -1,0 +1,45 @@
+// Disposable fixture sender, compiled with the pinned upstream Go module.
+package main
+
+import (
+ "context"
+ "crypto/tls"
+ "crypto/x509"
+ "fmt"
+ "os"
+ "strings"
+ "time"
+ collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+ "google.golang.org/grpc"
+ "google.golang.org/grpc/codes"
+ "google.golang.org/grpc/credentials"
+ "google.golang.org/grpc/metadata"
+ "google.golang.org/grpc/status"
+ "google.golang.org/protobuf/encoding/protojson"
+)
+
+func fail() { fmt.Fprintln(os.Stderr, "fixture transport failed"); os.Exit(1) }
+func read(path string) []byte { b,e:=os.ReadFile(path); if e!=nil || len(b)>1048576 {fail()}; return b }
+func main() {
+ if len(os.Args)!=6 {fail()}
+ endpoint:=os.Args[1]
+ if endpoint!="127.0.0.1:14317" && endpoint!="127.0.0.1:24317" {fail()}
+ roots:=x509.NewCertPool()
+ if !roots.AppendCertsFromPEM(read(os.Args[2])) {fail()}
+ token:=strings.TrimSpace(string(read(os.Args[3])))
+ if len(token)!=64 {fail()}
+ req:=new(collector.ExportTraceServiceRequest)
+ if protojson.Unmarshal(read(os.Args[4]),req)!=nil {fail()}
+ conn,e:=grpc.NewClient("dns:///"+endpoint,grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs:roots,MinVersion:tls.VersionTLS12})),grpc.WithDisableServiceConfig())
+ if e!=nil {fail()}
+ defer conn.Close()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+ defer cancel()
+ ctx=metadata.AppendToOutgoingContext(ctx,"authorization","Bearer "+token)
+ resp,e:=collector.NewTraceServiceClient(conn).Export(ctx,req)
+ if os.Args[5]=="deny" {
+  if status.Code(e)!=codes.Unauthenticated && status.Code(e)!=codes.PermissionDenied {fail()}
+  return
+ }
+ if os.Args[5]!="allow" || e!=nil || resp==nil || resp.GetPartialSuccess().GetRejectedSpans()!=0 {fail()}
+}

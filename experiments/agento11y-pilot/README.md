@@ -102,3 +102,6 @@ Collector/Jaeger dual-scope lab (TLS bearer ingest and mTLS query) with
 the generated protobuf request, check exact readback and denial on wrong
 credentials, and keep the authoritative usage ledger untouched. Do not
 deploy another receiver or treat a fixture as a real user session.
+
+## Backend acceptance candidate
+The same disposable Daemon harness exports only synthetic projected snapshots into a private runner directory. The subsequent job compiles the official OTLP gRPC fixture sender against the pinned upstream Go module and runs the existing Telemetry Pipeline Compose profile at 459be12ea252f80fa62c9d34b346be6c8bb2e936. Two separate trust domains use ephemeral TLS bearer tokens and mTLS query certificates. Tests require real readback, exact scalar observation metadata, denied cross-token ingest, denied wrong/missing client certificates and no cross-scope trace visibility. Array attributes are not yet checked for exact Jaeger normalization. No production endpoint, runtime identity, billing ledger, or real-agent content is used. The test does not establish dynamic authorization, durable delivery, HA, or backend restart behavior. New CI execution required.

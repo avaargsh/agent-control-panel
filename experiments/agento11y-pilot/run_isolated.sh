@@ -16,4 +16,4 @@ cd "$upstream/plugins/agento11y/internal/entry"
 "$bin_dir/agento11y-entry.test" -test.v -test.count=1 -test.timeout=4m \
   -test.run '^TestGoldenIntegration$/^codex-basic$'
 cd "$workspace"
-python3 experiments/agento11y-pilot/check_local.py --binary "$bin_dir/agento11y" --upstream "$upstream"
+python3 experiments/agento11y-pilot/check_local.py --binary "$bin_dir/agento11y" --upstream "$upstream" "${@:3}"

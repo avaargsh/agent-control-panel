@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from store_projection import MAX_BYTES, project_session
+from otlp_projection import export_request
 
 UPSTREAM = "a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7"
 CANARY = "ghp_" + "a" * 36  # synthetic string; never a real credential
@@ -115,7 +116,7 @@ def guard_check(binary, env, command, expected, code, rule=None):
     return response
 
 
-def check(binary, upstream):
+def check(binary, upstream, export_dir=None):
     require_isolated()
     actual = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"],
                                      text=True).strip()
@@ -221,6 +222,14 @@ def check(binary, upstream):
                 require(other["generations"][0]["session_ref"] != g["session_ref"] and
                         other["executions"][0]["execution_ref"] != e["execution_ref"],
                         "scope reference collision")
+                if export_dir is not None:
+                    # Only fixture projections escape the isolated namespace.
+                    for name, snapshot in (("a", projected), ("b", other), ("usage", counts)):
+                        payload = json.dumps(export_request(snapshot, time.time_ns())).encode()
+                        require(all(value.encode() not in payload for value in (CANARY, SESSION, CALL)),
+                                "raw fixture content in export")
+                        with (export_dir / (name + ".json")).open("xb") as target:
+                            target.write(payload)
                 print("PASS persisted daemon metadata projection; raw identifiers omitted; scoped references",
                       flush=True)
                 packs = ("secrets", "files", "git", "destructive", "permissions", "disk")
@@ -261,8 +270,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--upstream", type=Path, required=True)
+    parser.add_argument('--export-dir', type=Path)
     args = parser.parse_args()
-    check(args.binary.resolve(), args.upstream.resolve())
+    check(args.binary.resolve(), args.upstream.resolve(), args.export_dir)
 
 
 if __name__ == "__main__":

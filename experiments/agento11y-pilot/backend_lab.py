@@ -1,0 +1,157 @@
+"""Disposable dual-domain lab; reuse the existing pinned Compose configuration."""
+import base64
+import json
+import os
+from pathlib import Path
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+
+def run(*args, env=None):
+    subprocess.run(args, env=env, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=180)
+
+
+def openssl(*args):
+    run('openssl', *map(str, args))
+
+
+def rows(body):
+    return [span for resource in body['result']['resourceSpans']
+            for scope in resource['scopeSpans'] for span in scope['spans']]
+
+
+def ids(request):
+    spans = request['resourceSpans'][0]['scopeSpans'][0]['spans']
+    return base64.b64decode(spans[0]['traceId']).hex(), {
+        base64.b64decode(span['spanId']).hex(): span for span in spans}
+
+
+def verify(body, request):
+    tid, expected = ids(request)
+    actual = rows(body)
+    if len(actual) != len(expected) or {s['spanId'].lower() for s in actual} != set(expected):
+        raise ValueError('unexpected span identity or cardinality')
+    for span in actual:
+        original = expected[span['spanId'].lower()]
+        if span['traceId'].lower() != tid or span['name'] != original['name']:
+            raise ValueError('unexpected trace identity or name')
+        observed = {a['key']: a['value'] for a in span.get('attributes', [])}
+        for a in original['attributes']:
+            # Jaeger may normalize array attributes; check scalar contract exactly.
+            if 'arrayValue' not in a['value'] and observed.get(a['key']) != a['value']:
+                raise ValueError('metadata readback mismatch')
+    encoded = json.dumps(body)
+    if any(x in encoded for x in ('ghp_' + 'a'*36, 'codex-sess-1', 'tu-codex-1')):
+        raise ValueError('raw fixture content leaked')
+
+
+def lab(source, export_dir, sender):
+    os.umask(0o077)
+    root = Path(tempfile.mkdtemp(prefix='acp-observation-backend-'))
+    suffix = secrets.token_hex(6)
+    configured = {}
+    def compose(scope, *args):
+        run('docker', 'compose', '--project-name', 'acp-observation-'+suffix+'-'+scope,
+            '-f', str(source/'deployments/trace-query-lab/compose.yaml'), *args,
+            env=configured[scope])
+    def query(scope, client, tid):
+        port = {'a':17686,'b':27686}[scope]
+        ctx = ssl.create_default_context(cafile=str(root/'server.pem'))
+        if client:
+            ctx.load_cert_chain(root/client/'client.pem', root/client/'client.key')
+        # Explicitly bypass ambient proxies for this disposable loopback fixture.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                             urllib.request.HTTPSHandler(context=ctx))
+        request = urllib.request.Request(f'https://127.0.0.1:{port}/api/v3/traces/{tid}')
+        try:
+            with opener.open(request, timeout=4) as response:
+                data = response.read(1048577)
+                if len(data)>1048576: raise ValueError('query response limit')
+                return json.loads(data)
+        except urllib.error.HTTPError as error:
+            if error.code == 404: return None
+            raise
+    def wait(scope, req):
+        tid, _ = ids(req)
+        for _ in range(30):
+            try:
+                body = query(scope, scope, tid)
+                if body and rows(body):
+                    verify(body, req)
+                    return
+            except (OSError, urllib.error.URLError):
+                pass
+            time.sleep(1)
+        raise RuntimeError('missing fixture readback')
+    def send(scope, credential, name, decision):
+        port = {'a':14317,'b':24317}[scope]
+        run(str(sender), f'127.0.0.1:{port}', str(root/'server.pem'),
+            str(root/credential/'token'), str(export_dir/(name+'.json')), decision)
+    try:
+        openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
+                '-addext','subjectAltName=IP:127.0.0.1','-keyout',root/'server.key','-out',root/'server.pem')
+        for scope in ('a','b'):
+            d = root/scope
+            for p in ('tls','data/keys','data/values'): (d/p).mkdir(parents=True)
+            token = secrets.token_hex(32)
+            (d/'token').write_text(token)
+            for name in ('server.key','server.pem'): (d/'tls'/name).write_bytes((root/name).read_bytes())
+            openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture-ca-'+scope,
+                    '-keyout',d/'ca.key','-out',d/'tls/client-ca.pem')
+            openssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=fixture-client-'+scope,
+                    '-keyout',d/'client.key','-out',d/'client.csr')
+            (d/'client.ext').write_text('extendedKeyUsage=clientAuth\n')
+            openssl('x509','-req','-in',d/'client.csr','-CA',d/'tls/client-ca.pem',
+                    '-CAkey',d/'ca.key','-CAcreateserial','-days','1','-extfile',d/'client.ext','-out',d/'client.pem')
+            env = dict(os.environ, LAB_SCOPE_DIR=str(d), LAB_UID_GID=f'{os.getuid()}:{os.getgid()}',
+                       LAB_INGEST_PORT=str({'a':14317,'b':24317}[scope]),
+                       LAB_QUERY_PORT=str({'a':17686,'b':27686}[scope]), LAB_INGEST_TOKEN=token)
+            configured[scope] = env
+            compose(scope,'config','--quiet')
+            compose(scope,'up','-d')
+        # Wait for the actual TLS query and collector listeners to be available.
+        import socket
+        for scope in ('a','b'):
+            for _ in range(45):
+                try:
+                    query(scope,scope,'01'*16)
+                    with socket.create_connection(('127.0.0.1', {'a':14317,'b':24317}[scope]),2):
+                        break
+                except (OSError, urllib.error.URLError):
+                    time.sleep(1)
+            else: raise RuntimeError('fixture readiness failed')
+        requests = {name:json.loads((export_dir/(name+'.json')).read_bytes()) for name in ('a','b','usage')}
+        send('a','b','b','deny')
+        send('b','a','a','deny')
+        for scope,name in (('a','a'),('b','b'),('a','usage')):
+            send(scope,scope,name,'allow')
+            wait(scope,requests[name])
+        for scope,other in (('a','b'),('b','a')):
+            body=query(scope,scope,ids(requests[other])[0])
+            if body and rows(body): raise ValueError('cross-scope trace visible')
+            for client in (other,None):
+                try: query(scope,client,ids(requests[scope])[0])
+                except ssl.SSLError: pass
+                except urllib.error.URLError as error:
+                    if not isinstance(error.reason,ssl.SSLError): raise
+                else: raise ValueError('wrong or absent certificate accepted')
+        print('PASS actual Collector TLS bearer ingress and Jaeger mTLS scoped snapshot readback')
+    finally:
+        failed=False
+        for scope in configured:
+            try: compose(scope,'down','--remove-orphans')
+            except (subprocess.SubprocessError,OSError): failed=True
+        if failed: raise RuntimeError('fixture cleanup failed; private state retained')
+        import shutil
+        shutil.rmtree(root)
+
+
+if __name__ == '__main__':
+    lab(*(Path(p).resolve() for p in sys.argv[1:]))
