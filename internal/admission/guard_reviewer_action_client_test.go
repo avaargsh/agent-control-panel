@@ -11,14 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
-	"net/http"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
-
 )
 
 const guardActionEvidenceTestServerSPIFFE = "spiffe://guard.test/ns/guard/sa/engageguard"
@@ -38,11 +37,11 @@ type guardActionEvidenceTestIntent struct {
 }
 
 type guardActionEvidenceTestRequest struct {
-	SchemaVersion   string                          `json:"schema_version"`
-	RequestID       string                          `json:"request_id"`
-	Challenge       string                          `json:"challenge"`
-	IssuerPrincipal string                          `json:"issuer_principal"`
-	Intent          guardActionEvidenceTestIntent   `json:"intent"`
+	SchemaVersion   string                        `json:"schema_version"`
+	RequestID       string                        `json:"request_id"`
+	Challenge       string                        `json:"challenge"`
+	IssuerPrincipal string                        `json:"issuer_principal"`
+	Intent          guardActionEvidenceTestIntent `json:"intent"`
 }
 
 type guardActionEvidenceTestReceipt struct {
@@ -93,7 +92,7 @@ func newGuardActionEvidenceTestTLS(t *testing.T, serverURI, clientURI string) (*
 			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: commonName},
 			NotBefore: now.Add(-time.Minute), NotAfter: now.Add(30 * time.Minute),
 			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: usages,
-			URIs: []*url.URL{uri},
+			URIs:        []*url.URL{uri},
 			IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 		}
 		if server {
@@ -114,8 +113,8 @@ func newGuardActionEvidenceTestTLS(t *testing.T, serverURI, clientURI string) (*
 
 func guardActionEvidenceTestRequest() ReviewerActionEvidenceRequest {
 	return ReviewerActionEvidenceRequest{
-		RequestID: "22222222-2222-4222-8222-222222222222",
-		Challenge: strings.Repeat("d", 32),
+		RequestID:       "22222222-2222-4222-8222-222222222222",
+		Challenge:       strings.Repeat("d", 32),
 		IssuerPrincipal: "issuer-1",
 		Intent: ReviewerGrantIntent{
 			TenantID: "tenant-a", ProjectID: "project-a", PrincipalID: "recipient-1", ClientID: "client-a",
@@ -131,7 +130,7 @@ func TestGuardReviewerActionEvidenceClientUsesPinnedTLSAndExactReceipt(t *testin
 	roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, guardActionEvidenceTestServerSPIFFE, guardActionEvidenceTestClientSPIFFE)
 	expected := guardActionEvidenceTestRequest{
 		SchemaVersion: GuardReviewerActionEvidenceSchema,
-		RequestID: request.RequestID, Challenge: request.Challenge, IssuerPrincipal: request.IssuerPrincipal,
+		RequestID:     request.RequestID, Challenge: request.Challenge, IssuerPrincipal: request.IssuerPrincipal,
 		Intent: guardActionEvidenceTestIntent{
 			TenantID: request.Intent.TenantID, ProjectID: request.Intent.ProjectID,
 			PrincipalID: request.Intent.PrincipalID, ClientID: request.Intent.ClientID,
