@@ -28,6 +28,7 @@ git clone https://github.com/grafana/agento11y.git
 git -C agento11y checkout a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7
 cd agento11y/plugins/agento11y
 
+mkdir -p "$HOME/.local/bin"
 GOTOOLCHAIN=local GOWORK=off go mod download
 GOTOOLCHAIN=local GOWORK=off go mod verify
 GOTOOLCHAIN=local GOWORK=off go build -mod=readonly -o "$HOME/.local/bin/agento11y" ./cmd/agento11y
@@ -93,6 +94,42 @@ Share only a small text receipt containing:
 - Pass/fail for the local-only and loopback checks.
 
 Do **not** share the local database, JSONL files, transcript, prompts, tool arguments/results, debug log, environment dump, home directory, or authentication files. Do not upload screenshots containing conversation text. Inspect the receipt for secrets before attaching it to ACP #231.
+
+The repository includes a strict allowlist validator. Save the receipt using only the fields below, then run the validator before sharing it:
+
+~~~json
+{
+  "schema_version": 1,
+  "source_commit": "a2ac0a3017c9bcfb2fff4a86672627d77c4eabb7",
+  "agent": "codex",
+  "agento11y_version": "0.58.0",
+  "agent_version": "codex <version>",
+  "os_family": "linux",
+  "verified_at": "2026-12-04T03:00:00Z",
+  "local_only": true,
+  "cloud_forwarding": false,
+  "cloud_endpoint_configured": false,
+  "cloud_credentials_present": false,
+  "otlp_endpoint_configured": false,
+  "otlp_credentials_present": false,
+  "guards_enabled": false,
+  "loopback_only": true,
+  "completed_conversations": 1,
+  "generations": 1,
+  "tool_call_proposals": 1,
+  "tool_executions": 1,
+  "usage_state": "not_reported",
+  "raw_content_shared": false,
+  "raw_artifacts_shared": false,
+  "operator_attested": true
+}
+~~~
+
+~~~bash
+python3 validate_receipt.py receipt.json
+~~~
+
+The validator rejects unknown fields (including prompts, session IDs, paths and tool content), duplicate JSON keys, oversized input, unpinned source revisions, unsafe forwarding/Guard flags, and missing-versus-zero ambiguity. A PASS validates the receipt shape and operator assertions; it is not cryptographic proof that a real capture occurred.
 
 ## Acceptance interpretation
 
