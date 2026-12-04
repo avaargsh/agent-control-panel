@@ -12,13 +12,13 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"net"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 )
 
 const guardActionEvidenceTestServerSPIFFE = "spiffe://guard.test/ns/guard/sa/engageguard"
@@ -94,6 +94,7 @@ func newGuardActionEvidenceTestTLS(t *testing.T, serverURI, clientURI string) (*
 			NotBefore: now.Add(-time.Minute), NotAfter: now.Add(30 * time.Minute),
 			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: usages,
 			URIs: []*url.URL{uri},
+			IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 		}
 		if server {
 			template.DNSNames = []string{"localhost"}
@@ -172,7 +173,6 @@ func TestGuardReviewerActionEvidenceClientUsesPinnedTLSAndExactReceipt(t *testin
 	if receipt.Request != request || receipt.SourceDigest != strings.Repeat("b", 64) || !receipt.ExpiresAt.After(time.Now()) {
 		t.Fatalf("client returned unbound evidence receipt: %+v", receipt)
 	}
-	var _ pgx.Tx = nil
 }
 
 func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDrift(t *testing.T) {
