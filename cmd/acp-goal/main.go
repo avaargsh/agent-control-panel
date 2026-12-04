@@ -1,5 +1,6 @@
 // acp-goal prepares and inspects immutable Issue Goal input, then optionally
 // submits it for non-dispatch RunIntent admission over explicit loopback TLS.
+// It can also read a Guard-owned historical approval using a distinct reviewer credential.
 // No command dispatches Runtime work, writes GitHub or grants tool effects.
 package main
 
@@ -31,6 +32,8 @@ Commands:
   inspect --file PATH
   submit --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
   status --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
+  approval-status --operation-id ID --url URL --ca-file PATH --cert-file PATH --key-file PATH
+    --reviewer-spiffe URI --server-spiffe URI (read-only; non-production)
 
 Use - as the file path to read JSON from stdin.
 Run acp-goal <command> --help for command-specific options.`
@@ -54,6 +57,8 @@ func runWithIssueReader(args []string, stdin io.Reader, stdout, stderr io.Writer
 		return submit(args, stdin, stdout, stderr)
 	case "status":
 		return status(args, stdin, stdout, stderr)
+	case "approval-status":
+		return approvalStatus(args, stdout, stderr)
 	case "inspect":
 		baselines, ok := reader.(baselineReader)
 		if !ok {

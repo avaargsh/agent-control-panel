@@ -13,7 +13,7 @@ func TestGoalTopLevelHelpListsCommandsWithoutExecution(t *testing.T) {
 			if err := run([]string{arg}, strings.NewReader(""), &out, &diagnostics); err != nil {
 				t.Fatalf("top-level help failed: %v", err)
 			}
-			for _, command := range []string{"prepare", "snapshot", "inspect", "submit", "status"} {
+			for _, command := range []string{"prepare", "snapshot", "inspect", "submit", "status", "approval-status"} {
 				if !strings.Contains(diagnostics.String(), command) {
 					t.Errorf("help missing %s: %s", command, diagnostics.String())
 				}
@@ -32,7 +32,7 @@ func TestGoalTopLevelInvalidCommandShowsCompleteUsage(t *testing.T) {
 		if err == nil || out.Len() != 0 {
 			t.Fatalf("invalid command accepted: %v, %s", args, out.String())
 		}
-		for _, command := range []string{"prepare", "snapshot", "inspect", "submit", "status"} {
+		for _, command := range []string{"prepare", "snapshot", "inspect", "submit", "status", "approval-status"} {
 			if !strings.Contains(err.Error(), command) {
 				t.Errorf("usage missing %s: %v", command, err)
 			}
@@ -52,6 +52,8 @@ func TestGoalTopLevelHelpIncludesRequiredArguments(t *testing.T) {
 		"submit --file PATH --url URL --token-file PATH --ca-file PATH",
 		"status --file PATH --url URL --token-file PATH --ca-file PATH",
 		"[--hold-record PATH]",
+		"approval-status --operation-id ID --url URL --ca-file PATH --cert-file PATH --key-file PATH",
+		"--reviewer-spiffe URI --server-spiffe URI",
 	} {
 		if !strings.Contains(diagnostics.String(), synopsis) {
 			t.Errorf("help missing synopsis %q", synopsis)
