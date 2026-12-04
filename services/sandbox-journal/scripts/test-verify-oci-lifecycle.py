@@ -24,7 +24,7 @@ class LifecycleBindingTest(unittest.TestCase):
                                   "acp.oci.binding": oci.digest(oci.canonical(scope))},
                        "User": "65532:65532", "Env": ["GOMAXPROCS=1"]},
             "HostConfig": {"RestartPolicy": {"Name": "no"}, "Memory": 67108864,
-                           "NetworkMode": "none", "Privileged": False},
+                           "NetworkMode": "none", "Privileged": False, "OomKillDisable": None},
             "Mounts": [{"Destination": "/input", "RW": False}],
             "State": {"Status": "created", "Running": False, "Paused": False,
                       "Restarting": False, "Dead": False, "Pid": 0,
@@ -33,6 +33,7 @@ class LifecycleBindingTest(unittest.TestCase):
         }
         self.binding = {"scope": scope, "nonce": nonce, "engine": "engine-1",
                         "image": self.live["Image"], "id": self.live["Id"],
+                        "execution_spec_schema": oci.EXECUTION_SPEC_SCHEMA,
                         "execution_spec_digest": oci.execution_spec_digest(self.live)}
         engine = patch.object(oci, "local_engine", return_value="engine-1")
         engine.start()
@@ -45,6 +46,44 @@ class LifecycleBindingTest(unittest.TestCase):
         running["State"]["Running"] = True
         running["State"]["Pid"] = 42
         oci.validate_binding(self.binding, running)
+
+    def test_oom_policy_default_and_false_are_equivalent(self):
+        before = copy.deepcopy(self.live)
+        after = copy.deepcopy(self.live)
+        after["HostConfig"]["OomKillDisable"] = False
+        self.assertEqual(oci.execution_spec_digest(before), oci.execution_spec_digest(after))
+        self.assertIsNone(before["HostConfig"]["OomKillDisable"])
+        oci.validate_binding(self.binding, after)
+        self.assertEqual(oci.oom_policy_form(before["HostConfig"]), "null")
+        self.assertEqual(oci.oom_policy_form(after["HostConfig"]), "false")
+
+    def test_oom_policy_disable_or_ambiguous_values_denied(self):
+        for value in (True, 0, 1, "false", [], {}):
+            with self.subTest(value=value):
+                drift = copy.deepcopy(self.live)
+                drift["HostConfig"]["OomKillDisable"] = value
+                with self.assertRaisesRegex(oci.Hold, "OOM kill policy"):
+                    oci.execution_spec_digest(drift)
+        missing = copy.deepcopy(self.live)
+        del missing["HostConfig"]["OomKillDisable"]
+        with self.assertRaisesRegex(oci.Hold, "OOM kill policy"):
+            oci.execution_spec_digest(missing)
+
+    def test_oom_normalization_does_not_mask_other_drift(self):
+        drift = copy.deepcopy(self.live)
+        drift["HostConfig"]["OomKillDisable"] = False
+        drift["HostConfig"]["Memory"] *= 2
+        with self.assertRaisesRegex(oci.Hold, "configuration mismatch"):
+            oci.validate_binding(self.binding, drift)
+
+    def test_unknown_spec_schema_denied(self):
+        old = dict(self.binding)
+        old["execution_spec_schema"] = "unknown"
+        with self.assertRaisesRegex(oci.Hold, "execution configuration schema"):
+            oci.validate_binding(old, self.live)
+        del old["execution_spec_schema"]
+        with self.assertRaisesRegex(oci.Hold, "binding shape"):
+            oci.validate_binding(old, self.live)
 
     def test_configuration_drift_denied(self):
         for key, field, value in (

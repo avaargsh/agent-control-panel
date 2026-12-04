@@ -16,6 +16,7 @@ import uuid
 ID = re.compile(r"[0-9a-f]{64}\Z")
 NONCE = re.compile(r"[0-9a-f]{32}\Z")
 FIXTURE = "acp.synthetic-oci-lifecycle.v1"
+EXECUTION_SPEC_SCHEMA = "acp.synthetic-oci-execution-spec.v1"
 
 
 class Hold(RuntimeError):
@@ -100,11 +101,21 @@ def inspect(cid):
     return data[0]
 
 
+def oom_policy_form(host_config):
+    # Docker's optional boolean may be materialized as false at start.
+    # On this fixed cgroup-v2 fixture only, require the field to be present
+    # and reject disabling OOM killing or any ambiguous value/type.
+    require("OomKillDisable" in host_config, "OOM kill policy missing")
+    value = host_config["OomKillDisable"]
+    require(value is None or value is False, "OOM kill policy must not disable killing")
+    return "null" if value is None else "false"
+
+
 def execution_spec_digest(live):
     # Fixture-local observation, NOT the normative cross-service OCI contract.
     # Hash the daemon's complete configuration objects, not caller arguments.
     # Never persist or print raw configuration (even in this synthetic fixture).
-    snapshot = {}
+    snapshot = {"schema": EXECUTION_SPEC_SCHEMA}
     for key, expected in (("Config", dict), ("HostConfig", dict),
                           ("Mounts", list), ("Path", str), ("Args", list)):
         value = live.get(key)
@@ -115,6 +126,12 @@ def execution_spec_digest(live):
             and all(type(v) is str for v in snapshot["Args"])
             and all(type(v) is dict for v in snapshot["Mounts"]),
             "invalid execution configuration")
+    # Only this observed optional bool is normalized. Everything else is
+    # retained exactly, including unknown fields. Do not mutate inspect data.
+    host = dict(snapshot["HostConfig"])
+    oom_policy_form(host)
+    host["OomKillDisable"] = False
+    snapshot["HostConfig"] = host
     return "sha256:" + digest(canonical(snapshot))
 
 
@@ -159,8 +176,10 @@ def validate_never_started(live):
 
 
 def validate_binding(b, live):
-    require(set(b) == {"scope", "nonce", "engine", "image", "id", "execution_spec_digest"},
-            "binding shape")
+    require(set(b) == {"scope", "nonce", "engine", "image", "id",
+                       "execution_spec_schema", "execution_spec_digest"}, "binding shape")
+    require(b["execution_spec_schema"] == EXECUTION_SPEC_SCHEMA,
+            "original execution configuration schema mismatch")
     require(b["scope"] == scope(b["nonce"]) and b["engine"] == local_engine(),
             "scope or engine mismatch")
     require(bool(ID.fullmatch(b["id"])) and b["image"].startswith("sha256:")
@@ -273,7 +292,10 @@ def run(image, directory, flags):
         initial = inspect(cid)
         validate_never_started(initial)
         b = {"scope": identity, "nonce": nonce, "engine": engine, "image": image_id,
-             "id": cid, "execution_spec_digest": execution_spec_digest(initial)}
+             "id": cid, "execution_spec_schema": EXECUTION_SPEC_SCHEMA,
+             "execution_spec_digest": execution_spec_digest(initial)}
+        print("OCI_OOM_POLICY_OBSERVED stage=created form=" +
+              oom_policy_form(initial["HostConfig"]), flush=True)
         validate_binding(b, initial)
         # Persist original object ID BEFORE attempting its start.
         binding_hash = publish(work / "binding.json", b)
@@ -298,6 +320,8 @@ def run(image, directory, flags):
         require("OCI_KERNEL_PROFILE_PASS" in (work / "controller.log").read_text().splitlines(),
                 "actual kernel profile missing")
         live = inspect(cid)
+        print("OCI_OOM_POLICY_OBSERVED stage=started form=" +
+              oom_policy_form(live["HostConfig"]), flush=True)
         diagnose_configuration_drift(initial, live, "after-start")
         validate_binding(b, live)
         s = live["State"]
