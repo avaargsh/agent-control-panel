@@ -98,7 +98,7 @@ class ProjectionTest(unittest.TestCase):
                 generation(self.key, self.scope, bad)
 
     def test_tool_name_and_error_categories_are_bounded(self):
-        for name in ('', 'x' * 129, 'Read\\nSecret'):
+        for name in ('', 'x' * 129, 'Read\nSecret'):
             span = {'conversation_id': 'session', 'tool_call_id': 'call',
                     'trace_id': '01' * 16, 'span_id': '02' * 8,
                     'tool_name': name}
