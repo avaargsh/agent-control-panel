@@ -186,11 +186,22 @@ func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDr
 		name       string
 		serverURI  string
 		receiptMut func(*guardActionEvidenceTestReceipt)
+		rawMut     func([]byte) []byte
 		want       error
 	}{
-		{"wrong SPIFFE server", "spiffe://guard.test/ns/guard/sa/other", nil, ErrPolicyUnavailable},
-		{"wrong request echo", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.Request.Challenge = strings.Repeat("e", 32) }, ErrPolicyUnavailable},
-		{"expired receipt", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.ExpiresAt = time.Now().UTC().Add(-time.Second) }, ErrPolicyUnavailable},
+		{"wrong SPIFFE server", "spiffe://guard.test/ns/guard/sa/other", nil, nil, ErrPolicyUnavailable},
+		{"wrong request echo", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.Request.Challenge = strings.Repeat("e", 32) }, nil, ErrPolicyUnavailable},
+		{"expired receipt", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.ExpiresAt = time.Now().UTC().Add(-time.Second) }, nil, ErrPolicyUnavailable},
+		{"excessive receipt lifetime", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.ExpiresAt = time.Now().UTC().Add(10 * time.Minute) }, nil, ErrPolicyUnavailable},
+		{"malformed source digest", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.SourceDigest = strings.Repeat("g", 64) }, nil, ErrPolicyUnavailable},
+		{"unverified status", guardActionEvidenceTestServerSPIFFE, func(r *guardActionEvidenceTestReceipt) { r.Status = "PENDING" }, nil, ErrPolicyUnavailable},
+		{"encoder trailing newline", guardActionEvidenceTestServerSPIFFE, nil, func(raw []byte) []byte { return append(raw, '\n') }, ErrPolicyUnavailable},
+		{"duplicate status field", guardActionEvidenceTestServerSPIFFE, nil, func(raw []byte) []byte {
+			return append(raw[:len(raw)-1], []byte(`,"status":"VERIFIED"}`)...)
+		}, ErrPolicyUnavailable},
+		{"unknown receipt field", guardActionEvidenceTestServerSPIFFE, nil, func(raw []byte) []byte {
+			return append(raw[:len(raw)-1], []byte(`,"unexpected":true}`)...)
+		}, ErrPolicyUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, tc.serverURI, guardActionEvidenceTestClientSPIFFE)
@@ -219,6 +230,9 @@ func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDr
 					t.Errorf("marshal receipt: %v", err)
 					w.WriteHeader(http.StatusInternalServerError)
 					return
+				}
+				if tc.rawMut != nil {
+					raw = tc.rawMut(raw)
 				}
 				_, _ = w.Write(raw)
 			}))
