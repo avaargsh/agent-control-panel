@@ -190,7 +190,7 @@ func TestGuardReviewerActionEvidenceClientRejectsWrongServerIdentityAndReceiptDr
 			roots, serverCert, clientCert := newGuardActionEvidenceTestTLS(t, tc.serverURI, guardActionEvidenceTestClientSPIFFE)
 			expected := guardActionEvidenceTestRequest{
 				SchemaVersion: GuardReviewerActionEvidenceSchema,
-				RequestID: request.RequestID, Challenge: request.Challenge, IssuerPrincipal: request.IssuerPrincipal,
+				RequestID:     request.RequestID, Challenge: request.Challenge, IssuerPrincipal: request.IssuerPrincipal,
 				Intent: guardActionEvidenceTestIntent{
 					TenantID: request.Intent.TenantID, ProjectID: request.Intent.ProjectID,
 					PrincipalID: request.Intent.PrincipalID, ClientID: request.Intent.ClientID,
