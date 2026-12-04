@@ -1,0 +1,187 @@
+package postgres
+
+// Ephemeral Guard module test; OCI object has already been cleaned up by
+// the ACP fixed synthetic harness. Never start, stop or inspect a provider
+// from this test. Test authority is not live approval or Runtime authority.
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/EngageGuard/internal/action"
+	"github.com/avaargsh/EngageGuard/internal/issuer"
+)
+
+func TestACPObservedOCIPermitLedger(t *testing.T) {
+	if os.Getenv("GUARD_PG_DSN") == "" {
+		t.Fatal("real isolated Guard PostgreSQL database required")
+	}
+	f, err := os.Open(os.Getenv("ACP_OCI_CONTRACT_FIXTURE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 8193))
+	if err != nil || len(raw) > 8192 {
+		t.Fatal("invalid fixture size")
+	}
+	var fixture struct {
+		Schema                     string          `json:"schema"`
+		ExecutionSpecSchema        string          `json:"execution_spec_schema"`
+		SyntheticOnly              bool            `json:"synthetic_only"`
+		TenantID                   string          `json:"tenant_id"`
+		RunID                      string          `json:"run_id"`
+		Arguments                  json.RawMessage `json:"arguments"`
+		ChangedExecutionSpecDigest string          `json:"changed_execution_spec_digest"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		t.Fatal("trailing fixture content")
+	}
+	if fixture.Schema != "acp.synthetic-oci-guard-binding.v1" ||
+		fixture.ExecutionSpecSchema != "acp.synthetic-oci-execution-spec.v1" ||
+		!fixture.SyntheticOnly || fixture.TenantID != "synthetic-tenant" ||
+		!strings.HasPrefix(fixture.RunID, "run-") {
+		t.Fatal("unexpected fixture scope/schema")
+	}
+	var binding action.OCIStartBinding
+	if err := json.Unmarshal(fixture.Arguments, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.ChangedExecutionSpecDigest == binding.ExecutionSpecDigest {
+		t.Fatal("fixture mutation did not change digest")
+	}
+	for _, terminal := range []string{"unknown", "revoked"} {
+		t.Run(terminal, func(t *testing.T) {
+			store, db := integrationStore(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			submission := action.ActionSubmission{
+				SchemaVersion: "action-submission.v1", RunID: fixture.RunID,
+				DecisionID: "decision-1", PlanID: "plan-1", PlanHash: strings.Repeat("f", 64),
+				StepID: "step-1", ResourceRef: binding.ResourceRef(), Arguments: fixture.Arguments,
+				Capability: action.ActionCapabilitySelector{ID: action.SandboxOCIStartCapability, Version: action.SandboxOCIStartVersion},
+			}
+			body, err := json.Marshal(submission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, created, err := store.Accept(ctx, fixture.TenantID, "observed-oci-test", body)
+			if err != nil || !created {
+				t.Fatalf("accept: %t %v", created, err)
+			}
+			contract := sha256.Sum256([]byte(fixture.ExecutionSpecSchema))
+			resolved := action.ActionRequest{
+				SchemaVersion: "action-request.v1", TenantID: fixture.TenantID,
+				SubjectID: "verified-subject", ActorID: "verified-actor", WorkloadID: "verified-runtime", AgentID: "verified-agent",
+				RunID: submission.RunID, DecisionID: submission.DecisionID, PlanID: submission.PlanID,
+				PlanHash: submission.PlanHash, StepID: submission.StepID, OperationID: op.OperationID,
+				Capability: action.ActionCapabilityRef{ID: action.SandboxOCIStartCapability, Version: action.SandboxOCIStartVersion, ContractSHA256: hex.EncodeToString(contract[:])},
+				ResourceRef: binding.ResourceRef(), Arguments: fixture.Arguments,
+				ToolBindingDigest: strings.Repeat("b", 64), PolicyVersion: "policy-7", Audience: action.SandboxOCIStartAudience,
+			}
+			got, err := resolved.OCIStartBinding()
+			if err != nil || got != binding {
+				t.Fatalf("resolved binding: %v", err)
+			}
+			hash, err := action.ActionHash(resolved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			authority := &permitTestAuthority{result: issuer.Authorization{
+				TenantID: resolved.TenantID, RunID: resolved.RunID, RuntimeAttemptID: binding.RuntimeAttemptID,
+				TurnID: "turn-1", ApprovalRef: "approval-1", RiskRevision: "risk-17",
+				DecisionID: resolved.DecisionID, PlanID: resolved.PlanID, PlanHash: resolved.PlanHash,
+				StepID: resolved.StepID, CapabilityID: resolved.Capability.ID, CapabilityVersion: resolved.Capability.Version,
+				CapabilityContractSHA256: resolved.Capability.ContractSHA256, ActionHash: hash,
+				ToolBindingDigest: resolved.ToolBindingDigest, PolicyVersion: resolved.PolicyVersion,
+				Audience: resolved.Audience, ValidUntil: now.Add(2 * time.Minute),
+			}}
+			ledger, err := NewPermitIssuerLedger(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, err := issuer.New(issuer.Config{
+				IssuerIdentity: "spiffe://platform.example/ns/guard/sa/issuer",
+				MaxTTL: 5 * time.Minute, Now: func() time.Time { return now },
+			}, authority, ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertCount := func(query string, id string, want int) {
+				t.Helper()
+				var count int
+				if err := db.QueryRowContext(ctx, query, id).Scan(&count); err != nil || count != want {
+					t.Fatalf("ledger count got %d want %d: %v", count, want, err)
+				}
+			}
+			authority.result.RuntimeAttemptID = "different-attempt"
+			if denied, err := service.Issue(ctx, resolved); !errors.Is(err, issuer.ErrDenied) || denied.PermitID != "" {
+				t.Fatalf("wrong attempt issuance not denied: %v", err)
+			}
+			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 0)
+			authority.result.RuntimeAttemptID = binding.RuntimeAttemptID
+			permit, err := service.Issue(ctx, resolved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if permit.Draft.Values().RuntimeAttemptID != binding.RuntimeAttemptID {
+				t.Fatal("permit lost original runtime attempt")
+			}
+			changed := resolved
+			changedBinding := binding
+			changedBinding.ExecutionSpecDigest = fixture.ChangedExecutionSpecDigest
+			changed.Arguments, err = json.Marshal(changedBinding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ClaimResolvedActionIntent(ctx, permit.PermitID, changed); !errors.Is(err, ErrPermitMismatch) {
+				t.Fatalf("changed configuration claim not denied: %v", err)
+			}
+			assertCount("SELECT count(*) FROM guard_operation_intents WHERE permit_id=$1::uuid", permit.PermitID, 0)
+			intent, err := store.ClaimResolvedActionIntent(ctx, permit.PermitID, resolved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ClaimResolvedActionIntent(ctx, permit.PermitID, resolved); !errors.Is(err, ErrPermitAlreadyClaimed) {
+				t.Fatalf("duplicate claim not denied: %v", err)
+			}
+			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, resolved); err != nil {
+				t.Fatalf("original ledger preflight: %v", err)
+			}
+			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, changed); !errors.Is(err, ErrPreEffectBlocked) {
+				t.Fatalf("changed configuration preflight not denied: %v", err)
+			}
+			if terminal == "unknown" {
+				if _, err := store.MarkDispatchUnknown(ctx, resolved.TenantID, resolved.OperationID, intent.AttemptID, "ACK_LOST"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				revoked, err := store.RevokeScopedPermit(ctx, resolved.TenantID, permit.PermitID, "sandbox-security-review", "SECURITY_RESPONSE")
+				if err != nil || !revoked {
+					t.Fatalf("revoke: %t %v", revoked, err)
+				}
+			}
+			if err := store.InspectResolvedPreEffectLedger(ctx, permit.PermitID, intent.AttemptID, resolved); !errors.Is(err, ErrPreEffectBlocked) {
+				t.Fatalf("terminal ledger state allowed preflight: %v", err)
+			}
+			assertCount("SELECT count(*) FROM guard_permits WHERE operation_id=$1::uuid", op.OperationID, 1)
+			assertCount("SELECT count(*) FROM guard_operation_intents WHERE permit_id=$1::uuid", permit.PermitID, 1)
+			t.Log("ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=" + terminal + " permits=1 claims=1 dispatch=false")
+		})
+	}
+	t.Log("ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false")
+}

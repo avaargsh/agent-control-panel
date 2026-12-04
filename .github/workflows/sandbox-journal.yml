@@ -183,4 +183,21 @@ jobs:
           go test -race -count=1 -v ./internal/action -run '^TestACPObservedOCIStartContract$' | tee "$RUNNER_TEMP/acp-guard-oci-contract.log"
           grep -Eq '^--- PASS: TestACPObservedOCIStartContract \(' "$RUNNER_TEMP/acp-guard-oci-contract.log"
           grep -Fq 'ACP_GUARD_OCI_CONTRACT_PASS synthetic_only=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-contract.log"
-          rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"
+      - name: Verify observed OCI binding through isolated Guard Permit ledger
+        timeout-minutes: 3
+        working-directory: .guard-oci-contract
+        env:
+          GUARD_PG_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/guard_oci_contract_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          test -s "$ACP_OCI_CONTRACT_FIXTURE"
+          psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE guard_oci_contract_ci'
+          trap 'rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"; psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c "DROP DATABASE guard_oci_contract_ci"' EXIT
+          test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          go test -race -count=1 -v ./internal/acceptance/postgres -run '^TestACPObservedOCIPermitLedger$' | tee "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-ledger.log"
