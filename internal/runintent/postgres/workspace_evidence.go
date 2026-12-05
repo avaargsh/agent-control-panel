@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/avaargsh/agent-control-panel/internal/researchlock"
 	"github.com/avaargsh/agent-control-panel/internal/workspace"
@@ -117,6 +118,81 @@ func (r *Repository) ReadVerifiedWorkspaceAssetAtRevision(
 	sum := sha256.Sum256(data)
 	if int64(len(data)) != asset.SizeBytes || "sha256:"+hex.EncodeToString(sum[:]) != asset.Digest {
 		return nil, ErrWorkspaceUnverifiedAsset
+	}
+	return data, nil
+}
+
+// ReadAuthorizedWorkspaceEvidence is a server-side, same-Run evidence read.
+// The caller must authenticate its service identity, enforce Runtime lifecycle
+// safety and select the receipt/asset from trusted persisted task context.
+// A receipt or a live catalog observation alone is not a read credential.
+// loadEntitlement must query the authoritative DAS entitlement store on every
+// invocation (never a cached launch grant or caller claim). No HTTP route,
+// Runtime admission, protected-effect permission or cross-Run grant is added.
+//
+// Recheck both DAS entitlement and ACP catalog after object I/O before
+// returning bytes. These are current observations, not a distributed atomic
+// revocation fence; a later consumer must independently enforce its policy.
+func (r *Repository) ReadAuthorizedWorkspaceEvidence(
+	ctx context.Context, ref ExecutionAuthorityRef, receipt WorkspaceCommitReceipt, asset workspace.Asset,
+	reader WorkspaceAssetReader, loadEntitlement func(context.Context, researchlock.Lock) (researchlock.Entitlement, error),
+) ([]byte, error) {
+	if loadEntitlement == nil {
+		return nil, ErrCatalogUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, err := r.GetExecutionAuthority(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := r.GetCapabilityLock(ctx, ref.TenantID, ref.RunIntentID)
+	if err != nil {
+		return nil, err
+	}
+	if current.Ref != ref || lock.TenantID != ref.TenantID || lock.RunIntentID != ref.RunIntentID ||
+		lock.PrincipalID != current.PrincipalID || lock.AgentReleaseID != current.ReleaseID ||
+		lock.SessionID != current.SessionID {
+		return nil, ErrWorkspaceScope
+	}
+	checkEntitlement := func() error {
+		grant, err := loadEntitlement(ctx, lock)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := time.Now()
+		if grant.TenantID != lock.TenantID || grant.PrincipalID != lock.PrincipalID ||
+			grant.PackageID != lock.PackageID || grant.SubscriptionID != lock.SubscriptionID ||
+			grant.PolicyRevision != lock.PolicyRevision || grant.Revoked ||
+			grant.ValidFrom.IsZero() || grant.ValidUntil.IsZero() ||
+			now.Before(grant.ValidFrom) || !now.Before(grant.ValidUntil) {
+			return researchlock.ErrUnauthorized
+		}
+		return nil
+	}
+	if err := checkEntitlement(); err != nil {
+		return nil, err
+	}
+	data, err := r.ReadVerifiedWorkspaceAssetAtRevision(ctx, lock, receipt, asset, reader)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEntitlement(); err != nil {
+		return nil, err
+	}
+	final, err := r.GetExecutionAuthority(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if final != current {
+		return nil, ErrCatalogDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return data, nil
 }

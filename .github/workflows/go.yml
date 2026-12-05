@@ -320,6 +320,22 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Verify exact source authorized historical evidence (real PostgreSQL)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-authorized-evidence.log"
+          go test -race -count=1 -v -run '^TestAuthorizedWorkspaceEvidence$' ./internal/runintent/postgres | tee "$log"
+          grep -Fq -- '--- PASS: TestAuthorizedWorkspaceEvidence (' "$log"
+          for phase in atomic_replay_and_rollback pending_denied historical_positive scope_and_receipt_denied catalog_revocation_before_or_during_read entitlement_denied_before_read entitlement_revoked_during_read entitlement_service_failure cancelled_during_read; do
+            grep -Fq -- "--- PASS: TestAuthorizedWorkspaceEvidence/$phase (" "$log"
+          done
+          grep -Fq 'WORKSPACE_AUTHORIZED_EVIDENCE_PASS: combined_admission=atomic historical_read=verified catalog_and_entitlement_rechecked no_mutation' "$log"
       - name: Verify literal source HEAD security regression and race
         if: github.event_name == 'pull_request'
         shell: bash
