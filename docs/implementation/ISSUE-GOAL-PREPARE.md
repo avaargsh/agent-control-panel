@@ -38,6 +38,51 @@ listener. Issuance of reviewer credentials, the browser BFF, real reviewer
 permission authority, approval mutations and protected dispatch are separate
 gates. No credentials are shipped in the offline preview.
 
+## Submit an explicit reviewer decision (connected non-production candidate)
+
+After recovering the exact Approval ID and current Revision, an authorized
+reviewer can submit one explicit decision through Guard. This is a separate
+state-changing command; the read-only `approval-status` command remains
+unchanged. Guard re-resolves the mTLS reviewer, current operation ActionHash,
+policy and `approval.decide` permission before the append-only PostgreSQL
+revision-CAS. ACP never supplies the reviewer identity or authorization.
+
+```bash
+acp-goal approval-decide \
+  --operation-id "$OPERATION_ID" --approval-id "$APPROVAL_ID" \
+  --decision-id "$DECISION_ID" --outcome APPROVED --expected-revision 1 \
+  --confirm "DECIDE APPROVED $OPERATION_ID $APPROVAL_ID" \
+  --url https://127.0.0.1:8443/internal/v1/approvals:decide \
+  --ca-file /path/to/guard-ca.pem --cert-file /path/to/reviewer.pem \
+  --key-file /path/to/reviewer.key \
+  --reviewer-spiffe spiffe://review.example/reviewer/alice \
+  --server-spiffe spiffe://review.example/ns/guard/sa/approval
+```
+
+The Decision ID is caller-generated and **must be persisted and reused
+unchanged** with the same outcome and expected revision after an ambiguous
+response. The CLI never automatically retries. A timeout or service
+unavailability returns nonzero with UNKNOWN/HOLD and no receipt. To reconcile,
+rerun the exact same command; Guard's ledger recognizes the same decision
+identity without appending a duplicate event. Reusing that ID with a changed
+outcome conflicts. A stale revision conflicts and requires a fresh status
+read and a new explicit human decision. Never generate a new Decision ID
+merely because the previous response was lost.
+
+The command requires the exact confirmation phrase
+`DECIDE <OUTCOME> <OPERATION_ID> <APPROVAL_ID>`, the same independently
+provisioned reviewer mTLS credential as the status command, TLS 1.3, explicit
+CA and exact server/reviewer SPIFFE pins. It accepts only direct numeric
+loopback HTTPS, rejects redirects and proxy use, and never sends a Goal bearer
+token or Runtime workload credential. Guard returns only a bounded historical
+decision receipt. APPROVED is not a Scoped Permit, is not proof the approval
+remains effective, and does not dispatch a Runtime task. An approval that is
+later revoked or expires remains historical evidence, not execution authority.
+
+This remains a non-production client candidate. Production reviewer
+credential provisioning, a browser BFF, effect-time Permit/PEP enforcement,
+independent verification and production deployment remain separate gates.
+
 ## Try the offline demo
 
 From the repository root, use the Go version declared in `go.mod` or the patched version pinned in CI. Build the CLI and prepare the bundled manifest without editing it.

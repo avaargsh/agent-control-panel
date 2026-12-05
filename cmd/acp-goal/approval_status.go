@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -65,52 +62,11 @@ func approvalStatus(args []string, stdout, stderr io.Writer) error {
 	if err := validGoalLoopbackURL(*endpoint, approvalStatusPath); err != nil {
 		return err
 	}
-	roots, err := explicitGoalTrustRoots(*ca)
-	if err != nil {
-		return errors.New("Guard TLS trust anchor unavailable or invalid")
-	}
-	certPEM, err := readReviewerPEM(*cert, false)
+	client, closeClient, err := newApprovalReviewerClient(*ca, *cert, *key, *reviewer, *server)
 	if err != nil {
 		return err
 	}
-	keyPEM, err := readReviewerPEM(*key, true)
-	if err != nil {
-		return err
-	}
-	credential, err := tls.X509KeyPair(certPEM, keyPEM)
-	clear(keyPEM)
-	if err != nil || len(credential.Certificate) == 0 {
-		return errors.New("reviewer TLS credential invalid")
-	}
-	leaf, err := x509.ParseCertificate(credential.Certificate[0])
-	if err != nil || !exactApprovalIdentity(leaf, *reviewer, x509.ExtKeyUsageClientAuth) {
-		return errors.New("reviewer TLS identity invalid")
-	}
-
-	// Ordinary hostname/IP and CA verification remains enabled; the SPIFFE
-	// URI is an additional exact identity pin. Do not proxy or redirect,
-	// forward bearer credentials, reuse connections or accept compression.
-	transport := &http.Transport{
-		DisableKeepAlives: true, DisableCompression: true,
-		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
-		MaxResponseHeaderBytes: maxApprovalReceipt,
-		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			RootCAs:      roots,
-			Certificates: []tls.Certificate{credential},
-			VerifyConnection: func(state tls.ConnectionState) error {
-				if state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 ||
-					len(state.PeerCertificates) == 0 ||
-					!exactApprovalIdentity(state.PeerCertificates[0], *server, x509.ExtKeyUsageServerAuth) {
-					return errors.New("Guard TLS identity invalid")
-				}
-				return nil
-			},
-		},
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer closeClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	body, err := json.Marshal(struct {
@@ -171,47 +127,6 @@ func validApprovalSPIFFE(raw string, pattern *regexp.Regexp) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.String() == raw && u.RawPath == "" && u.Opaque == "" &&
 		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
-}
-
-func exactApprovalIdentity(leaf *x509.Certificate, want string, usage x509.ExtKeyUsage) bool {
-	now := time.Now()
-	if leaf == nil || leaf.IsCA || leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
-		leaf.KeyUsage&(x509.KeyUsageCertSign|x509.KeyUsageCRLSign) != 0 ||
-		len(leaf.URIs) != 1 || leaf.URIs[0] == nil || leaf.URIs[0].String() != want ||
-		now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return false
-	}
-	for _, u := range leaf.ExtKeyUsage {
-		if u == usage {
-			return true
-		}
-	}
-	return false
-}
-
-func readReviewerPEM(path string, private bool) ([]byte, error) {
-	fail := errors.New("reviewer TLS credential file unavailable or unsafe")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxReviewerPEM ||
-		(private && info.Mode().Perm()&0077 != 0) {
-		return nil, fail
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fail
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) ||
-		(private && opened.Mode().Perm()&0077 != 0) {
-		return nil, fail
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxReviewerPEM+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxReviewerPEM {
-		clear(raw)
-		return nil, fail
-	}
-	return raw, nil
 }
 
 func decodeApprovalStatus(raw []byte, operation string) (approvalStatusReceipt, error) {

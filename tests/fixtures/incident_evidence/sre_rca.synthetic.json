@@ -1,0 +1,427 @@
+{
+  "schema_version": "rca-report/v1",
+  "independently_verified": false,
+  "execution_authorized": false,
+  "incident": {
+    "incident_id": "endpoint-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "summary": "Capture reports NO_READY_ENDPOINTS_OBSERVED and 0 ready endpoints; not independently verified.",
+    "severity": "unknown",
+    "scope": "demo/checkout"
+  },
+  "evidence": [
+    {
+      "evidence_id": "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+      "source": "archived-endpoint-observation",
+      "observation": "Capture reports NO_READY_ENDPOINTS_OBSERVED and 0 ready endpoints; not independently verified.",
+      "timestamp": "2026-12-05T00:00:07Z",
+      "attributes": {
+        "capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+      },
+      "entity_refs": []
+    }
+  ],
+  "hypotheses": [
+    {
+      "hypothesis_id": "endpoint-replicas",
+      "statement": "Backend replica availability may be insufficient.",
+      "supplied_status": "unverified",
+      "evidence_ids": [
+        "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+      ],
+      "missing_evidence_ids": [],
+      "ambiguous_evidence_ids": [],
+      "references_resolved": true
+    },
+    {
+      "hypothesis_id": "endpoint-readiness",
+      "statement": "Backend readiness checks may not be passing.",
+      "supplied_status": "unverified",
+      "evidence_ids": [
+        "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+      ],
+      "missing_evidence_ids": [],
+      "ambiguous_evidence_ids": [],
+      "references_resolved": true
+    },
+    {
+      "hypothesis_id": "endpoint-reconciliation",
+      "statement": "Service selection or EndpointSlice reconciliation may need investigation.",
+      "supplied_status": "unverified",
+      "evidence_ids": [
+        "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+      ],
+      "missing_evidence_ids": [],
+      "ambiguous_evidence_ids": [],
+      "references_resolved": true
+    }
+  ],
+  "timeline": [
+    {
+      "event_type": "evidence",
+      "event_id": "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+      "timestamp": "2026-12-05T00:00:07Z",
+      "summary": "Capture reports NO_READY_ENDPOINTS_OBSERVED and 0 ready endpoints; not independently verified.",
+      "source": "archived-endpoint-observation",
+      "entity_refs": [],
+      "timestamp_status": "parsed"
+    }
+  ],
+  "undated_events": [],
+  "duplicate_evidence_ids": [],
+  "endpoint_observation": {
+    "schema_version": "endpoint-observation-summary/v1",
+    "capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "target": {
+      "namespace": "demo",
+      "name": "checkout",
+      "uid": "demo-service"
+    },
+    "reported_classification": "NO_READY_ENDPOINTS_OBSERVED",
+    "reported_ready_endpoints": 0,
+    "reported_collection_started_at": "2026-12-05T00:00:04Z",
+    "reported_observed_at": "2026-12-05T00:00:07Z",
+    "source_sha256": {
+      "service_before": "3f64607198723cfec46229a179affc263fb9487d7e2eeb0a5accfbc623a2540d",
+      "endpoint_slices": "effe2f402a83f1fbe995cdb5228c52190b04e23574cbb656ef98cb1cc8341d63",
+      "service_after": "3f64607198723cfec46229a179affc263fb9487d7e2eeb0a5accfbc623a2540d"
+    },
+    "source_bytes_match_report_digests": true,
+    "source_service_identity_matches_report": true,
+    "slice_membership": {
+      "slice_count": 1,
+      "service_owner_uid_matches": 1,
+      "label_only": 0
+    },
+    "source_authenticated": false,
+    "independently_verified": false,
+    "root_cause_verified": false,
+    "execution_authorized": false
+  },
+  "investigation_plan": {
+    "schema_version": "endpoint-investigation-plan/v1",
+    "capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "reported_target": {
+      "namespace": "demo",
+      "name": "checkout",
+      "uid": "demo-service"
+    },
+    "target_verified": false,
+    "collection_authorized": false,
+    "execution_authorized": false,
+    "checks": [
+      {
+        "hypothesis_id": "endpoint-replicas",
+        "evidence_ids": [
+          "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+        ],
+        "status": "pending_evidence",
+        "read_only": true,
+        "required_evidence": [
+          "workload_owner_identity",
+          "desired_and_available_replicas",
+          "pod_phase_and_scheduling"
+        ],
+        "verification_question": "Does the independently identified backend have insufficient available replicas?",
+        "evidence_coverage": [
+          {
+            "requirement": "workload_owner_identity",
+            "status": "provided",
+            "report_refs": [
+              "/topology_context/snapshot/edges/0",
+              "/topology_context/snapshot/edges/1"
+            ]
+          },
+          {
+            "requirement": "desired_and_available_replicas",
+            "status": "provided",
+            "report_refs": [
+              "/topology_context/snapshot/deployment_observations/0"
+            ]
+          },
+          {
+            "requirement": "pod_phase_and_scheduling",
+            "status": "provided",
+            "report_refs": [
+              "/topology_context/snapshot/pod_observations/0"
+            ]
+          }
+        ]
+      },
+      {
+        "hypothesis_id": "endpoint-readiness",
+        "evidence_ids": [
+          "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+        ],
+        "status": "pending_evidence",
+        "read_only": true,
+        "required_evidence": [
+          "pod_readiness_conditions",
+          "container_status",
+          "readiness_probe_configuration"
+        ],
+        "verification_question": "Do backend readiness conditions explain the reported observation?",
+        "evidence_coverage": [
+          {
+            "requirement": "pod_readiness_conditions",
+            "status": "provided",
+            "report_refs": [
+              "/topology_context/snapshot/pod_observations/0"
+            ]
+          },
+          {
+            "requirement": "container_status",
+            "status": "provided",
+            "report_refs": [
+              "/topology_context/snapshot/pod_observations/0"
+            ]
+          },
+          {
+            "requirement": "readiness_probe_configuration",
+            "status": "partial",
+            "report_refs": [
+              "/topology_context/snapshot/pod_observations/0/readiness_probe_presence"
+            ]
+          }
+        ]
+      },
+      {
+        "hypothesis_id": "endpoint-reconciliation",
+        "evidence_ids": [
+          "endpoint-observation-3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706"
+        ],
+        "status": "pending_evidence",
+        "read_only": true,
+        "required_evidence": [
+          "service_selector",
+          "pod_labels_and_identity",
+          "endpointslice_owner_and_readiness"
+        ],
+        "verification_question": "Do independently collected Service, Pod and EndpointSlice records agree?",
+        "evidence_coverage": [
+          {
+            "requirement": "service_selector",
+            "status": "partial",
+            "report_refs": [
+              "/topology_context/snapshot/edges/2"
+            ]
+          },
+          {
+            "requirement": "pod_labels_and_identity",
+            "status": "partial",
+            "report_refs": [
+              "/topology_context/snapshot/edges/2"
+            ]
+          },
+          {
+            "requirement": "endpointslice_owner_and_readiness",
+            "status": "partial",
+            "report_refs": [
+              "/endpoint_observation/reported_ready_endpoints"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "topology_context": {
+    "capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "snapshot": {
+      "schema_version": "offline-service-topology/v1",
+      "entities": [
+        {
+          "entity_id": "demo-deployment",
+          "kind": "Deployment",
+          "name": "checkout",
+          "attributes": {
+            "namespace": "demo"
+          }
+        },
+        {
+          "entity_id": "demo-pod",
+          "kind": "Pod",
+          "name": "checkout-pod",
+          "attributes": {
+            "namespace": "demo"
+          }
+        },
+        {
+          "entity_id": "demo-rs",
+          "kind": "ReplicaSet",
+          "name": "checkout-rs",
+          "attributes": {
+            "namespace": "demo"
+          }
+        },
+        {
+          "entity_id": "demo-service",
+          "kind": "Service",
+          "name": "checkout",
+          "attributes": {
+            "namespace": "demo"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "demo-pod",
+          "target": "demo-rs",
+          "relation": "controller_reference"
+        },
+        {
+          "source": "demo-rs",
+          "target": "demo-deployment",
+          "relation": "controller_reference"
+        },
+        {
+          "source": "demo-service",
+          "target": "demo-pod",
+          "relation": "selector_matches"
+        }
+      ],
+      "unresolved": [],
+      "deployment_observations": [
+        {
+          "entity_id": "demo-deployment",
+          "desired_replicas": 1,
+          "replicas": 1,
+          "ready_replicas": 0,
+          "available_replicas": 0,
+          "updated_replicas": 1,
+          "generation": 2,
+          "observed_generation": 2,
+          "generation_status": "matches"
+        }
+      ],
+      "deployment_candidates": [],
+      "pod_observations": [
+        {
+          "entity_id": "demo-pod",
+          "phase": "Running",
+          "ready_condition": "False",
+          "scheduled_condition": "True",
+          "container_statuses": [
+            {
+              "name": "app",
+              "ready": false,
+              "restart_count": 0,
+              "state": "running",
+              "reason": null
+            }
+          ],
+          "readiness_probe_presence": [
+            {
+              "name": "app",
+              "configured": true
+            }
+          ]
+        }
+      ],
+      "source_authenticated": false,
+      "independently_verified": false,
+      "execution_authorized": false,
+      "snapshot_sha256": "c223b34ebc1ca5296ffa46b42bba9b771e24d67d479ddd739f5ae127117f86b7"
+    },
+    "replica_assessment": {
+      "schema_version": "offline-replica-assessment/v1",
+      "observations": [
+        {
+          "entity_id": "demo-deployment",
+          "association": "owner_chain",
+          "status": "availability_shortfall",
+          "report_ref": "/topology_context/snapshot/deployment_observations/0"
+        }
+      ],
+      "independently_verified": false,
+      "root_cause_verified": false,
+      "execution_authorized": false
+    },
+    "readiness_assessment": {
+      "schema_version": "offline-readiness-assessment/v1",
+      "observations": [
+        {
+          "entity_id": "demo-pod",
+          "status": "reported_not_ready",
+          "container_detail": "provided",
+          "reported_unready_containers": [
+            "app"
+          ],
+          "report_ref": "/topology_context/snapshot/pod_observations/0"
+        }
+      ],
+      "independently_verified": false,
+      "root_cause_verified": false,
+      "execution_authorized": false
+    },
+    "reported_service_identity_matches": true,
+    "independently_verified": false,
+    "collection_authorized": false,
+    "execution_authorized": false
+  },
+  "ccp_gpu_context": {
+    "schema_version": "sre.ccp-gpu-incident-context/v1",
+    "endpoint_capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "gpu_observation": {
+      "schema_version": "sre.ccp-gpu-capture-summary/v1",
+      "archive_sha256": "4d47343fcb810c5b9ceadf646b2d5d46046a6159498f684351ceb24bc321afa5",
+      "reported_producer_sha": "6aa4785b8686edde79a3b9a1e5320205703b57fe",
+      "scope": {
+        "node": "gpu-worker",
+        "node_uid": "node-uid",
+        "namespace": "demo"
+      },
+      "reported_capture_started_at": "2026-12-05T00:00:01Z",
+      "reported_capture_finished_at": "2026-12-05T00:00:06Z",
+      "as_of": "2026-12-05T00:01:00Z",
+      "native": {
+        "sampled_device_count": 1,
+        "nvml_memory_total_bytes": 68719476736,
+        "nvml_memory_used_bytes": 67645734912,
+        "smi_memory_used_mib": 64000,
+        "max_reported_temperature_c": 0,
+        "max_reported_gpu_utilization_percent": 0,
+        "max_reported_memory_activity_percent": 0,
+        "ecc_reporting_device_count": 0,
+        "devices_with_reported_uncorrected_ecc": null
+      },
+      "references": {
+        "state": "POSITIVE_REFERENCES_REPORTED",
+        "plugin_reference_count": 1,
+        "claim_reference_count": 0,
+        "reported_pod_count": 1,
+        "complete_occupancy_known": false
+      },
+      "source_authenticated": false,
+      "independently_verified": false,
+      "root_cause_verified": false,
+      "physical_gpu_mapping_verified": false,
+      "live_observation": false,
+      "capacity_authority": false,
+      "execution_authorized": false
+    },
+    "association": "REPORTED_NAMESPACE_AND_TIME_WINDOW_ONLY",
+    "reported_namespace_matches": true,
+    "reported_time_windows_overlap": true,
+    "reported_reference_chain": {
+      "status": "REPORTED_POD_REFERENCE_MATCH",
+      "reported_reference_windows_overlap": true,
+      "matched_pod_count": 1,
+      "matched_plugin_reference_count": 1,
+      "matched_claim_reference_count": 0,
+      "node_uid_independently_verified": false,
+      "physical_gpu_mapping_verified": false,
+      "complete_occupancy_known": false
+    },
+    "same_cluster_verified": false,
+    "service_to_node_verified": false,
+    "service_to_gpu_verified": false,
+    "native_metrics_scope": "HOST_WIDE_REPORTED_NOT_TENANT_ATTRIBUTED",
+    "source_authenticated": false,
+    "independently_verified": false,
+    "root_cause_verified": false,
+    "business_impact_verified": false,
+    "recovery_verified": false,
+    "collection_authorized": false,
+    "capacity_authority": false,
+    "execution_authorized": false
+  }
+}

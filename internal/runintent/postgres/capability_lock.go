@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,25 @@ func (r *Repository) CreatePinned(
 	ctx context.Context, intent runintent.Intent, event Event, lock researchlock.Lock,
 ) (runintent.Intent, bool, error) {
 	return r.create(ctx, intent, event, &lock, nil, nil)
+}
+
+// CreatePinnedWithCatalog persists the exact execution input, OAuth admission
+// provenance, capability lock and creation event in one transaction. The
+// caller must authenticate claims and resolve the DAS release and entitlement
+// from trusted stores; no caller-supplied lock or claims are accepted at an
+// HTTP boundary. Existing unpinned or legacy admissions cannot be upgraded
+// by replay.
+func (r *Repository) CreatePinnedWithCatalog(
+	ctx context.Context, intent runintent.Intent, event Event, raw []byte, claims CatalogClaims, lock researchlock.Lock,
+) (runintent.Intent, bool, error) {
+	if len(raw) > runintent.MaxExecutionInputBytes {
+		return runintent.Intent{}, false, runintent.ErrInvalidExecutionInput
+	}
+	input := bytes.Clone(raw)
+	if err := runintent.VerifyExecutionInput(intent, input); err != nil {
+		return runintent.Intent{}, false, err
+	}
+	return r.create(ctx, intent, event, &lock, input, &claims)
 }
 
 func validIntentCapabilityLock(intent runintent.Intent, lock researchlock.Lock) bool {
