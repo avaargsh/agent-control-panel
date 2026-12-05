@@ -13,6 +13,8 @@ on:
       - '.github/fixtures/minio/**'
       - 'internal/runintent/postgres/workspace_minio_iam_integration_test.go'
       - 'internal/runintent/postgres/workspace_incident_evidence_minio_integration_test.go'
+      - 'internal/runintent/postgres/workspace_evidence.go'
+      - 'internal/runintent/postgres/workspace_evidence_integration_test.go'
       - 'tests/fixtures/incident_evidence/**'
       - 'internal/runintent/postgres/workspace_minio_history_integration_test.go'
       - 'docs/implementation/WORKSPACE-MINIO-HISTORICAL-RETENTION.md'
@@ -184,6 +186,7 @@ jobs:
           go test -race -count=1 -v -run '^TestWorkspaceIncidentEvidenceRealMinIOPG$' ./internal/runintent/postgres | tee "$log"
           grep -Fq -- '--- PASS: TestWorkspaceIncidentEvidenceRealMinIOPG (' "$log"
           grep -Fq 'INCIDENT_EVIDENCE_REAL_MINIO_PG_PASS: assets=3 stages=3 retained_refs=3 commits=1 revision=1 lost_ack_puts=1 manifest=sha256:115971ebdd21ff9672544da54d77b7e5bed74ca9d869467926a6992a1bff53f3' "$log"
+          grep -Fq 'INCIDENT_PINNED_RESUME_PASS: pinned_revision=1 latest_revision=2 verified_original_assets=3; no latest fallback' "$log"
       - name: Expected SECURITY BLOCKER - legacy MinIO scoped writer bypasses conditional PUT
         shell: bash
         env:
@@ -225,6 +228,7 @@ jobs:
           go test -race -count=1 -v -run '^TestWorkspaceRealMinIOHistoricalRetainedBytesPG$' ./internal/runintent/postgres | tee "$RUNNER_TEMP/minio-history-pg.log"
           grep --fixed-strings -- '--- PASS: TestWorkspaceRealMinIOHistoricalRetainedBytesPG (' "$RUNNER_TEMP/minio-history-pg.log"
           grep --fixed-strings -- 'REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS;' "$RUNNER_TEMP/minio-history-pg.log"
+          grep -Fq 'REAL MINIO PINNED REVISION PASS: v1 bytes under v2 replacement and both receipts under v3 empty manifest; wrong asset denied' "$RUNNER_TEMP/minio-history-pg.log"
       - name: Revoke real reader principal and prove provider blocks existing object
         shell: bash
         env:

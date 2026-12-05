@@ -281,4 +281,24 @@ func TestWorkspaceIncidentEvidenceRealMinIOPG(t *testing.T) {
 		t.Fatalf("evidence persistence changed the synthetic RunIntent lifecycle: %+v %v", parent, err)
 	}
 	t.Logf("INCIDENT_EVIDENCE_REAL_MINIO_PG_PASS: assets=3 stages=3 retained_refs=3 commits=1 revision=1 lost_ack_puts=1 manifest=%s; synthetic test lock only; no Runtime admission", digest)
+
+	// A later revision removes the incident assets from the latest
+	// manifest. A resumed task still uses the immutable revision-1 receipt.
+	empty, err := reopened.CommitStagedWorkspace(ctx, lock, WorkspaceCommitInput{
+		CommitID: "incident-evidence-v2-empty", ExpectedRevision: 1,
+	}, nil)
+	if err != nil || empty.Revision != 2 {
+		t.Fatalf("advance latest Workspace after evidence commit: %+v %v", empty, err)
+	}
+	resumed := New(pool)
+	for _, asset := range assets {
+		if _, err := resumed.ReadVerifiedWorkspaceAsset(ctx, lock, asset.Path, reader); !errors.Is(err, ErrWorkspaceAssetNotFound) {
+			t.Fatalf("latest revision still exposed old evidence: %v", err)
+		}
+		got, err := resumed.ReadVerifiedWorkspaceAssetAtRevision(ctx, lock, receipt, asset, reader)
+		if err != nil || !bytes.Equal(got, originals[asset]) {
+			t.Fatalf("resumed pinned read lost original evidence %s: %v", asset.Path, err)
+		}
+	}
+	t.Log("INCIDENT_PINNED_RESUME_PASS: pinned_revision=1 latest_revision=2 verified_original_assets=3; no latest fallback")
 }

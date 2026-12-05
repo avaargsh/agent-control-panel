@@ -297,6 +297,18 @@ jobs:
           grep -Fq 'ACP_G05_HEAD_LEDGER_RLS_DRIFT_PASS: hidden tombstone reproduced, stale checkpoint and recovery denied before source' "$log"
           grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
           grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
+      - name: Require exact immutable Workspace evidence revision binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-pinned-evidence.log"
+          go test -race -count=1 -v -run '^TestWorkspacePinnedEvidenceRead$' ./internal/runintent/postgres | tee "$log"
+          grep -Fq -- '--- PASS: TestWorkspacePinnedEvidenceRead (' "$log"
+          for phase in historical_revision other_valid_run legacy_unretained replacement_asset zero_revision missing_revision wrong_previous wrong_commit wrong_manifest wrong_tenant wrong_workspace wrong_principal wrong_session wrong_das_digest wrong_run forged_receipt_same_owner unpersisted_lock changed_size wrong_path corrupted_bytes missing_bytes cancellation; do
+            grep -Fq -- "--- PASS: TestWorkspacePinnedEvidenceRead/$phase (" "$log"
+          done
+          grep -Fq 'WORKSPACE_PINNED_EVIDENCE_PASS: historical=2 denied_before_provider=18 corrupt_missing_cancelled=denied; no mutation' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       # The regular PR checkout above tests GitHub's synthetic merge commit.
