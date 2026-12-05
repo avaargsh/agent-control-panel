@@ -238,6 +238,81 @@ func TestAuthorizedWorkspaceEvidence(t *testing.T) {
 			t.Fatalf("cancelled read released bytes: %v", err)
 		}
 	})
+	t.Run("postgres_entitlement_authority", func(t *testing.T) {
+		checkDenied := func(reader *authorizedEvidenceReader, calls int) {
+			t.Helper()
+			got, err := fresh.ReadCatalogWorkspaceEvidence(ctx, ref, pin, asset, reader)
+			if got != nil || !errors.Is(err, researchlock.ErrUnauthorized) || reader.calls != calls {
+				t.Fatalf("real grant gate released bytes or accessed provider: calls=%d want=%d err=%v", reader.calls, calls, err)
+			}
+		}
+		// Empty authority grants nothing; a same-subscription foreign tenant
+		// cannot qualify the persisted local RunIntent.
+		checkDenied(&authorizedEvidenceReader{data: body}, 0)
+		exec("INSERT INTO admission_tenants VALUES ('other-tenant',true)")
+		exec("INSERT INTO admission_principals VALUES ('other-tenant','https://identity.example.test','alice','principal-integration','other-subject',true)")
+		exec(`INSERT INTO das_entitlements VALUES ('other-tenant',$1,$2,$3,$4,clock_timestamp()-interval '1 hour',clock_timestamp()+interval '1 hour')`,
+			lock.SubscriptionID, lock.PrincipalID, lock.PackageID, lock.PolicyRevision)
+		checkDenied(&authorizedEvidenceReader{data: body}, 0)
+		// Provisioning is a privileged test fixture, not a new public writer.
+		exec(`INSERT INTO das_entitlements VALUES ($1,$2,$3,$4,$5,clock_timestamp()-interval '1 hour',clock_timestamp()+interval '1 hour')`,
+			lock.TenantID, lock.SubscriptionID, lock.PrincipalID, lock.PackageID, lock.PolicyRevision)
+		reader := &authorizedEvidenceReader{data: body}
+		got, err := fresh.ReadCatalogWorkspaceEvidence(ctx, ref, pin, asset, reader)
+		if err != nil || !bytes.Equal(got, body) || reader.calls != 1 {
+			t.Fatalf("real persisted entitlement did not qualify historical read: %v", err)
+		}
+		for _, mismatch := range []func(*researchlock.Lock){
+			func(l *researchlock.Lock) { l.PackageID = "wrong-package" },
+			func(l *researchlock.Lock) { l.PrincipalID = "wrong-principal" },
+			func(l *researchlock.Lock) { l.PolicyRevision = "new-policy" },
+		} {
+			m := lock
+			mismatch(&m)
+			if _, err := fresh.GetLiveDASEntitlement(ctx, m); !errors.Is(err, researchlock.ErrUnauthorized) {
+				t.Fatalf("wrong exact grant binding qualified: %v", err)
+			}
+		}
+		for _, period := range []struct{ id, from, until string }{
+			{"expired", "-2 hours", "-1 hour"}, {"future", "1 hour", "2 hours"},
+		} {
+			exec(`INSERT INTO das_entitlements VALUES ($1,$2,$3,$4,$5,clock_timestamp()+$6::text::interval,clock_timestamp()+$7::text::interval)`,
+				lock.TenantID, period.id, lock.PrincipalID, lock.PackageID, lock.PolicyRevision, period.from, period.until)
+			m := lock
+			m.SubscriptionID = period.id
+			if _, err := fresh.GetLiveDASEntitlement(ctx, m); !errors.Is(err, researchlock.ErrUnauthorized) {
+				t.Fatalf("out-of-period real grant qualified: %v", err)
+			}
+		}
+		// The object read happens before the database revocation commit;
+		// its bytes must still be discarded by the post-I/O authority read.
+		checkDenied(&authorizedEvidenceReader{data: body, afterRead: func() {
+			exec("INSERT INTO das_entitlement_revocations(tenant_id,subscription_id) VALUES ($1,$2)", lock.TenantID, lock.SubscriptionID)
+		}}, 1)
+		// A fresh repository sees revocation as well--not a process cache.
+		fresh = New(pool)
+		checkDenied(&authorizedEvidenceReader{data: body}, 0)
+		exec(`INSERT INTO das_entitlements VALUES ($1,'replacement',$2,$3,'new-policy',clock_timestamp()-interval '1 hour',clock_timestamp()+interval '1 hour')`,
+			lock.TenantID, lock.PrincipalID, lock.PackageID)
+		checkDenied(&authorizedEvidenceReader{data: body}, 0)
+		for _, stmt := range []string{
+			"DELETE FROM das_entitlement_revocations",
+			"UPDATE das_entitlement_revocations SET revoked_at=clock_timestamp()",
+			"UPDATE das_entitlements SET valid_until=clock_timestamp()+interval '2 hours'",
+			"DELETE FROM das_entitlements",
+			"TRUNCATE das_entitlements,das_entitlement_revocations",
+		} {
+			if _, err := pool.Exec(ctx, stmt); err == nil {
+				t.Fatalf("immutable grant history mutated: %s", stmt)
+			}
+		}
+		checkDenied(&authorizedEvidenceReader{data: body}, 0)
+		var grants, revokes int
+		if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM das_entitlements),(SELECT count(*) FROM das_entitlement_revocations)").Scan(&grants, &revokes); err != nil || grants != 5 || revokes != 1 {
+			t.Fatalf("unexpected authoritative row count: %d/%d %v", grants, revokes, err)
+		}
+		t.Log("DAS_LIVE_EVIDENCE_PASS: exact_grant historical_read revoked_during_io denied_replacement immutable_history")
+	})
 	var intents, locks, revision, commits, refs int
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM run_intents), (SELECT count(*) FROM run_capability_locks), (SELECT manifest_revision FROM research_workspaces), (SELECT count(*) FROM workspace_manifest_commits), (SELECT count(*) FROM workspace_blob_commit_refs)`).Scan(&intents, &locks, &revision, &commits, &refs); err != nil || intents != 1 || locks != 1 || revision != 2 || commits != 2 || refs != 1 || countOutbox(t, pool, i.ID) != 1 {
 		t.Fatalf("gate mutated durable state: %d/%d/%d/%d/%d %v", intents, locks, revision, commits, refs, err)

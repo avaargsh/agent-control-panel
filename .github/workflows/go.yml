@@ -332,10 +332,17 @@ jobs:
           log="$RUNNER_TEMP/acp-authorized-evidence.log"
           go test -race -count=1 -v -run '^TestAuthorizedWorkspaceEvidence$' ./internal/runintent/postgres | tee "$log"
           grep -Fq -- '--- PASS: TestAuthorizedWorkspaceEvidence (' "$log"
-          for phase in atomic_replay_and_rollback pending_denied historical_positive scope_and_receipt_denied catalog_revocation_before_or_during_read entitlement_denied_before_read entitlement_revoked_during_read entitlement_service_failure cancelled_during_read; do
+          for phase in atomic_replay_and_rollback pending_denied historical_positive scope_and_receipt_denied catalog_revocation_before_or_during_read entitlement_denied_before_read entitlement_revoked_during_read entitlement_service_failure cancelled_during_read postgres_entitlement_authority; do
             grep -Fq -- "--- PASS: TestAuthorizedWorkspaceEvidence/$phase (" "$log"
           done
           grep -Fq 'WORKSPACE_AUTHORIZED_EVIDENCE_PASS: combined_admission=atomic historical_read=verified catalog_and_entitlement_rechecked no_mutation' "$log"
+          grep -Fq 'DAS_LIVE_EVIDENCE_PASS: exact_grant historical_read revoked_during_io denied_replacement immutable_history' "$log"
+          das_log="$RUNNER_TEMP/acp-das-entitlement.log"
+          go test -race -count=1 -v -run '^(TestDASEntitlementMigration|TestDASEntitlementRestrictedReader)$' ./internal/runintent/postgres | tee "$das_log"
+          grep -Fq -- '--- PASS: TestDASEntitlementMigration (' "$das_log"
+          grep -Fq -- '--- PASS: TestDASEntitlementRestrictedReader (' "$das_log"
+          grep -Fq 'DAS_ENTITLEMENT_MIGRATION_PASS: empty_v14_upgrade durable_ledger weakened_schema_denied' "$das_log"
+          grep -Fq 'DAS_ENTITLEMENT_RESTRICTED_READER_PASS: tenant_scope read_only no_cross_tenant' "$das_log"
       - name: Verify literal source HEAD security regression and race
         if: github.event_name == 'pull_request'
         shell: bash
