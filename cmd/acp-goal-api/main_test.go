@@ -266,6 +266,24 @@ func TestVerifyAuthoritySchemaRequiresLatestAdmissionMigration(t *testing.T) {
 	if err := verifyAuthoritySchema(ctx, pool); err != nil {
 		t.Fatalf("fully migrated ACP authority schema rejected: %v", err)
 	}
+	// The optional v17 file is embedded, but ordinary migration is v16.
+	// Do not accept a v17 ledger until Goal has its own RLS cutover.
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 16 {
+		t.Fatalf("ordinary migration is not v16: %d %v", count, err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO schema_migrations(version,name,checksum) VALUES(17,'0017_reviewer_tenant_policy_activation.sql',repeat('a',64))"); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAuthoritySchema(ctx, pool); err == nil {
+		t.Fatal("Goal API accepted an unsupported v17 ledger")
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM schema_migrations WHERE version=17"); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAuthoritySchema(ctx, pool); err != nil {
+		t.Fatalf("v16 replay after unsupported migration rejected: %v", err)
+	}
 	// Test the non-owner verifier independently of the producer/consumer
 	// process acceptance. A role without ledger access must initially fail.
 	role := fmt.Sprintf("test_goal_receipt_%d", time.Now().UnixNano())
