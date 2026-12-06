@@ -1,0 +1,30 @@
+# Disposable overlay, not a production sandbox workload profile.
+services:
+  db:
+    networks:
+      - default
+      - inspector_db
+  inspector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+    restart: "no"
+    environment:
+      SANDBOX_JOURNAL_READ_DSN_FILE: /run/secrets/sandbox_reader
+    secrets:
+      - sandbox_reader
+    networks:
+      - inspector_db
+secrets:
+  sandbox_reader:
+    file: ${SANDBOX_DEMO_READ_DSN_FILE:?disposable demo credential file required}
+networks:
+  inspector_db:
+    internal: true
