@@ -341,6 +341,7 @@ jobs:
           go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee source-preapproval-workspace.log
           grep -F -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' source-preapproval-workspace.log
           grep -F 'ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS' source-preapproval-workspace.log
+          grep -F 'ACP_PREAPPROVAL_WORKSPACE_ROLE_PASS' source-preapproval-workspace.log
           if grep -F -- '--- SKIP: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease' source-preapproval-workspace.log; then
             exit 1
           fi
