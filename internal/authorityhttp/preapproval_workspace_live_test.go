@@ -1,0 +1,151 @@
+package authorityhttp
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/agent-control-panel/internal/runintent"
+	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
+	dsn := os.Getenv("PGTEST_DSN")
+	if dsn == "" {
+		t.Skip("PGTEST_DSN is not set; PostgreSQL integration test skipped")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	schema := fmt.Sprintf("test_preapproval_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	}()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := runpg.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	repo := runpg.New(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+	a, input, raw, q := protectedFixture(t, now)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO admission_tenants VALUES ('tenant-1',true)")
+	exec("INSERT INTO admission_projects VALUES ('tenant-1','project-1',true,'policy-1')")
+	exec("INSERT INTO admission_principals VALUES ('tenant-1','https://identity.example.test','alice','principal-1','subject-1',true)")
+	exec("INSERT INTO admission_memberships VALUES ('tenant-1','project-1','principal-1','original-client','RUNNER',true)")
+	exec("INSERT INTO admission_releases VALUES ('tenant-1','project-1','agent-1','release-1',$1,true)", a.ConfigDigest)
+	exec("INSERT INTO admission_sessions VALUES ('tenant-1','project-1','session-1','agent-1','release-1','principal-1',true)")
+	intent := runintent.Intent{
+		ID: a.RunIntentID, TenantID: a.TenantID, PrincipalID: a.PrincipalID,
+		ProjectID: a.ProjectID, AgentID: a.AgentID, ReleaseID: a.AgentReleaseID,
+		SessionID: a.SessionID, IdempotencyKey: "preapproval-fixture", Version: 1, Status: runintent.Pending,
+	}
+	intent.RequestDigest, err = runintent.ExecutionInputDigest(intent, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := runpg.CatalogClaims{Issuer: "https://identity.example.test", Subject: "alice", ClientID: "original-client", ExpiresAt: now.Add(time.Hour)}
+	binding, err := repo.ResolveCatalogAuthorization(ctx, intent, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent.PrincipalSnapshot = binding.Snapshot
+	event := runpg.Event{
+		ID: "33333333-3333-4333-8333-333333333333", Producer: "agent-control-panel",
+		Type: "agent.run-intent.created", SchemaVersion: 1, TenantID: intent.TenantID,
+		AggregateType: "run_intent", AggregateID: intent.ID, AggregateVersion: 1,
+		OccurredAt: now, CorrelationID: "preapproval-integration",
+		Payload: json.RawMessage(`{"run_intent_id":"11111111-1111-4111-8111-111111111111"}`),
+	}
+	if _, created, err := repo.CreateWithCatalog(ctx, intent, event, input, claims); err != nil || !created {
+		t.Fatalf("create original intent: %v %v", created, err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, sha256Hex(raw)+".json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, signer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPublisher(dir, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	checkDenied := func(tenant, run, workspace string, want error) {
+		t.Helper()
+		got, err := resolveCurrentProtectedWorkspace(ctx, repo, p, tenant, run, workspace)
+		if !errors.Is(err, want) || got != (protectedWorkspaceResolution{}) {
+			t.Fatalf("expected zero projection / %v, got %+v / %v", want, got, err)
+		}
+	}
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrProtectedWorkspaceDenied)
+	exec("UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, a.RunID, "agent-run/v1/"+a.RunID)
+	got, err := resolveCurrentProtectedWorkspace(ctx, repo, p, a.TenantID, a.RunID, q.WorkspaceID)
+	if err != nil || got.Observation.ConfigDigest != a.ConfigDigest ||
+		got.Observation.ToolBindingDigest != q.ToolBindingDigest || got.Observation.Audience != q.Audience ||
+		got.Observation.SubjectID != a.SubjectID || got.RequestDigest != intent.RequestDigest ||
+		got.RunIntentID != intent.ID || got.ProjectID != a.ProjectID {
+		t.Fatalf("live projection mismatch: %+v %v", got, err)
+	}
+	checkDenied("tenant-2", a.RunID, q.WorkspaceID, ErrProtectedWorkspaceDenied)
+	checkDenied(a.TenantID, a.RunID, "workspace-2", ErrProtectedWorkspaceDenied)
+	exec("UPDATE admission_memberships SET enabled=false WHERE client_id='original-client'")
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrProtectedWorkspaceDenied)
+	exec("UPDATE admission_memberships SET enabled=true WHERE client_id='original-client'")
+	if err := os.WriteFile(path, append(append([]byte(nil), raw...), ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := resolveCurrentProtectedWorkspace(ctx, repo, p, a.TenantID, a.RunID, q.WorkspaceID)
+	if err != nil || recovered != got {
+		t.Fatalf("restored catalog/release changed projection: %+v %v", recovered, err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if result, err := resolveCurrentProtectedWorkspace(stopped, repo, p, a.TenantID, a.RunID, q.WorkspaceID); !errors.Is(err, ErrPublicationUnavailable) || result != (protectedWorkspaceResolution{}) {
+		t.Fatalf("cancelled source returned %+v %v", result, err)
+	}
+	t.Log("ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied tampered=unavailable missing=unavailable restored=true production=false")
+}
