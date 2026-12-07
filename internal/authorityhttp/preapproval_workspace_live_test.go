@@ -116,9 +116,9 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		t.Fatalf("independent reader LOGIN not established: %s %v", login, err)
 	}
 	for _, statement := range []string{
-		"UPDATE "+schema+".admission_projects SET enabled=false",
-		"DELETE FROM "+schema+".run_intents",
-		"INSERT INTO "+schema+".admission_tenants VALUES ('foreign',true)",
+		"UPDATE " + schema + ".admission_projects SET enabled=false",
+		"DELETE FROM " + schema + ".run_intents",
+		"INSERT INTO " + schema + ".admission_tenants VALUES ('foreign',true)",
 		"CREATE TEMP TABLE run_intents (id uuid)",
 	} {
 		_, err := reader.Exec(ctx, statement)
@@ -201,15 +201,15 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	if result, err := resolveCurrentProtectedWorkspace(ctx, pool, p, a.TenantID, a.RunID, q.WorkspaceID); !errors.Is(err, ErrPublicationUnavailable) || result != (protectedWorkspaceResolution{}) {
 		t.Fatalf("admin pool accepted: %+v %v", result, err)
 	}
-	exec("GRANT SELECT ON "+schema+".outbox_events TO "+role)
+	exec("GRANT SELECT ON " + schema + ".outbox_events TO " + role)
 	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
-	exec("REVOKE SELECT ON "+schema+".outbox_events FROM "+role)
-	exec("GRANT UPDATE (enabled) ON "+schema+".admission_projects TO "+role)
+	exec("REVOKE SELECT ON " + schema + ".outbox_events FROM " + role)
+	exec("GRANT UPDATE (enabled) ON " + schema + ".admission_projects TO " + role)
 	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
-	exec("REVOKE UPDATE (enabled) ON "+schema+".admission_projects FROM "+role)
-	exec("REVOKE SELECT ON "+schema+".admission_sessions FROM "+role)
+	exec("REVOKE UPDATE (enabled) ON " + schema + ".admission_projects FROM " + role)
+	exec("REVOKE SELECT ON " + schema + ".admission_sessions FROM " + role)
 	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
-	exec("GRANT SELECT ON "+schema+".admission_sessions TO "+role)
+	exec("GRANT SELECT ON " + schema + ".admission_sessions TO " + role)
 	roleRecovered, err := resolveCurrentProtectedWorkspace(ctx, reader, p, a.TenantID, a.RunID, q.WorkspaceID)
 	if err != nil || roleRecovered != got {
 		t.Fatalf("role recovery changed projection: %+v %v", roleRecovered, err)
