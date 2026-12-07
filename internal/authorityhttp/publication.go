@@ -42,6 +42,55 @@ type ReleaseConfig struct {
 	ExpiresAt      time.Time            `json:"expires_at"`
 	Services       []string             `json:"services"`
 	Capabilities   []CapabilityContract `json:"capabilities"`
+	ToolBindings   []ReleaseToolBinding `json:"tool_bindings,omitempty"`
+}
+
+// ReleaseToolBinding describes one immutable, operator-provisioned tool
+// selection. It is not proof of a live executor, permission or an effect.
+type ReleaseToolBinding struct {
+	SchemaVersion     string `json:"schema_version"`
+	CapabilityID      string `json:"capability_id"`
+	CapabilityVersion string `json:"capability_version"`
+	ToolID            string `json:"tool_id"`
+	ToolVersion       string `json:"tool_version"`
+	Audience          string `json:"audience"`
+}
+
+func validReleaseToolBindings(c ReleaseConfig) bool {
+	if c.SchemaVersion == "acp.release-publication.v1" {
+		return c.ToolBindings == nil
+	}
+	if c.SchemaVersion != "acp.release-publication.v2" || len(c.ToolBindings) != len(c.Capabilities) || len(c.ToolBindings) == 0 {
+		return false
+	}
+	for i, binding := range c.ToolBindings {
+		capability := c.Capabilities[i]
+		if binding.SchemaVersion != "acp.tool-binding.v1" ||
+			binding.CapabilityID != capability.ID || binding.CapabilityVersion != capability.Version ||
+			!publicationID.MatchString(binding.CapabilityID) || !publicationVersion.MatchString(binding.CapabilityVersion) ||
+			(i > 0 && c.ToolBindings[i-1].CapabilityID >= binding.CapabilityID) ||
+			!publicationID.MatchString(binding.ToolID) || !publicationVersion.MatchString(binding.ToolVersion) ||
+			!publicationID.MatchString(binding.Audience) {
+			return false
+		}
+	}
+	return true
+}
+
+func releaseToolBinding(c ReleaseConfig, capabilityID, version string) (string, string, error) {
+	if c.SchemaVersion != "acp.release-publication.v2" || !validReleaseToolBindings(c) {
+		return "", "", ErrPublicationDenied
+	}
+	for _, b := range c.ToolBindings {
+		if b.CapabilityID == capabilityID && b.CapabilityVersion == version {
+			raw, err := json.Marshal(b)
+			if err != nil {
+				return "", "", ErrPublicationUnavailable
+			}
+			return sha256Hex(raw), b.Audience, nil
+		}
+	}
+	return "", "", ErrPublicationDenied
 }
 
 type CapabilityContract struct {
@@ -207,7 +256,7 @@ func decodeRelease(raw []byte) (ReleaseConfig, error) {
 }
 
 func validateRelease(c ReleaseConfig, a Snapshot, now time.Time) error {
-	if c.SchemaVersion != "acp.release-publication.v1" ||
+	if !validReleaseToolBindings(c) ||
 		c.TenantID != a.TenantID || c.ProjectID != a.ProjectID || c.AgentID != a.AgentID ||
 		c.AgentReleaseID != a.AgentReleaseID || c.PolicyRevision != a.PolicyRevision ||
 		!publicationVersion.MatchString(c.CatalogVersion) || now.Before(c.IssuedAt) || !now.Before(c.ExpiresAt) ||

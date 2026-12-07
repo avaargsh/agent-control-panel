@@ -38,12 +38,9 @@ func (p *guardCancellationProbe) GetGuardRunAuthority(ctx context.Context, tenan
 
 func TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	for _, workspace := range []bool{false, true} {
-		name := "capability"
-		if workspace {
-			name = "protected_workspace"
-		}
+	for _, name := range []string{"capability", "review_subject", "review_bound", "protected_workspace"} {
 		t.Run(name, func(t *testing.T) {
+			workspace := name == "protected_workspace"
 			a, input, raw, workspaceRequest := protectedFixture(t, now)
 			var request any = workspaceRequest
 			path := GuardProtectedWorkspacePath
@@ -61,6 +58,19 @@ func TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS(t *tes
 						EffectClass:  "read_only", Idempotency: "safe", TenantScoped: true,
 					}},
 				}
+				schema := GuardCapabilitySchema
+				path = GuardCapabilityPath
+				switch name {
+				case "review_subject":
+					schema, path = GuardReviewCapabilitySchema, GuardReviewCapabilityPath
+				case "review_bound":
+					schema, path = GuardBoundReviewCapabilitySchema, GuardBoundReviewCapabilityPath
+					config.SchemaVersion = "acp.release-publication.v2"
+					config.ToolBindings = []ReleaseToolBinding{{
+						SchemaVersion: "acp.tool-binding.v1", CapabilityID: "sre.metrics.read", CapabilityVersion: "1.0.0",
+						ToolID: "fixture-sre.metrics.read", ToolVersion: "1.0.0", Audience: "fixture-sre-executor",
+					}}
+				}
 				var err error
 				raw, err = json.Marshal(config)
 				if err != nil {
@@ -68,12 +78,11 @@ func TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS(t *tes
 				}
 				input = []byte(`{"objective":"sre_incident_triage","service":"payments","signal":"latency"}`)
 				request = GuardCapabilityRequest{
-					SchemaVersion: GuardCapabilitySchema, RunID: a.RunID,
+					SchemaVersion: schema, RunID: a.RunID,
 					AgentID: a.AgentID, AgentReleaseID: a.AgentReleaseID,
 					SessionID: a.SessionID, CapabilityID: "sre.metrics.read",
 					CapabilityVersion: "1.0.0", ResourceRef: "payments",
 				}
-				path = GuardCapabilityPath
 			}
 			a.ConfigDigest = "sha256:" + sha256Hex(raw)
 			dir := t.TempDir()
@@ -91,9 +100,14 @@ func TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS(t *tes
 			defer publisher.Close()
 			probe := &guardCancellationProbe{reader: &protectedRunReaderFixture{authority: a, input: input}}
 			var handler http.Handler
-			if workspace {
+			switch name {
+			case "protected_workspace":
 				handler, err = NewGuardProtectedWorkspaceHandler(probe, publisher, protectedTestPeer, a.TenantID)
-			} else {
+			case "review_subject":
+				handler, err = NewGuardReviewCapabilityCandidateHandler(probe, publisher, protectedTestPeer, a.TenantID)
+			case "review_bound":
+				handler, err = NewGuardBoundReviewCapabilityCandidateHandler(probe, publisher, protectedTestPeer, a.TenantID)
+			default:
 				handler, err = NewGuardCapabilityHandler(probe, publisher, protectedTestPeer, a.TenantID)
 			}
 			if err != nil {
