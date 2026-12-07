@@ -338,36 +338,7 @@ jobs:
             exit 1
           fi
           test -n "$PGTEST_DSN"
-          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease          test -n "$PGTEST_DSN"
-          go test -race -count=1 -v -run '^TestAuthorityCutoverPostgres(DrainPrimitive|GenerationCAS|StoreContract|Migration|LedgerACL)$' ./cmd/acp-authority-api | tee cutover-probes.log
-          for probe in TestAuthorityCutoverPostgresDrainPrimitive TestAuthorityCutoverPostgresGenerationCAS TestAuthorityCutoverPostgresStoreContract TestAuthorityCutoverPostgresMigration TestAuthorityCutoverPostgresLedgerACL; do
-            grep -F -- "--- PASS: $probe (" cutover-probes.log
-            if grep -F -- "--- SKIP: $probe" cutover-probes.log; then
-              echo "Required cutover probe skipped: $probe" >&2
-              exit 1
-            fi
-          done
-          go test -race -count=1 -v -run '^TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS$' ./internal/authorityhttp | tee guard-cancel.log
-          for probe in capability protected_workspace; do
-            grep -F -- "--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS/$probe (" guard-cancel.log
-          done
-          grep -F -- '--- PASS: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS (' guard-cancel.log
-          if grep -F -- '--- SKIP: TestGuardReadEndpointsRejectCancelledSuccessfulAuthorityReadOverMTLS' guard-cancel.log; then
-            echo 'Guard cancellation regression skipped' >&2
-            exit 1
-          fi
-      # Keep the tested archive only after the existing merge/source gates pass.
-      - name: Store verified offline preview (not a release)
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
-        with:
-          name: acp-offline-preview-${{ github.sha }}-linux-amd64
-          path: |
-            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
-            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
- ./internal/authorityhttp | tee source-preapproval-workspace.log
+          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee source-preapproval-workspace.log
           grep -F -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' source-preapproval-workspace.log
           grep -F 'ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS' source-preapproval-workspace.log
           if grep -F -- '--- SKIP: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease' source-preapproval-workspace.log; then
