@@ -15,6 +15,7 @@ import (
 	"github.com/avaargsh/agent-control-panel/internal/runintent"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -120,8 +121,10 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		"INSERT INTO "+schema+".admission_tenants VALUES ('foreign',true)",
 		"CREATE TEMP TABLE run_intents (id uuid)",
 	} {
-		if _, err := reader.Exec(ctx, statement); err == nil {
-			t.Fatalf("reader acquired prohibited privilege: %s", statement)
+		_, err := reader.Exec(ctx, statement)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("expected PostgreSQL insufficient_privilege for %s: %v", statement, err)
 		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
