@@ -42,7 +42,7 @@ type ReleaseConfig struct {
 	ExpiresAt      time.Time            `json:"expires_at"`
 	Services       []string             `json:"services"`
 	Capabilities   []CapabilityContract `json:"capabilities"`
-	ToolBindings   []ReleaseToolBinding  `json:"tool_bindings,omitempty"`
+	ToolBindings   []ReleaseToolBinding `json:"tool_bindings,omitempty"`
 }
 
 // ReleaseToolBinding describes one immutable, operator-provisioned tool
