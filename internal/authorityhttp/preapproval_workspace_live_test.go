@@ -25,12 +25,36 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	admin, err := pgx.Connect(ctx, dsn)
+	root, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close(context.Background())
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	database := "preapproval_db_" + suffix
+	role := "preapproval_reader_" + suffix
+	if _, err := root.Exec(ctx, "CREATE DATABASE "+database); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := root.Exec(context.Background(), "DROP DATABASE "+database+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	}()
+	adminCfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminCfg.Database = database
+	admin, err := pgx.ConnectConfig(ctx, adminCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer admin.Close(context.Background())
-	schema := fmt.Sprintf("test_preapproval_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "REVOKE TEMPORARY ON DATABASE "+database+" FROM PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	schema := "test_preapproval_" + suffix
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +67,7 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.ConnConfig.Database = database
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -53,6 +78,52 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := runpg.New(pool)
+	passwordBytes := make([]byte, 24)
+	if _, err := rand.Read(passwordBytes); err != nil {
+		t.Fatal(err)
+	}
+	password := fmt.Sprintf("%x", passwordBytes)
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec(context.Background(), "DROP OWNED BY "+role); err != nil {
+			t.Error(err)
+		}
+		if _, err := admin.Exec(context.Background(), "DROP ROLE "+role); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := admin.Exec(ctx, "GRANT USAGE ON SCHEMA "+schema+" TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"run_intents", "admission_tenants", "admission_projects", "admission_principals", "admission_memberships", "admission_releases", "admission_sessions"} {
+		if _, err := admin.Exec(ctx, "GRANT SELECT ON "+schema+"."+table+" TO "+role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readerCfg := cfg.Copy()
+	readerCfg.ConnConfig.User = role
+	readerCfg.ConnConfig.Password = password
+	reader, err := pgxpool.NewWithConfig(ctx, readerCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var login string
+	if err := reader.QueryRow(ctx, "SELECT session_user").Scan(&login); err != nil || login != role {
+		t.Fatalf("independent reader LOGIN not established: %s %v", login, err)
+	}
+	for _, statement := range []string{
+		"UPDATE "+schema+".admission_projects SET enabled=false",
+		"DELETE FROM "+schema+".run_intents",
+		"INSERT INTO "+schema+".admission_tenants VALUES ('foreign',true)",
+		"CREATE TEMP TABLE run_intents (id uuid)",
+	} {
+		if _, err := reader.Exec(ctx, statement); err == nil {
+			t.Fatalf("reader acquired prohibited privilege: %s", statement)
+		}
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	a, input, raw, q := protectedFixture(t, now)
 	exec := func(sql string, args ...any) {
@@ -108,20 +179,39 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	defer p.Close()
 	checkDenied := func(tenant, run, workspace string, want error) {
 		t.Helper()
-		got, err := resolveCurrentProtectedWorkspace(ctx, repo, p, tenant, run, workspace)
+		got, err := resolveCurrentProtectedWorkspace(ctx, reader, p, tenant, run, workspace)
 		if !errors.Is(err, want) || got != (protectedWorkspaceResolution{}) {
 			t.Fatalf("expected zero projection / %v, got %+v / %v", want, got, err)
 		}
 	}
 	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrProtectedWorkspaceDenied)
 	exec("UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, a.RunID, "agent-run/v1/"+a.RunID)
-	got, err := resolveCurrentProtectedWorkspace(ctx, repo, p, a.TenantID, a.RunID, q.WorkspaceID)
+	got, err := resolveCurrentProtectedWorkspace(ctx, reader, p, a.TenantID, a.RunID, q.WorkspaceID)
 	if err != nil || got.Observation.ConfigDigest != a.ConfigDigest ||
 		got.Observation.ToolBindingDigest != q.ToolBindingDigest || got.Observation.Audience != q.Audience ||
 		got.Observation.SubjectID != a.SubjectID || got.RequestDigest != intent.RequestDigest ||
 		got.RunIntentID != intent.ID || got.ProjectID != a.ProjectID {
 		t.Fatalf("live projection mismatch: %+v %v", got, err)
 	}
+	// The production role verifier must reject both elevated and missing
+	// privileges on the same independently authenticated pool.
+	if result, err := resolveCurrentProtectedWorkspace(ctx, pool, p, a.TenantID, a.RunID, q.WorkspaceID); !errors.Is(err, ErrPublicationUnavailable) || result != (protectedWorkspaceResolution{}) {
+		t.Fatalf("admin pool accepted: %+v %v", result, err)
+	}
+	exec("GRANT SELECT ON "+schema+".outbox_events TO "+role)
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
+	exec("REVOKE SELECT ON "+schema+".outbox_events FROM "+role)
+	exec("GRANT UPDATE (enabled) ON "+schema+".admission_projects TO "+role)
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
+	exec("REVOKE UPDATE (enabled) ON "+schema+".admission_projects FROM "+role)
+	exec("REVOKE SELECT ON "+schema+".admission_sessions FROM "+role)
+	checkDenied(a.TenantID, a.RunID, q.WorkspaceID, ErrPublicationUnavailable)
+	exec("GRANT SELECT ON "+schema+".admission_sessions TO "+role)
+	roleRecovered, err := resolveCurrentProtectedWorkspace(ctx, reader, p, a.TenantID, a.RunID, q.WorkspaceID)
+	if err != nil || roleRecovered != got {
+		t.Fatalf("role recovery changed projection: %+v %v", roleRecovered, err)
+	}
+	t.Log("ACP_PREAPPROVAL_WORKSPACE_ROLE_PASS independent_login=true admin=denied write=denied temp=denied extra_select=denied column_update=denied missing_select=denied recovered=true")
 	checkDenied("tenant-2", a.RunID, q.WorkspaceID, ErrProtectedWorkspaceDenied)
 	checkDenied(a.TenantID, a.RunID, "workspace-2", ErrProtectedWorkspaceDenied)
 	exec("UPDATE admission_memberships SET enabled=false WHERE client_id='original-client'")
@@ -138,13 +228,13 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := resolveCurrentProtectedWorkspace(ctx, repo, p, a.TenantID, a.RunID, q.WorkspaceID)
+	recovered, err := resolveCurrentProtectedWorkspace(ctx, reader, p, a.TenantID, a.RunID, q.WorkspaceID)
 	if err != nil || recovered != got {
 		t.Fatalf("restored catalog/release changed projection: %+v %v", recovered, err)
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
-	if result, err := resolveCurrentProtectedWorkspace(stopped, repo, p, a.TenantID, a.RunID, q.WorkspaceID); !errors.Is(err, ErrPublicationUnavailable) || result != (protectedWorkspaceResolution{}) {
+	if result, err := resolveCurrentProtectedWorkspace(stopped, reader, p, a.TenantID, a.RunID, q.WorkspaceID); !errors.Is(err, ErrPublicationUnavailable) || result != (protectedWorkspaceResolution{}) {
 		t.Fatalf("cancelled source returned %+v %v", result, err)
 	}
 	t.Log("ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied tampered=unavailable missing=unavailable restored=true production=false")
