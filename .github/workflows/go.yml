@@ -337,6 +337,13 @@ jobs:
             echo 'source HEAD trace-read catalog test was skipped' >&2
             exit 1
           fi
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee source-preapproval-workspace.log
+          grep -F -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' source-preapproval-workspace.log
+          grep -F 'ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS' source-preapproval-workspace.log
+          if grep -F -- '--- SKIP: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease' source-preapproval-workspace.log; then
+            exit 1
+          fi
           go test -race -count=1 ./cmd/acp-authority-api
           test -n "$PGTEST_DSN"
           go test -race -count=1 -v -run '^TestAuthorityCutoverPostgres(DrainPrimitive|GenerationCAS|StoreContract|Migration|LedgerACL)$' ./cmd/acp-authority-api | tee cutover-probes.log

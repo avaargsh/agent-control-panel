@@ -21,24 +21,34 @@ const GuardProtectedWorkspacePath = "/internal/v1/guard-protected-workspaces:ver
 func (p *Publisher) ObserveProtectedWorkspace(
 	a Snapshot, originalInput []byte, q GuardProtectedWorkspaceRequest, now time.Time,
 ) (GuardProtectedWorkspaceReceipt, error) {
-	if p == nil || p.root == nil || !digestPattern.MatchString(a.ConfigDigest) {
-		return GuardProtectedWorkspaceReceipt{}, ErrPublicationUnavailable
-	}
-	file, err := p.root.Open(strings.TrimPrefix(a.ConfigDigest, "sha256:") + ".json")
+	raw, err := p.readProtectedWorkspaceRelease(a.ConfigDigest)
 	if err != nil {
-		return GuardProtectedWorkspaceReceipt{}, ErrPublicationUnavailable
+		return GuardProtectedWorkspaceReceipt{}, err
+	}
+	return VerifyProtectedWorkspaceRelease(a, originalInput, raw, q, now)
+}
+
+// readProtectedWorkspaceRelease shares exact bounded, digest-checked file
+// retrieval between the existing verifier and the internal resolver.
+func (p *Publisher) readProtectedWorkspaceRelease(digest string) ([]byte, error) {
+	if p == nil || p.root == nil || !digestPattern.MatchString(digest) {
+		return nil, ErrPublicationUnavailable
+	}
+	file, err := p.root.Open(strings.TrimPrefix(digest, "sha256:") + ".json")
+	if err != nil {
+		return nil, ErrPublicationUnavailable
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxReleaseBytes {
-		return GuardProtectedWorkspaceReceipt{}, ErrPublicationUnavailable
+		return nil, ErrPublicationUnavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxReleaseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maxReleaseBytes ||
-		"sha256:"+sha256Hex(raw) != a.ConfigDigest {
-		return GuardProtectedWorkspaceReceipt{}, ErrPublicationUnavailable
+		"sha256:"+sha256Hex(raw) != digest {
+		return nil, ErrPublicationUnavailable
 	}
-	return VerifyProtectedWorkspaceRelease(a, originalInput, raw, q, now)
+	return raw, nil
 }
 
 // NewGuardProtectedWorkspaceHandler runs behind the *separate* Guard-only
