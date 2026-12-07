@@ -7,25 +7,31 @@ import (
 	"time"
 
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // resolveCurrentProtectedWorkspace is an internal observation, not an HTTP
 // endpoint or authorization fence. The host must independently authenticate
-// and scope the tenant and use an appropriately restricted catalog reader.
+// and scope the tenant. The same dedicated pool supplies role attestation
+// and catalog reads; this narrows, but cannot eliminate, DCL TOCTOU.
 func resolveCurrentProtectedWorkspace(
-	ctx context.Context, reader GuardCapabilityReader, publisher *Publisher, tenant, runID, workspaceID string,
+	ctx context.Context, pool *pgxpool.Pool, publisher *Publisher, tenant, runID, workspaceID string,
 ) (protectedWorkspaceResolution, error) {
 	var zero protectedWorkspaceResolution
-	if ctx == nil || ctx.Err() != nil || nilReaderInterface(reader) || publisher == nil || publisher.root == nil {
+	if ctx == nil || ctx.Err() != nil || pool == nil || publisher == nil || publisher.root == nil {
 		return zero, ErrPublicationUnavailable
 	}
 	if !publicationID.MatchString(tenant) || !idPattern.MatchString(runID) || !publicationID.MatchString(workspaceID) {
 		return zero, ErrProtectedWorkspaceDenied
 	}
+	reader := runpg.New(pool)
 	read := func() (runpg.ExecutionAuthority, []byte, error) {
 		var empty runpg.ExecutionAuthority
+		if runpg.VerifyAuthorityDatabaseRole(ctx, pool) != nil || ctx.Err() != nil {
+			return empty, nil, ErrPublicationUnavailable
+		}
 		current, input, err := reader.GetGuardRunAuthority(ctx, tenant, runID)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || runpg.VerifyAuthorityDatabaseRole(ctx, pool) != nil || ctx.Err() != nil {
 			return empty, nil, ErrPublicationUnavailable
 		}
 		if errors.Is(err, runpg.ErrCatalogDenied) {
@@ -68,7 +74,7 @@ func resolveCurrentProtectedWorkspace(
 		return zero, ErrPublicationUnavailable
 	}
 	got, err := resolveProtectedWorkspaceRelease(a, input, raw, tenant, runID, workspaceID, time.Now().UTC())
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || runpg.VerifyAuthorityDatabaseRole(ctx, pool) != nil || ctx.Err() != nil {
 		return zero, ErrPublicationUnavailable
 	}
 	if err != nil {
