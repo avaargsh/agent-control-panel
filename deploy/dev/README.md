@@ -36,6 +36,94 @@ Use the wrapper for all Compose commands:
 ./deploy/dev/compose.sh down
 ```
 
+### Verified first run
+
+Checked on 2026-12-08 from a fresh clone of
+`f6b45d2588ebde88a9c8fb73d77496c69c72a7fd` as a non-root user in the
+`docker` group.
+
+- OS: Ubuntu 24.04.5 LTS, Linux 6.12.115+ x86_64
+- Docker Engine 29.10.1, Docker Compose v5.8.1
+- OpenSSL 3.0.13, curl 8.5.0, GNU Make 4.3
+
+`make dev-up` exited 0 and printed `ACP_COMPOSE_SMOKE_PASS`.
+`make dev-status` exited 0. This checkout's project was
+`acp-dev-7ec08c592c952ab5` (each checkout gets its own suffix):
+
+```text
+NAME                             IMAGE                                                                                             COMMAND                  SERVICE   CREATED         STATUS                   PORTS
+acp-dev-7ec08c592c952ab5-db-1    postgres:16.16-bookworm@sha256:1cc14a4b410cff12cedfc872f94682860aa9ce4482723df399f738f9d5caa0e9   "docker-entrypoint.s…"   db        6 seconds ago   Up 6 seconds (healthy)   5432/tcp
+acp-dev-7ec08c592c952ab5-ops-1   acp-dev-7ec08c592c952ab5-ops                                                                      "/acp-operations"        ops       6 seconds ago   Up 3 seconds (healthy)   127.0.0.1:18080->8080/tcp
+```
+
+Operations was bound to `127.0.0.1:18080`. The database row is `5432/tcp`
+with no host address, so the port is not published on the host.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:18080/api/v1/meta
+```
+
+exited 0 and printed `{"service":"agent-control-panel","api_version":"v1"}`.
+
+`make dev-down` exited 0. Containers and networks were removed. Volume
+`acp-dev-7ec08c592c952ab5_postgres` was still present.
+
+Without Make, `./deploy/dev/verify.sh` exited 0 and printed
+`ACP_COMPOSE_SMOKE_PASS`. `./deploy/dev/compose.sh ps` exited 0 with
+Operations on `127.0.0.1:18080`. `./deploy/dev/compose.sh down` exited 0.
+
+`ACP_DEV_HTTP_PORT=18081 make dev-up` exited 0 and printed
+`ACP_COMPOSE_SMOKE_PASS`. Status showed `127.0.0.1:18081->8080/tcp`.
+The same curl against port 18081 exited 0 with the same JSON body.
+`ACP_DEV_HTTP_PORT=18081 make dev-down` exited 0.
+
+With the stack on port 18080, `sh ./deploy/dev/verify-restart.sh` exited 0
+and printed `ACP_COMPOSE_PERSISTENCE_PASS`.
+
+### Diagnose a failed first run
+
+Run from the checkout root. Keep the same `ACP_DEV_HTTP_PORT` setting for
+startup, status, diagnostics and shutdown.
+
+```sh
+./deploy/dev/compose.sh ps -a
+./deploy/dev/compose.sh logs --tail=80 db migrate ops
+```
+
+- If the wrapper rejects the Docker endpoint, check the selected local
+  Docker context and socket access. This stack requires a local Unix socket.
+- If PostgreSQL is unhealthy, inspect the database service log before
+  attempting migrations. If PostgreSQL is healthy but migration fails,
+  inspect the one-shot `migrate` service log. Operations starts only after
+  that service exits successfully.
+- If migration reports a connection timeout, check the host's container
+  networking and firewall configuration with the host administrator.
+  Do not disable host firewall protection or publish the database port
+  as a workaround.
+- If the Operations port is already occupied, choose an unused loopback
+  port (for example, export `ACP_DEV_HTTP_PORT=18081`) and rerun the smoke
+  check. If a local HTTP proxy interferes, use the direct probes below.
+
+```sh
+base="http://127.0.0.1:${ACP_DEV_HTTP_PORT:-18080}"
+curl --noproxy '*' --fail --silent --show-error --max-time 5 "$base/livez"
+curl --noproxy '*' --fail --silent --show-error --max-time 5 "$base/readyz"
+curl --noproxy '*' --fail --silent --show-error --max-time 5 "$base/api/v1/meta"
+```
+
+The expected responses are `ok`, `ready` and
+`{"service":"agent-control-panel","api_version":"v1"}`, respectively.
+These probes establish Operations process readiness only; they do not prove
+Runtime execution or application-level admission. A complete first-run
+check still requires `./deploy/dev/verify.sh` to exit successfully and print
+`ACP_COMPOSE_SMOKE_PASS`.
+
+Preserve the existing database volume and private `deploy/dev/.secrets/`
+directory when diagnosing failures. Do not delete or recreate them as a
+routine retry. If reporting an issue, include the exact checkout commit,
+Docker Engine/Compose versions, selected port, service states and relevant
+redacted log lines; do not share passwords, private files or credentials.
+
 ### Reproduce the restart acceptance check
 
 In a disposable checkout with the development stack running, use the same
