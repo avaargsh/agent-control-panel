@@ -61,6 +61,7 @@ func TestOperationsOfflineGoalGuide(t *testing.T) {
 		body := w.Body.String()
 		for _, want := range []string{
 			"Prepare a synthetic Goal offline",
+			"The local Compose stack does not include these CLI files.",
 			"bin/acp-goal prepare --file docs/examples/issue-goal.example.json",
 			"proposal only; no admitted RunIntent or executed Run",
 			"No credentials, database, or network required",
