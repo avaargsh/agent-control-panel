@@ -47,3 +47,36 @@ func TestOperationsPage(t *testing.T) {
 		t.Fatalf("POST: %d", w.Code)
 	}
 }
+
+func TestOperationsOfflineGoalGuide(t *testing.T) {
+	var ready atomic.Bool
+	h := Handler(&ready)
+	for _, state := range []bool{false, true} {
+		ready.Store(state)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/operations", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d", w.Code)
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			"Prepare a synthetic Goal offline",
+			"The local Compose stack does not include these CLI files.",
+			"bin/acp-goal prepare --file docs/examples/issue-goal.example.json",
+			"proposal only; no admitted RunIntent or executed Run",
+			"No credentials, database, or network required",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("ready=%t: missing %q", state, want)
+			}
+		}
+		for _, forbidden := range []string{"<form", "<script", "<button", "acp-goal submit"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("ready=%t: unexpected action %q", state, forbidden)
+			}
+		}
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "form-action 'none'") {
+			t.Error("offline guide weakened the form-action restriction")
+		}
+	}
+}
