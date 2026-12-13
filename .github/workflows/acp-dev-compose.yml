@@ -134,7 +134,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Prepare local PostgreSQL and verified Temporal CLI
         working-directory: acp
