@@ -6,7 +6,7 @@
 # or apply migrations. PostgreSQL integration tests skip when PGTEST_DSN is
 # unset, so `make test` is not the full Go validation job.
 #
-# GitHub Actions pins Go 1.27.4 with GOTOOLCHAIN=local. go.mod states the
+# GitHub Actions pins Go 1.27.5 with GOTOOLCHAIN=local. go.mod states the
 # minimum Go version. This Makefile uses only the installed toolchain and
 # does not download one.
 #
