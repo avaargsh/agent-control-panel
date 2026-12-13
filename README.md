@@ -115,7 +115,7 @@ make run
 make clean
 ```
 
-`make lint` requires `gofmt -l .` to be empty, then runs `go vet ./...` and `go mod verify`. `make build` compiles each main package under `./cmd` into `bin/<name>`: `agent-control-panel`, `acp-authority-api`, `acp-goal-api`, `acp-goal`, `acp-evidence-verify`, `acp-postfault-verify`, and `acp-devctl`. `make run` builds and runs only `bin/agent-control-panel`, honoring `LISTEN_ADDR` the same way as the binary below. `make clean` deletes `bin/` only and does not clear the Go build cache.
+`make lint` requires `gofmt -l .` to be empty, then runs `go vet ./...` and `go mod verify`. `make build` compiles each main package under `./cmd` into `bin/<name>`: `agent-control-panel`, `acp-authority-api`, `acp-goal-api`, `acp-goal`, `acp-evidence-verify`, `acp-postfault-verify`, and `acp-devctl`. `make run` builds and runs only `bin/agent-control-panel`, honoring `LISTEN_ADDR` the same way as the binary below. `make clean` deletes `bin/` only and does not clear the Go build cache. Flags, subcommands, and environment variables for each of those programs are in the [command-line reference](docs/operations/CLI-REFERENCE.md).
 
 `make lint`, `make test`, `make build`, and `make run` do not start PostgreSQL or JetStream. `make test` runs `go test -race -count=1 ./...`. PostgreSQL tests skip when `PGTEST_DSN` is unset, so a passing `make test` is not the full [Go and PostgreSQL workflow](.github/workflows/go.yml). These helpers are for a local checkout. They are not a production deployment, and they do not show database connectivity or end-to-end execution readiness.
 
@@ -164,6 +164,7 @@ Use the [PR evidence template](.github/PULL_REQUEST_TEMPLATE.md) to record the b
 
 ## Documentation
 
+- [Command-line reference](docs/operations/CLI-REFERENCE.md)
 - [Local Compose development stack](deploy/dev/README.md)
 
 - [Domain ownership](docs/architecture/DOMAIN-OWNERSHIP.md)

@@ -1,0 +1,567 @@
+# Command-line reference
+
+This page is the command reference for the seven main packages under `cmd/`
+on the current source tree. It records the purpose stated in the program
+comment or the repository README, how to build and run each one, the help
+text the program prints, and the environment variables its code reads.
+Nothing here establishes production deployment, Runtime dispatch, or
+protected effects.
+
+Build from the repository root with the Go version in `go.mod`. The first
+build may need network access to download modules. `make build` compiles
+every program below into `bin/<name>`. There is no separate Makefile target
+per program, except `make build-operations` and `make run` for
+`agent-control-panel` only. `make run` honors `LISTEN_ADDR` the same way as
+that binary.
+
+Programs that call `pgxpool.ParseConfig` also read the PostgreSQL driver
+variables in [PostgreSQL driver environment](#postgresql-driver-environment).
+Connection-string keys override those variables.
+
+The Go flag package prints a bool flag without a type, and it omits the
+parenthetical default when the default is the zero value. String flags below
+are `flags.String` with default `""`. Bool flags are `flags.Bool` with
+default `false`. A leading single dash is the form `PrintDefaults` uses. The
+same package accepts a second dash on those names.
+
+## acp-authority-api
+
+Serves the bounded internal execution authority. The migration job owns DDL;
+this executable must use a dedicated read-only data-access role and never
+receives OAuth access tokens or agent credentials. The repository README also
+describes it as serving tenant-scoped RunIntent lookups over mTLS, and signed
+Decision publication records when release artifacts and a signing key are
+configured.
+
+```sh
+go run ./cmd/acp-authority-api
+make build
+./bin/acp-authority-api
+```
+
+This binary defines no flags and has no help path. `main` always calls
+`readConfig(os.Getenv)`. When that configuration is complete, `serve` opens
+PostgreSQL and at least one TLS listener. `-h` is not parsed. Do not start
+the process to discover usage when those variables are set.
+
+`readConfig` uses `os.Getenv`. Unset and empty are both empty strings.
+
+| Variable | Default | Required |
+| --- | --- | --- |
+| `ACP_AUTHORITY_DATABASE_URL` | none | yes |
+| `ACP_AUTHORITY_TLS_CERT` | none | yes |
+| `ACP_AUTHORITY_TLS_KEY` | none | yes |
+| `ACP_AUTHORITY_CLIENT_CA` | none | yes |
+| `ACP_AUTHORITY_PEER_SPIFFE_ID` | none | yes |
+| `ACP_AUTHORITY_TENANT` | none | yes |
+| `ACP_AUTHORITY_LISTEN_ADDR` | `127.0.0.1:8444` when empty | no |
+| `ACP_AUTHORITY_RELEASE_DIRECTORY` | empty | only together with `ACP_AUTHORITY_PUBLICATION_KEY` |
+| `ACP_AUTHORITY_PUBLICATION_KEY` | empty | only together with `ACP_AUTHORITY_RELEASE_DIRECTORY` |
+| `ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID` | empty | only together with `ACP_AUTHORITY_GUARD_LISTEN_ADDR` |
+| `ACP_AUTHORITY_GUARD_LISTEN_ADDR` | empty | only together with `ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID` |
+
+If any of the six required values is empty, startup returns `database, mTLS
+trust and tenant configuration required`. Exactly one of the release directory
+and publication key returns `publication requires both release artifacts and
+signing key`. Both empty leaves publication disabled. Both set is the
+publication configuration described in the golden-path note linked below.
+
+The guard peer and guard address must both be empty or both be set. Both
+empty leaves the guard listener disabled. Both set also requires the
+publication key, a guard address different from `ACP_AUTHORITY_LISTEN_ADDR`
+(after the default above), and a guard peer different from
+`ACP_AUTHORITY_PEER_SPIFFE_ID`. Otherwise startup returns `Guard requires a
+distinct mTLS workload listener and current release publication`.
+
+`serve` passes `ACP_AUTHORITY_DATABASE_URL` to `pgxpool.ParseConfig`. That
+call reads every variable in [PostgreSQL driver
+environment](#postgresql-driver-environment): `PGHOST`, `PGPORT`,
+`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGPASSFILE`, `PGAPPNAME`,
+`PGCONNECT_TIMEOUT`, `PGSSLMODE`, `PGSSLKEY`, `PGSSLCERT`, `PGSSLCERTMODE`,
+`PGSSLSNI`, `PGSSLROOTCERT`, `PGSSLPASSWORD`, `PGSSLNEGOTIATION`,
+`PGTARGETSESSIONATTRS`, `PGSERVICE`, `PGSERVICEFILE`, `PGTZ`, `PGOPTIONS`,
+`PGMINPROTOCOLVERSION`, `PGMAXPROTOCOLVERSION`, `PGCHANNELBINDING`,
+`PGREQUIREAUTH`, and `HOME`. Keys already present in the database URL win.
+
+Related: [RunIntent admission](../implementation/RUNINTENT-ADMISSION.md)
+(listen default and the six required variables), [P0 golden
+path](../roadmap/P0-GOLDEN-PATH.md) (release directory and publication key).
+
+## acp-devctl
+
+Initializes and probes the isolated Compose development stack.
+
+```sh
+go run ./cmd/acp-devctl migrate
+go run ./cmd/acp-devctl probe
+make build
+./bin/acp-devctl migrate
+./bin/acp-devctl probe
+```
+
+This binary defines no flags. `-h`, `--help`, `-help`, and `help` are not
+help switches. Each prints the usage line below to stderr and exits 1,
+without opening a database or an HTTP connection. The same line is printed
+for any argument list whose length is not 1, including `migrate -h`.
+
+```text
+acp-devctl: usage: acp-devctl migrate | probe
+```
+
+Subcommands, as that line prints them:
+
+| Subcommand | What the code does |
+| --- | --- |
+| `migrate` | Reads `ACP_DEV_PG_ADDRESS` and `ACP_DEV_PG_PASSWORD_FILE`, then applies the existing RunIntent migrations. The password file must be a single 64-character lowercase hex string, optionally followed by one newline. |
+| `probe` | `GET http://127.0.0.1:8080/readyz` with a 2 second timeout. It does not read those two variables. The address is the literal in `probe`, not `LISTEN_ADDR`. |
+
+`migrate` builds a URL with user `acp_dev`, database `acp_dev`, host from
+`ACP_DEV_PG_ADDRESS`, the password from the file, and `sslmode=disable`, then
+calls `pgxpool.ParseConfig`. That call reads `PGHOST`, `PGPORT`, `PGDATABASE`,
+`PGUSER`, `PGPASSWORD`, `PGPASSFILE`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`,
+`PGSSLMODE`, `PGSSLKEY`, `PGSSLCERT`, `PGSSLCERTMODE`, `PGSSLSNI`,
+`PGSSLROOTCERT`, `PGSSLPASSWORD`, `PGSSLNEGOTIATION`, `PGTARGETSESSIONATTRS`,
+`PGSERVICE`, `PGSERVICEFILE`, `PGTZ`, `PGOPTIONS`, `PGMINPROTOCOLVERSION`,
+`PGMAXPROTOCOLVERSION`, `PGCHANNELBINDING`, `PGREQUIREAUTH`, and `HOME`.
+The URL's user, password, host, database, and `sslmode` override the matching
+driver variables. `probe` does not call `ParseConfig`. Its `http.Transport`
+leaves `Proxy` nil, so it does not read proxy variables.
+
+| Variable | Default | Read by |
+| --- | --- | --- |
+| `ACP_DEV_PG_ADDRESS` | none; empty fails before connecting | `migrate` |
+| `ACP_DEV_PG_PASSWORD_FILE` | none; empty fails before connecting | `migrate` |
+
+Related: [Compose development stack](../../deploy/dev/README.md).
+`deploy/dev/compose.yaml` sets the two variables on the migrate service and
+uses `acp-devctl probe` as the operations healthcheck.
+`deploy/dev/execution-preview.py` runs `acp-devctl migrate` with the same
+variables.
+
+## acp-evidence-verify
+
+Verifies source-signed, same-Run lifecycle receipt consistency. It does not
+grant permissions or release resources.
+
+```sh
+go run ./cmd/acp-evidence-verify -h
+make build
+./bin/acp-evidence-verify -h
+```
+
+Help is not a successful verification. For a single argument `-h` or
+`--help`, the process prints usage to stderr, prefixed with `EVIDENCE
+PACKAGE BLOCKED:`, and exits 1. It does not read the evidence files. The
+argument `help` or `-help` does not take that path. It exits 1 with the
+mandatory-argument error and does not print the flag list.
+
+`-h` and `--help` print:
+
+```text
+EVIDENCE PACKAGE BLOCKED: Usage of acp-evidence-verify:
+  -archive-pub string
+    	optional independently trusted archival issuer public key
+  -archive-seal string
+    	optional independently signed historical capture-time assertion
+  -expected string
+    	independently sourced exact Run/fault/provider binding
+  -package string
+    	bounded signed evidence package
+  -require-linked
+    	opt in to complete source-signed upstream receipt digest graph (live only)
+  -trust-dir string
+    	out-of-band service public keys
+```
+
+The `help` argument prints:
+
+```text
+EVIDENCE PACKAGE BLOCKED: --package, --expected and --trust-dir are mandatory
+```
+
+| Name as printed | Printed type | Printed default | Description as printed |
+| --- | --- | --- | --- |
+| `-package` | `string` | omitted (zero value `""`) | bounded signed evidence package |
+| `-expected` | `string` | omitted (zero value `""`) | independently sourced exact Run/fault/provider binding |
+| `-trust-dir` | `string` | omitted (zero value `""`) | out-of-band service public keys |
+| `-archive-seal` | `string` | omitted (zero value `""`) | optional independently signed historical capture-time assertion |
+| `-archive-pub` | `string` | omitted (zero value `""`) | optional independently trusted archival issuer public key |
+| `-require-linked` | omitted (`bool`) | omitted (zero value `false`) | opt in to complete source-signed upstream receipt digest graph (live only) |
+
+`--package`, `--expected`, and `--trust-dir` appear in the mandatory-argument
+error. The flag package accepts the same double-dash form for the other
+names. Empty `-package`, `-expected`, or `-trust-dir` fails with that error.
+`-archive-seal` and `-archive-pub` must both be set or both be empty.
+`-require-linked` cannot be combined with `-archive-seal`.
+
+The command does not call `os.Getenv` or `os.LookupEnv`. The packages on its
+verification path do not either. `-trust-dir` is a directory of hex-encoded
+public keys named `acp.pub`, `decision.pub`, `guard.pub`, `runtime.pub`,
+`sandbox.pub`, `agentd.pub`, and `compute.pub`.
+
+Related: [G01–G05 evidence package](../implementation/G01-G05-EVIDENCE-PACKAGE.md),
+[signed evidence receipt links](../implementation/SIGNED-EVIDENCE-RECEIPT-LINKS.md).
+
+## acp-goal
+
+Prepares and inspects immutable Issue Goal input, then optionally submits it
+for non-dispatch RunIntent admission over explicit loopback TLS. No command
+dispatches Runtime work, writes GitHub, or grants tool effects.
+
+```sh
+go run ./cmd/acp-goal -h
+go run ./cmd/acp-goal prepare --file docs/examples/issue-goal.example.json
+make build
+./bin/acp-goal prepare --file docs/examples/issue-goal.example.json
+```
+
+`-h`, `--help`, and `help`, each as the only argument, print the usage below
+to stderr and exit 0. `-help` is not that switch. It is handled as an unknown
+command: stderr is `acp-goal: ` plus the same usage, and the process exits 1.
+None of those paths reads a manifest or opens a connection. The usage text
+tells you to run `acp-goal <command> --help` for command-specific options.
+`prepare -h`, `snapshot -h`, `inspect -h`, `submit -h`, and `status -h` print
+the flag blocks below and exit 0 before reading input or dialing.
+
+```text
+usage: acp-goal <command> [options]
+
+Commands:
+  prepare --file PATH
+  snapshot --issue-url URL
+  inspect --file PATH
+  submit --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
+  status --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
+
+Use - as the file path to read JSON from stdin.
+Run acp-goal <command> --help for command-specific options.
+```
+
+`prepare -h` and `prepare --help`:
+
+```text
+Usage of prepare:
+  -file string
+    	Issue Goal manifest path; - reads stdin
+```
+
+`snapshot -h` and `snapshot --help`:
+
+```text
+Usage of snapshot:
+  -issue-url string
+    	public GitHub Issue HTTPS URL
+```
+
+`inspect -h` and `inspect --help`:
+
+```text
+Usage of inspect:
+  -file string
+    	Issue Goal manifest path; - reads stdin
+```
+
+`submit -h` and `submit --help`:
+
+```text
+Usage of submit:
+  -ca-file string
+    	PEM trust anchor for the direct TLS Goal API
+  -file string
+    	prepared Issue Goal JSON path; - reads stdin
+  -hold-record string
+    	absolute new path in a private directory for a durable UNKNOWN/HOLD request marker
+  -token-file string
+    	private file containing an opaque OAuth bearer token
+  -url string
+    	direct https://127.0.0.1:PORT/api/v1/goals:submit endpoint
+```
+
+`status -h` and `status --help`:
+
+```text
+Usage of status:
+  -ca-file string
+    	explicit TLS CA trust bundle
+  -file string
+    	original prepared Issue Goal JSON; - reads stdin
+  -hold-record string
+    	optional existing private UNKNOWN/HOLD attempt file to correlate before lookup
+  -token-file string
+    	private OAuth bearer token file
+  -url string
+    	direct loopback TLS /api/v1/goals:status endpoint
+```
+
+| Command | Name as printed by that command's `-h` | Printed type | Printed default | Description as printed |
+| --- | --- | --- | --- | --- |
+| `prepare` | `-file` | `string` | omitted (`""`) | Issue Goal manifest path; - reads stdin |
+| `snapshot` | `-issue-url` | `string` | omitted (`""`) | public GitHub Issue HTTPS URL |
+| `inspect` | `-file` | `string` | omitted (`""`) | Issue Goal manifest path; - reads stdin |
+| `submit` | `-file` | `string` | omitted (`""`) | prepared Issue Goal JSON path; - reads stdin |
+| `submit` | `-url` | `string` | omitted (`""`) | direct https://127.0.0.1:PORT/api/v1/goals:submit endpoint |
+| `submit` | `-token-file` | `string` | omitted (`""`) | private file containing an opaque OAuth bearer token |
+| `submit` | `-ca-file` | `string` | omitted (`""`) | PEM trust anchor for the direct TLS Goal API |
+| `submit` | `-hold-record` | `string` | omitted (`""`) | absolute new path in a private directory for a durable UNKNOWN/HOLD request marker |
+| `status` | `-file` | `string` | omitted (`""`) | original prepared Issue Goal JSON; - reads stdin |
+| `status` | `-url` | `string` | omitted (`""`) | direct loopback TLS /api/v1/goals:status endpoint |
+| `status` | `-token-file` | `string` | omitted (`""`) | private OAuth bearer token file |
+| `status` | `-ca-file` | `string` | omitted (`""`) | explicit TLS CA trust bundle |
+| `status` | `-hold-record` | `string` | omitted (`""`) | optional existing private UNKNOWN/HOLD attempt file to correlate before lookup |
+
+The top-level usage prints the same names with a second dash: `--file`,
+`--issue-url`, `--url`, `--token-file`, `--ca-file`, and `--hold-record`.
+`--hold-record` is shown in brackets there. The command package does not call
+`os.Getenv` or `os.LookupEnv`.
+
+`prepare` does not open the network. `submit` and `status` set the HTTP
+transport `Proxy` to nil and do not read proxy variables. `snapshot` and
+`inspect` use `issuegoal.NewPublicIssueReader`, which clones
+`http.DefaultTransport`. That transport's proxy function is
+`http.ProxyFromEnvironment`. When a request is sent it reads `HTTP_PROXY`,
+`http_proxy`, `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy`, and
+`REQUEST_METHOD`. Each defaults to empty, which means no proxy. `REQUEST_METHOD`
+is the CGI check in the standard library; empty means the process is not
+treated as CGI.
+
+Related: [offline preview](OFFLINE-PREVIEW.md),
+[offline prepare demo](../implementation/ISSUE-GOAL-PREPARE.md#try-the-offline-demo),
+[bundled manifest](../examples/issue-goal.example.json),
+[Goal TLS host](../implementation/ISSUE-GOAL-TLS-HOST.md).
+
+## acp-goal-api
+
+Opt-in, loopback-only, non-dispatch ACP GitHub Issue Goal admission endpoint.
+It must never start a Runtime Run, execute a tool, or create a GitHub pull
+request.
+
+```sh
+go run ./cmd/acp-goal-api
+make build
+./bin/acp-goal-api
+```
+
+This binary defines no flags and has no help path. `main` always calls
+`readConfig(os.Getenv)`. When that configuration is complete, `serve` opens
+PostgreSQL, OAuth introspection, a public GitHub read, and a TLS listener.
+`-h` is not parsed. Do not start the process to discover usage when those
+variables are set.
+
+`readConfig` uses `os.Getenv`. Unset and empty are both empty strings. A
+required value that is empty, has leading or trailing whitespace, or is longer
+than 4096 bytes fails with `missing or invalid required setting <NAME>`.
+Required settings have no default.
+
+| Variable | Default |
+| --- | --- |
+| `ACP_GOAL_LISTEN_ADDR` | none; must be a numeric loopback IP and a port from 1 to 65535 |
+| `ACP_GOAL_TLS_CERT_FILE` | none |
+| `ACP_GOAL_TLS_KEY_FILE` | none |
+| `ACP_GOAL_PG_DSN_FILE` | none; file contents are passed to `pgxpool.ParseConfig` |
+| `ACP_GOAL_OAUTH_CA_FILE` | none |
+| `ACP_GOAL_OAUTH_ENDPOINT` | none |
+| `ACP_GOAL_OAUTH_ISSUER` | none |
+| `ACP_GOAL_OAUTH_AUDIENCE` | none |
+| `ACP_GOAL_OAUTH_CLIENT_ID` | none |
+| `ACP_GOAL_OAUTH_CLIENT_SECRET_FILE` | none |
+| `ACP_GOAL_TENANT_ID` | none |
+| `ACP_GOAL_PROJECT_ID` | none |
+| `ACP_GOAL_AGENT_ID` | none |
+| `ACP_GOAL_RELEASE_ID` | none |
+| `ACP_GOAL_SESSION_ID` | none |
+| `ACP_GOAL_GITHUB_REPOSITORY` | none |
+| `ACP_GOAL_TARGET_BRANCH` | none |
+| `ACP_GOAL_RULES_DIGEST` | none |
+| `ACP_GOAL_MAX_TOKENS` | none; decimal integer from 1 to 10000000 |
+| `ACP_GOAL_MAX_RUNTIME_SECONDS` | none; decimal integer from 1 to 86400 |
+| `ACP_GOAL_MAX_SANDBOX_SECONDS` | none; decimal integer from 1 to 86400, and not greater than `ACP_GOAL_MAX_RUNTIME_SECONDS` |
+| `ACP_GOAL_ENV` | empty, which is accepted along with `production`, `development`, and `test` |
+| `ACP_GOAL_GITHUB_READ_TOKEN_FILE` | empty; a non-empty path is accepted only when `ACP_GOAL_ENV=test` |
+| `ACP_GOAL_ALLOW_UNPROTECTED_TEST_BRANCH` | empty, which sets branch protection required; `true` is accepted only when `ACP_GOAL_ENV` is `development` or `test` |
+
+`serve` calls `pgxpool.ParseConfig` on the DSN file contents. That call reads
+`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGPASSFILE`,
+`PGAPPNAME`, `PGCONNECT_TIMEOUT`, `PGSSLMODE`, `PGSSLKEY`, `PGSSLCERT`,
+`PGSSLCERTMODE`, `PGSSLSNI`, `PGSSLROOTCERT`, `PGSSLPASSWORD`,
+`PGSSLNEGOTIATION`, `PGTARGETSESSIONATTRS`, `PGSERVICE`, `PGSERVICEFILE`,
+`PGTZ`, `PGOPTIONS`, `PGMINPROTOCOLVERSION`, `PGMAXPROTOCOLVERSION`,
+`PGCHANNELBINDING`, `PGREQUIREAUTH`, and `HOME`. Keys already present in the
+DSN win. See [PostgreSQL driver environment](#postgresql-driver-environment).
+
+When `ACP_GOAL_GITHUB_READ_TOKEN_FILE` is empty, the public GitHub reader
+clones `http.DefaultTransport`, so a GitHub request reads `HTTP_PROXY`,
+`http_proxy`, `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy`, and
+`REQUEST_METHOD`, each defaulting to empty. When the token file is set, that
+reader sets `Proxy` to nil and does not read them. The OAuth transport also
+leaves `Proxy` nil.
+
+Related: [Goal TLS host](../implementation/ISSUE-GOAL-TLS-HOST.md),
+[Goal HTTP contract](../implementation/ISSUE-GOAL-HTTP.md),
+[operator install preview](../implementation/ISSUE-GOAL-OPERATOR-PROCESS-ACCEPTANCE.md#download-and-verify-the-non-production-linuxamd64-preview).
+
+## acp-postfault-verify
+
+Enforces the non-production full Golden Path proof boundary. It is read-only
+and never issues a Guard Permit, executes a command, starts a Workflow, or
+writes a RunIntent.
+
+```sh
+go run ./cmd/acp-postfault-verify -h
+make build
+./bin/acp-postfault-verify -h
+```
+
+This binary does not print its flag list. `flag.FlagSet` output is discarded.
+`-h`, `--help`, `-help`, and `help` all exit 1 with the fixed stderr line
+below and do not read flag files, open PostgreSQL, or dial AgentD. A run that
+supplies the required paths does those reads; that is not a help invocation.
+
+```text
+POSTFAULT RECOVERY BLOCKED: requires bundle, expected binding, independently signed Head acceptance, trust keys and AgentD mTLS endpoint/certificate/CA/server-name; absence is not a PASS
+```
+
+The flags defined by `flags.String` in `cmd/acp-postfault-verify/main.go` are
+not in that line. Each is a string with default `""`. The flag package accepts
+`-name` and `--name`.
+
+| Name | Type | Default | Description in the `flags.String` call |
+| --- | --- | --- | --- |
+| `-bundle` | `string` | `""` | externally signed recovery bundle |
+| `-expected` | `string` | `""` | original ACP/Runtime/AgentD same-Run binding and pinned Inspect Head |
+| `-head-acceptance` | `string` | `""` | independently signed Run/Guard/AgentD Head acceptance envelope |
+| `-head-reader-config` | `string` | `""` | private independently provisioned PostgreSQL reader configuration |
+| `-trust-dir` | `string` | `""` | out-of-band trusted authority public keys |
+| `-agentd-evidence-endpoint` | `string` | `""` | trusted HTTPS AgentD evidence endpoint |
+| `-agentd-client-cert` | `string` | `""` | per-tenant mTLS client certificate PEM |
+| `-agentd-client-key` | `string` | `""` | per-tenant mTLS client private key PEM (0600) |
+| `-agentd-server-ca` | `string` | `""` | trusted AgentD HTTPS server CA PEM |
+| `-agentd-server-name` | `string` | `""` | expected AgentD HTTPS server certificate name |
+
+The early error above is returned when parsing fails, when extra arguments
+are present, or when `-bundle`, `-expected`, `-head-acceptance`, `-trust-dir`,
+`-agentd-evidence-endpoint`, `-agentd-client-cert`, `-agentd-client-key`,
+`-agentd-server-ca`, or `-agentd-server-name` is empty. `-head-reader-config`
+is not named in that error. `loadHeadReaderConfig` still runs and rejects an
+empty or unusable path. `-trust-dir` is expected to contain `runtime.pub`,
+`sandbox.pub`, `agentd.pub`, `guard.pub`, and `head-acceptor.pub`.
+
+The command package does not call `os.Getenv` or `os.LookupEnv`. After the
+head-reader file validates, `loadHeadReaderConfig` calls `pgxpool.ParseConfig`
+on a URL built from that file with `sslmode=disable` and `connect_timeout=5`,
+then replaces `TLSConfig`. That `ParseConfig` call reads `PGHOST`, `PGPORT`,
+`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGPASSFILE`, `PGAPPNAME`,
+`PGCONNECT_TIMEOUT`, `PGSSLMODE`, `PGSSLKEY`, `PGSSLCERT`, `PGSSLCERTMODE`,
+`PGSSLSNI`, `PGSSLROOTCERT`, `PGSSLPASSWORD`, `PGSSLNEGOTIATION`,
+`PGTARGETSESSIONATTRS`, `PGSERVICE`, `PGSERVICEFILE`, `PGTZ`, `PGOPTIONS`,
+`PGMINPROTOCOLVERSION`, `PGMAXPROTOCOLVERSION`, `PGCHANNELBINDING`,
+`PGREQUIREAUTH`, and `HOME`. User, password, host, database, `sslmode`, and
+`connect_timeout` in that URL override the matching driver variables.
+
+Related: [postfault recovery gate](../implementation/POSTFAULT-RECOVERY-GATE.md),
+[AgentD mTLS client](../implementation/G05-AGENTD-MTLS-CLIENT.md). The recovery
+guide shows a `go run` example for the flags other than `-head-reader-config`.
+The current `run` function still passes `-head-reader-config` to
+`loadHeadReaderConfig`.
+
+## agent-control-panel
+
+Operations HTTP service. It exposes liveness, readiness, and service metadata.
+Readiness reflects process availability.
+
+```sh
+go run ./cmd/agent-control-panel
+make build
+make run
+./bin/agent-control-panel
+```
+
+`make build-operations` compiles this program only. `make run` builds and
+runs `bin/agent-control-panel`.
+
+`-h`, `-help`, and `--help` print the usage below to stdout and exit 0. They
+do not read the environment or listen. The printed text names `-h` and
+`-help`. `--help` is accepted by the same flag package and prints the same
+usage. The argument `help` is not a help switch: it prints `unexpected
+argument: help` and the same usage to stderr and exits 2.
+
+```text
+Usage of agent-control-panel:
+  agent-control-panel [-version]
+
+With no flags, the process listens on LISTEN_ADDR (default 127.0.0.1:8080).
+-h and -help print this usage and exit.
+
+  -version
+    	print version, commit, build date, and modified state, then exit
+```
+
+| Name as printed | Printed type | Printed default | Description as printed |
+| --- | --- | --- | --- |
+| `-version` | omitted (`bool`) | omitted (`false`) | print version, commit, build date, and modified state, then exit |
+
+`--version` selects the same flag. `-version` prints the version, commit,
+build date, and modified state, then exits without listening or reading the
+environment. With no arguments, the process listens. Any other argument exits
+2 and does not listen.
+
+| Variable | Default | When it is read |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `127.0.0.1:8080` when empty | only after flag parsing has selected the listener; `-h` and `-version` do not read it |
+
+No other `os.Getenv` or `os.LookupEnv` call is on this command's path. The
+HTTP handler package does not read the environment.
+
+Related: [README local run](../../README.md), [offline preview](OFFLINE-PREVIEW.md).
+
+## PostgreSQL driver environment
+
+`pgxpool.ParseConfig` in module `github.com/jackc/pgx/v5` v5.12.0 calls
+`pgconn.ParseConfig`. That function always calls `os.LookupEnv` for:
+
+| Variable | Applied when |
+| --- | --- |
+| `PGHOST` | set and non-empty |
+| `PGPORT` | set and non-empty |
+| `PGDATABASE` | set and non-empty |
+| `PGUSER` | set and non-empty |
+| `PGPASSWORD` | set and non-empty |
+| `PGPASSFILE` | set and non-empty |
+| `PGAPPNAME` | set and non-empty |
+| `PGCONNECT_TIMEOUT` | set and non-empty |
+| `PGSSLMODE` | set and non-empty |
+| `PGSSLKEY` | set and non-empty |
+| `PGSSLCERT` | set and non-empty |
+| `PGSSLCERTMODE` | set, including an explicit empty value |
+| `PGSSLSNI` | set and non-empty |
+| `PGSSLROOTCERT` | set and non-empty |
+| `PGSSLPASSWORD` | set and non-empty |
+| `PGSSLNEGOTIATION` | set and non-empty |
+| `PGTARGETSESSIONATTRS` | set and non-empty |
+| `PGSERVICE` | set and non-empty |
+| `PGSERVICEFILE` | set and non-empty |
+| `PGTZ` | set and non-empty |
+| `PGOPTIONS` | set and non-empty |
+| `PGMINPROTOCOLVERSION` | set and non-empty |
+| `PGMAXPROTOCOLVERSION` | set and non-empty |
+| `PGCHANNELBINDING` | set and non-empty |
+| `PGREQUIREAUTH` | set and non-empty |
+
+Unset variables are not applied, except that an explicit empty
+`PGSSLCERTMODE` is preserved. Merge order in `ParseConfigWithOptions` is
+driver defaults, then these variables, then a service file when a service
+name is set, then the connection string. The connection string wins.
+
+On non-Windows, driver defaults call `os.UserHomeDir`, which reads `HOME`.
+When that succeeds, the default passfile is `$HOME/.pgpass` and the default
+service file is `$HOME/.pg_service.conf`. Client certificate defaults under
+`$HOME/.postgresql` are used only when those files exist. The Windows source
+file reads `APPDATA` for the equivalent paths when that file is compiled.
+If the home directory does not resolve, those path defaults are omitted.
+
+When a setting is still empty after the merge, pgx v5.12.0 uses port `5432`,
+`sslmode=prefer`, `target_session_attrs=any`, and `channel_binding=prefer`.
+The host default is the first existing directory among
+`/var/run/postgresql`, `/private/tmp`, and `/tmp`, otherwise `localhost`.
+The user default is the OS account name, and only when no user was set by
+the connection string, the environment, or a service file. `sslcertmode`
+defaults to `allow` when absent.
