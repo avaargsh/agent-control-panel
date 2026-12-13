@@ -198,6 +198,9 @@ func main() {
 		memory()
 	case "lifecycle":
 		lifecycle()
+	case "network":
+		must(probeLoopbackRefused(os.Getenv("CANARY_LOOPBACK_PORT")), "loopback connection refusal")
+		fmt.Println("OCI_LOOPBACK_CONNECTION_REFUSED_PASS")
 	default:
 		must(false, "unknown mode")
 	}

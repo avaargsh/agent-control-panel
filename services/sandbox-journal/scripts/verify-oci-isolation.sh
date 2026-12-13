@@ -23,11 +23,12 @@ primary="acp-sandbox-oci-probe-${suffix}"
 memory="acp-sandbox-oci-memory-${suffix}"
 negative="acp-sandbox-oci-negative-${suffix}"
 credential_negative="acp-sandbox-oci-credential-negative-${suffix}"
+network_probe="acp-sandbox-oci-network-${suffix}"
 cleanup() {
   local rc=$?
   trap - EXIT
   # The unique names originate from our private mktemp directory.
-  for container in "$primary" "$memory" "$negative" "$credential_negative"; do
+  for container in "$primary" "$memory" "$negative" "$credential_negative" "$network_probe"; do
     if docker container inspect "$container" >/dev/null 2>&1; then
       docker rm -f "$container" >/dev/null || rc=4
     fi
@@ -119,6 +120,14 @@ if grep -q '_PASS' "$temp/credential-negative.log"; then
   exit 1
 fi
 echo 'OCI_SYNTHETIC_CREDENTIAL_NEGATIVE_DENIED'
+python3 -I -B "$root/scripts/test-verify-oci-loopback.py"
+network_code=0
+python3 -I -B "$root/scripts/verify-oci-loopback.py" "$image" "$network_probe" -- "${flags[@]}" > "$temp/network.log" 2>&1 || network_code=$?
+scan_fixture_log "$temp/network.log"
+cat "$temp/network.log"
+test "$network_code" = 0
+grep -Fxq OCI_LOOPBACK_CONNECTION_REFUSED_PASS "$temp/network.log"
+grep -Fxq OCI_HOST_LOOPBACK_LISTENER_PASS "$temp/network.log"
 echo "SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement"
 python3 -I -B "$root/scripts/test-verify-oci-lifecycle.py"
 lifecycle_code=0
