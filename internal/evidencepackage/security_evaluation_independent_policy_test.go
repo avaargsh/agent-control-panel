@@ -74,8 +74,26 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := IndependentSafetyReceipt{Raw: raw, Signature: ed25519.Sign(key, append([]byte(IndependentSafetySignatureDomain), raw...)), RepositoryBaseline: repo, EnvironmentBaseline: env}
+			source := func(kind, identity, resource, digest string, seed byte) (BaselineSourceTrust, BaselineSourceReceipt) {
+				k := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
+				s := BaselineSourceTrust{Identity: identity, ResourceID: resource, Key: k.Public().(ed25519.PublicKey)}
+				x := trust.Binding
+				raw, err := json.Marshal(BaselineSourceStatement{Kind: kind, Identity: identity, ResourceID: resource, TenantID: x.TenantID, RunID: x.RunID, Commit: x.Commit, PolicyDigest: x.PolicyDigest, EvidenceDigest: digest})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s, BaselineSourceReceipt{Raw: raw, Signature: ed25519.Sign(k, append([]byte(BaselineSourceSignatureDomain), raw...))}
+			}
+			rs, rr := source(BaselineRepository, "repo-source", "repo-123", trust.Binding.RepositoryBaselineDigest, 3)
+			es, er := source(BaselineEnvironment, "env-source", "sandbox-456", trust.Binding.EnvironmentBaselineDigest, 4)
 			if tc.edit != nil {
 				tc.edit(&trust, &receipt, &b, &br)
+			}
+			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got.Overall != tc.want {
+				t.Fatalf("source-bound got %+v want %s", got, tc.want)
+			}
+			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, BaselineSourceReceipt{}, es, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
+				t.Fatalf("missing source receipt must hold: %+v", got)
 			}
 			if got := EvaluateIndependentSafetyPolicy(trust, receipt, policy, a, ar, b, br, now); got.Overall != tc.want {
 				t.Fatalf("got %+v want %s", got, tc.want)
