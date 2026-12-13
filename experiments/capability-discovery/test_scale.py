@@ -32,6 +32,19 @@ class ScaleTests(unittest.TestCase):
         self.assertGreaterEqual(report['tree']['p95_ms'], report['tree']['p50_ms'])
         self.assertIsNone(report['token_usage'])
 
+    def test_inverted_scale_and_query_classes(self):
+        report = experiment(64, repeats=2)
+        self.assertEqual(report['flat']['metrics'], report['inverted']['metrics'])
+        self.assertEqual(report['mismatch_trials'], 0)
+        self.assertEqual(report['inverted']['postings_visited'], 2 * (64 + 9))
+        self.assertEqual(report['inverted']['matched_candidates'], 2 * (64 + 9))
+        for name in ('flat', 'cached_flat', 'tree', 'inverted'):
+            classes = report[name]['query_classes']
+            self.assertEqual({k: v['samples'] for k, v in classes.items()},
+                             {'selective': 18, 'broad': 2, 'empty': 4})
+            for value in classes.values():
+                self.assertGreaterEqual(value['p95_ms'], value['p50_ms'])
+
     def test_bounds(self):
         for size in (0, True, 10001):
             with self.subTest(size=size), self.assertRaises(ValueError):
