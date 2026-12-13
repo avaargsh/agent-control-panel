@@ -18,6 +18,7 @@ const (
 type BaselineSourceTrust struct {
 	Identity, ResourceID string
 	Key                  ed25519.PublicKey
+	Review               BaselineSourceReview
 }
 
 type BaselineSourceStatement struct {
