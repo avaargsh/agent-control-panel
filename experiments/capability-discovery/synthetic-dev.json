@@ -1,0 +1,24 @@
+{
+  "schema": "acp.discovery-benchmark.v1",
+  "split": "dev",
+  "k": 2,
+  "corpus": [
+    {"id":"metrics","tenant":"a","effect":"read_only","description":"query service metrics latency","active":true},
+    {"id":"logs","tenant":"a","effect":"read_only","description":"query service logs errors","active":true},
+    {"id":"finance","tenant":"a","effect":"read_only","description":"revenue sales report","active":true},
+    {"id":"chinese","tenant":"a","effect":"read_only","description":"库存 查询","active":true},
+    {"id":"foreign","tenant":"b","effect":"read_only","description":"secret foreign metrics","active":true},
+    {"id":"write","tenant":"a","effect":"write","description":"delete service","active":true},
+    {"id":"stale","tenant":"a","effect":"read_only","description":"legacy backup","active":false}
+  ],
+  "tasks": [
+    {"id":"d01","tenant":"a","effect":"read_only","query":"service metrics latency","relevant":["metrics"]},
+    {"id":"d02","tenant":"a","effect":"read_only","query":"metrics logs","relevant":["metrics","logs"]},
+    {"id":"d03","tenant":"a","effect":"read_only","query":"revenue report","relevant":["finance"]},
+    {"id":"d04","tenant":"a","effect":"read_only","query":"库存 查询","relevant":["chinese"]},
+    {"id":"d05","tenant":"a","effect":"read_only","query":"secret foreign","relevant":[]},
+    {"id":"d06","tenant":"a","effect":"read_only","query":"delete","relevant":[]},
+    {"id":"d07","tenant":"a","effect":"read_only","query":"legacy backup","relevant":[]},
+    {"id":"d08","tenant":"a","effect":"read_only","query":"weather forecast","relevant":[]}
+  ]
+}
