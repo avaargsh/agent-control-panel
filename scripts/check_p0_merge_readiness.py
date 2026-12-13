@@ -124,14 +124,18 @@ def evaluate(state, *, expected_head, expected_main=None):
         errors.append("missing complete PR review history")
         reviews = []
     for r in reviews:
-        if not isinstance(r, dict):
+        state_name = r.get("state") if isinstance(r, dict) else None
+        if state_name in ("COMMENTED", "PENDING"):
             continue
-        if r.get("state") not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+        if state_name not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            errors.append("malformed review state")
             continue
-        user = r.get("user") or {}
-        login = user.get("login")
-        if isinstance(login, str) and login:
-            latest_decisive[login.lower()] = r
+        user = r.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login or any(c.isspace() for c in login):
+            errors.append("malformed review actor")
+            continue
+        latest_decisive[login.lower()] = r
     for login, record in latest_decisive.items():
         if record.get("state") == "CHANGES_REQUESTED":
             errors.append("unresolved review requests changes from " + login)

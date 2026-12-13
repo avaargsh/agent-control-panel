@@ -125,6 +125,16 @@ class P0MergePolicyTests(unittest.TestCase):
         state["protection"].pop("required_pull_request_reviews")
         self.assertEqual(evaluate(state, expected_head=HEAD), [])
 
+    def test_incomplete_review_history_cannot_clear_gate(self):
+        for record in (None, {}, {"state": "UNKNOWN"},
+                       *({"state": "CHANGES_REQUESTED", "user": user}
+                         for user in (None, "invalid", {}, {"login": " "},
+                                      {"login": " db-independent"}))):
+            with self.subTest(record=record):
+                state = complete()
+                state["reviews"].append(record)
+                self.assertDenied(state, "malformed review")
+
     def test_comment_after_requested_changes_does_not_clear_block(self):
         state = complete()
         state["reviews"].append({
