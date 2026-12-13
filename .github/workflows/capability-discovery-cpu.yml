@@ -32,10 +32,11 @@ jobs:
           python - <<'PY'
           import unittest
           suite = unittest.defaultTestLoader.loadTestsFromNames([
-              'test_discovery', 'test_benchmark', 'test_hierarchy'])
+              'test_discovery', 'test_benchmark', 'test_hierarchy', 'test_scale'])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun < 20 or result.skipped:
+          if not result.wasSuccessful() or result.testsRun < 24 or result.skipped:
               raise SystemExit('offline acceptance failed or incomplete')
           PY
           python -m compileall -q .
           python hierarchy.py --dataset synthetic-dev.json --expected-sha256 f7d3e084a42b7c804023cf23fa69d685826a49681e7bbff45e5a7f1783b4b0dd
+          python scale.py --size 1000 --repeats 2
