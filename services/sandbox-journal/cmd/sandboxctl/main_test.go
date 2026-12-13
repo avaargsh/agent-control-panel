@@ -49,6 +49,7 @@ func TestOperatorOutputsShowDenialsAndNoSensitiveRequestDigests(t *testing.T) {
 }
 
 func TestOperatorRejectsUnsafeFlagsAndNeverPrintsDatabaseDSN(t *testing.T) {
+	t.Setenv("SANDBOX_JOURNAL_READ_DSN_FILE", "")
 	t.Setenv("SANDBOX_JOURNAL_READ_DSN", "postgres://a-secret-user:a-secret-password@invalid:5432/secret")
 	bad := [][]string{
 		nil, {"execute"}, {"inspect"}, {"inspect", "--tenant", "tenant-a"},
@@ -75,6 +76,7 @@ func TestOperatorRejectsUnsafeFlagsAndNeverPrintsDatabaseDSN(t *testing.T) {
 }
 
 func TestSandboxctlRejectsPrivilegedDatabaseIdentityBeforeReading(t *testing.T) {
+	t.Setenv("SANDBOX_JOURNAL_READ_DSN_FILE", "")
 	dsn := os.Getenv("SANDBOX_JOURNAL_TEST_DSN")
 	if dsn == "" {
 		t.Skip("real independent Sandbox PostgreSQL role gate requires CI database")
@@ -124,6 +126,22 @@ func TestSandboxctlRealScopedReaderFixture(t *testing.T) {
 		SandboxUID: "sandbox-smoke-1", CommandID: "command-smoke-1"}, lease.New(pool), journal.New(pool))
 	if err != nil {
 		t.Fatalf("valid SELECT-only fixture rejected by combined inspection: %v", err)
+	}
+	args := []string{"inspect", "--tenant", "sandboxctl-smoke", "--lease-intent", "lease-smoke-1",
+		"--sandbox-uid", "sandbox-smoke-1", "--command-id", "command-smoke-1", "--format", "json"}
+	t.Setenv("SANDBOX_JOURNAL_READ_DSN_FILE", "")
+	var envOutput, fileOutput, stderr bytes.Buffer
+	if code := run(args, &envOutput, &stderr); code != 0 {
+		t.Fatal("environment credential inspection failed")
+	}
+	path := filepath.Join(t.TempDir(), "reader")
+	if err := os.WriteFile(path, []byte(dsn+"\n"), 0600); err != nil {
+		t.Fatal("write disposable reader secret failed")
+	}
+	t.Setenv("SANDBOX_JOURNAL_READ_DSN", "")
+	t.Setenv("SANDBOX_JOURNAL_READ_DSN_FILE", path)
+	if code := run(args, &fileOutput, &stderr); code != 0 || !bytes.Equal(envOutput.Bytes(), fileOutput.Bytes()) {
+		t.Fatal("file credential did not produce identical read-only output")
 	}
 }
 

@@ -1,0 +1,225 @@
+name: Agentgateway standalone Docker acceptance (non-production)
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/agentgateway-standalone/**'
+      - '.github/workflows/agentgateway-standalone-docker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Verify native smoke assertion safety
+        run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_smoke_assertions.py -v
+      - name: Verify opt-in Worker stage offline
+        run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_worker_recovery.py -v
+      - name: Verify opt-in same-Run stage offline
+        run: python3 -m unittest discover -s experiments/agentgateway-standalone -p test_same_issue_recovery.py -v
+      - name: Verify fixed public Issue MCP boundary offline
+        run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_issue_mcp_client.py -v
+      - name: Verify reusable same-Run launcher offline
+        run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_prepare_same_issue_issuer.py -v
+      - name: Verify native asset preparation offline
+        run: python3 -B -m unittest discover -s experiments/agentgateway-standalone -p test_prepare_native_assets.py -v
+      - name: Start, verify, restart, and remove isolated Compose project
+        run: bash experiments/agentgateway-standalone/docker_smoke.sh
+
+  native-worker-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_runtime_test
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact ACP source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/agent-runtime
+          ref: 7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3
+          path: runtime-fixture
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Prepare disposable model assets with verified public archives
+        run: python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$RUNNER_TEMP/acp-native-worker"
+      - name: Prepare pinned Runtime test build
+        working-directory: runtime-fixture
+        env:
+          GOTOOLCHAIN: local
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3'
+          test "$(go env GOVERSION)" = 'go1.26.11'
+          go test -race -run '^$' ./internal/store/postgres
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Real CPU model and Worker recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/acp-native-worker"
+          "$lab/venv/bin/python" experiments/agentgateway-standalone/model_mcp_smoke.py \
+            --gateway "$lab/agentgateway" --llama-server "$(cat "$lab/llama-server.path")" \
+            --weights "$lab/model.gguf" --runtime-checkout "$GITHUB_WORKSPACE/runtime-fixture" \
+            | tee "$lab/worker-recovery.log"
+          grep -Eq '^ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; committed output tokens=([1-9]|1[0-9]|2[0-4]); no MCP calls$' "$lab/worker-recovery.log"
+
+  same-run-live-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+          POSTGRES_DB: postgres
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact ACP source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/agent-runtime
+          ref: b5e2a7473189c7be5f27ccd6a17642c5b75e2459
+          path: runtime-fixture
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Prepare disposable model assets with verified public archives
+        run: python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$RUNNER_TEMP/acp-native-worker" --with-temporal
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/agent-control-panel
+          ref: 5b0109cbafcf659f2230f7a38fc560b8644332a9
+          path: issuer-fixture
+          persist-credentials: false
+      - name: Compile pinned Runtime API and same-Run test driver
+        working-directory: runtime-fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'b5e2a7473189c7be5f27ccd6a17642c5b75e2459'
+          test "$(go env GOVERSION)" = 'go1.26.11'
+          go build -trimpath -o "$RUNNER_TEMP/same-issue-runtime-api" ./cmd/acp-api
+          go test -race -c -o "$RUNNER_TEMP/same-issue-runtime.test" ./internal/store/postgres
+      - name: Prepare fresh independent databases
+        env:
+          PGPASSWORD: agent-ci
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp72_disposable'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime72_disposable'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile exact ACP Issue test binary and release Goal executables
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = 'go1.27.4'
+          go test -race -c -o "$RUNNER_TEMP/same-issue-acp.test" ./internal/runtimeinspect
+          install_dir="$RUNNER_TEMP/same-issue-goal/bin"
+          mkdir -p "$install_dir"
+          git worktree add --detach "$RUNNER_TEMP/same-issue-goal-source" "$(git rev-parse HEAD)"
+          cd "$RUNNER_TEMP/same-issue-goal-source"
+          for command in acp-goal-api acp-goal; do
+            CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$install_dir/$command" "./cmd/$command"
+            metadata="$(go version -m "$install_dir/$command")"
+            grep -Fxq $'\tbuild\tvcs.revision='"$(git rev-parse HEAD)" <<<"$metadata"
+            grep -Fxq $'\tbuild\tvcs.modified=false' <<<"$metadata"
+            grep -Fxq $'\tbuild\tCGO_ENABLED=0' <<<"$metadata"
+          done
+      - name: Live disposable issuer and same-Run native model recovery
+        env:
+          ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp72_disposable?sslmode=disable
+          ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime72_disposable?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/acp-native-worker"
+          export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/same-issue-runtime-api"
+          export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN="$RUNNER_TEMP/same-issue-runtime.test"
+          export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI="$lab/temporal"
+          export ACP_DISPOSABLE_ISSUE_GOAL_API_BIN="$RUNNER_TEMP/same-issue-goal/bin/acp-goal-api"
+          export ACP_DISPOSABLE_ISSUE_GOAL_CLI_BIN="$RUNNER_TEMP/same-issue-goal/bin/acp-goal"
+          export ACP_DISPOSABLE_ISSUE_GOAL_ROLE_SQL="$PWD/deploy/dev/goal-db-role.sql"
+          export ACP_RECOVERY_PYTHON="$lab/venv/bin/python"
+          export ACP_RECOVERY_GATEWAY="$lab/agentgateway"
+          export ACP_RECOVERY_LLAMA_SERVER="$(cat "$lab/llama-server.path")"
+          export ACP_RECOVERY_WEIGHTS="$lab/model.gguf"
+          export ACP_RECOVERY_TEST_BIN="$RUNNER_TEMP/same-issue-acp.test"
+          test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
+          python3 -B experiments/agentgateway-standalone/prepare_same_issue_issuer.py issuer-fixture/scripts/test-real-oidc-admission.sh
+
+  data-agent-catalog-validator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Public offline validator only (not provider interoperability)
+        working-directory: experiments/agentgateway-standalone
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -B -m unittest -v \
+            test_data_agent_catalog.DataAgentCatalogTests.test_catalog_validator \
+            test_data_agent_catalog.DataAgentCatalogTests.test_plan_validator \
+            test_data_agent_catalog.DataAgentCatalogTests.test_plan_protocol_validator \
+            2>&1 | tee "$RUNNER_TEMP/catalog-validator.log"
+          for test in test_catalog_validator test_plan_validator test_plan_protocol_validator; do
+            grep -Fq "$test (test_data_agent_catalog.DataAgentCatalogTests.$test) ... ok" "$RUNNER_TEMP/catalog-validator.log"
+          done
+          echo '::notice::PROVIDER_CATALOG_PROTOCOL=EXTERNAL_GATE; public catalog/PLAN_ONLY validators only; separately verify exact provider/verifier pair in provider-owned CI before interoperability acceptance'

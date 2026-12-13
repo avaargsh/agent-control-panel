@@ -1,0 +1,104 @@
+name: G05 independent Head acceptance ledger (non-production)
+
+on:
+  pull_request:
+    paths:
+      - 'internal/postfault/**'
+      - 'cmd/acp-postfault-verify/**'
+      - 'migrations/head-acceptance/**'
+      - '.github/workflows/g05-head-acceptance-ledger.yml'
+      - '.github/workflows/go.yml'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  g05-head-acceptance-ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PGTEST_DSN: postgres://postgres:head-test-only@127.0.0.1:5432/postgres?sslmode=disable
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: head-test-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify immutable source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify toolchain, formatting and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = "go1.27.4"
+          go mod verify
+          dirty="$(gofmt -l internal/postfault cmd/acp-postfault-verify)"
+          if [ -n "$dirty" ]; then
+            printf '%s\n' "$dirty"
+            gofmt -d internal/postfault cmd/acp-postfault-verify
+            exit 1
+          fi
+      - name: Require exact signed acceptance checkpoint tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/g05-checkpoint.log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceRequiresExactIndependentCheckpoint$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint ' "$log"
+          for scenario in older_revision newer_unaccepted_revision same_revision_equivocation; do
+            grep -Fq -- "--- PASS: TestHeadAcceptanceRequiresExactIndependentCheckpoint/$scenario " "$log"
+          done
+      - name: Require independent CLI reader configuration boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/g05-cli-reader.log"
+          go test -race -count=1 -v -run '^TestPostfaultCLIIndependentReaderConfig$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestPostfaultCLIIndependentReaderConfig ' "$log"
+          grep -Fq 'ACP_G05_CLI_HEAD_READER_CONFIG_PASS: pinned TLS13 and CA, missing insecure or unsafe configuration denied' "$log"
+      - name: Require actual disposable PostgreSQL CAS and reader privilege denial
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/g05-ledger.log"
+          go test -race -count=1 -v -run '^TestHeadAcceptanceLedgerPostgresCASAndRevocation$' ./cmd/acp-postfault-verify | tee "$log"
+          grep -Fq -- '--- PASS: TestHeadAcceptanceLedgerPostgresCASAndRevocation ' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_CAS_PASS: independent connections, reopened checkpoint, revocation tombstone' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_READER_PASS: distinct LOGIN, write and TEMP denial, column grant drift, revoked read denial' "$log"
+          grep -Fq 'ACP_G05_HEAD_CONSUMER_RECHECK_PASS: stale preflight denied, source error and cancellation denied, concurrent revocation denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_LEDGER_RLS_DRIFT_PASS: hidden tombstone reproduced, stale checkpoint and recovery denied before source' "$log"
+          grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
+          grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
+      - name: Vet shared verifier and CLI
+        run: go vet ./internal/postfault ./cmd/acp-postfault-verify
+      - name: Exact-source candidate evidence only
+        run: |
+          printf 'G05_HEAD_LEDGER_EXACT_SOURCE=%s\n' "$(git rev-parse HEAD)"
+          printf 'G05_HEAD_LEDGER_CANDIDATE=PASS; DEPLOYED_ISSUER=NOT_TESTED; PRODUCTION_AUTHORIZATION=NOT_TESTED\n'

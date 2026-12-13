@@ -38,5 +38,6 @@ func Handler(ready *atomic.Bool) http.Handler {
 			APIVersion string `json:"api_version"`
 		}{Service: "agent-control-panel", APIVersion: "v1"})
 	})
+	get("/operations", operationsPage(ready))
 	return mux
 }

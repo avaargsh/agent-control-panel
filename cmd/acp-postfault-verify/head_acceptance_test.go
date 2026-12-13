@@ -272,3 +272,53 @@ func TestPostfaultCLIMandatorySignedHeadGateBeforeSourceOrRecoveryCheck(t *testi
 		t.Fatalf("genuine signed Head acceptance bypassed other release gates, or was wrongly rejected: %v", err)
 	}
 }
+
+func TestHeadAcceptanceRequiresExactIndependentCheckpoint(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	binding := headAcceptanceTestBinding()
+	keys := map[string]ed25519.PublicKey{"agentd": source}
+	current := headAcceptanceStatement{
+		Schema: headAcceptanceSchema, Binding: binding, Revision: 7,
+		AcceptedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute),
+	}
+	raw := signAcceptedHead(t, current, private)
+	checkpoint, err := postfault.VerifyHeadAcceptance(raw, binding, public, keys, now)
+	if err != nil || checkpoint.Revision != 7 || len(checkpoint.PayloadDigest) != 71 {
+		t.Fatalf("could not verify signed checkpoint: %v", err)
+	}
+	if err := postfault.VerifyHeadAcceptanceAtCheckpoint(raw, binding, public, keys, now, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*headAcceptanceStatement)
+	}{
+		{"older_revision", func(s *headAcceptanceStatement) { s.Revision-- }},
+		{"newer_unaccepted_revision", func(s *headAcceptanceStatement) { s.Revision++ }},
+		{"same_revision_equivocation", func(s *headAcceptanceStatement) { s.ExpiresAt = s.ExpiresAt.Add(time.Second) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := current
+			tc.change(&changed)
+			candidate := signAcceptedHead(t, changed, private)
+			// The candidate is still correctly signed and unexpired.
+			if _, err := postfault.VerifyHeadAcceptance(candidate, binding, public, keys, now); err != nil {
+				t.Fatalf("test candidate should pass signature-only preflight: %v", err)
+			}
+			if err := postfault.VerifyHeadAcceptanceAtCheckpoint(candidate, binding, public, keys, now, checkpoint); !errors.Is(err, errHeadAcceptance) {
+				t.Fatal("unaccepted signed revision or digest passed the exact checkpoint fence")
+			}
+		})
+	}
+	if err := postfault.VerifyHeadAcceptanceAtCheckpoint(raw, binding, public, keys, now, postfault.HeadAcceptanceCheckpoint{}); !errors.Is(err, errHeadAcceptance) {
+		t.Fatal("missing independent checkpoint was accepted")
+	}
+}

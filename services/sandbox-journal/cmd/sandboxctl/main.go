@@ -46,9 +46,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "INVALID_QUERY: specify tenant and lease-intent, command references, or both")
 		return 2
 	}
-	dsn := os.Getenv("SANDBOX_JOURNAL_READ_DSN")
-	if dsn == "" {
-		fmt.Fprintln(stderr, "READ_SOURCE_UNAVAILABLE: configure SANDBOX_JOURNAL_READ_DSN (separate sandbox DB)")
+	dsn, err := loadReadDSN()
+	if err != nil {
+		fmt.Fprintln(stderr, "READ_SOURCE_UNAVAILABLE:", err)
 		return 3
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)

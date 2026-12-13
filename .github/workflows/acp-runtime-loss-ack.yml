@@ -75,7 +75,157 @@ jobs:
         run: |
           go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
 
+
+  lifecycle-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out ACP PR integration head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          path: acp
+      - name: Check out immutable Runtime implementation reference
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/agent-runtime
+          ref: 0427c39d14482ff52595f1d25e10af9b872f7901
+          path: runtime-source
+          persist-credentials: false
+      - name: Verify exact Runtime source checkout
+        working-directory: runtime-source
+        run: test "$(git rev-parse HEAD)" = '0427c39d14482ff52595f1d25e10af9b872f7901'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Assert patched Go toolchain
+        run: |
+          test "$(go env GOVERSION)" = "go1.27.4"
+          go version
+      - name: Create two independent authoritative databases
+        env:
+          PGPASSWORD: agent-ci
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp_recovery'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime_recovery'
+      - name: Compile real Runtime mTLS API process
+        working-directory: runtime-source
+        run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
+      - name: Compile isolated read-only lifecycle fixture
+        working-directory: runtime-source
+        run: |
+          test "$(git rev-parse HEAD)" = '0427c39d14482ff52595f1d25e10af9b872f7901'
+          test "$(git -C ../acp rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p cmd/acp-lifecycle-ci-fixture
+          cp ../acp/internal/runtimeinspect/testdata/runtime_lifecycle_fixture.go cmd/acp-lifecycle-ci-fixture/main.go
+          go build -trimpath -o "$RUNNER_TEMP/acp-runtime-lifecycle-fixture" ./cmd/acp-lifecycle-ci-fixture
+      - name: Execute actual recovery and lifecycle read
+        working-directory: acp
+        env:
+          ACP_CROSS_SERVICE: '1'
+          ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp_recovery?sslmode=disable
+          ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime_recovery?sslmode=disable
+          ACP_RUNTIME_API_BIN: ${{ runner.temp }}/acp-runtime-api
+          ACP_LIFECYCLE_FIXTURE_BIN: ${{ runner.temp }}/acp-runtime-lifecycle-fixture
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect | tee "$RUNNER_TEMP/lifecycle-test.log"
+          grep -F 'ACP_RUNTIME_LIFECYCLE_READ_PASS:' "$RUNNER_TEMP/lifecycle-test.log"
+
+  same-run-model-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: acp
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/agent-runtime
+          ref: b5e2a7473189c7be5f27ccd6a17642c5b75e2459
+          path: runtime-source
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Compile exact Runtime API and existing-Run test binary
+        working-directory: runtime-source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'b5e2a7473189c7be5f27ccd6a17642c5b75e2459'
+          test "$(go env GOVERSION)" = 'go1.26.11'
+          go build -trimpath -o "$RUNNER_TEMP/same-run-runtime-api" ./cmd/acp-api
+          go test -race -c -o "$RUNNER_TEMP/same-run-runtime.test" ./internal/store/postgres
+      - name: Prepare pinned Temporal CLI and fresh independent databases
+        env:
+          PGPASSWORD: agent-ci
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/same-run-temporal"
+          mkdir -p "$lab"
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 --proto '=https' --proto-redir '=https' --output "$lab/temporal.tar.gz" 'https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz'
+          printf '%s  %s\n' '521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890' "$lab/temporal.tar.gz" | sha256sum --check --strict
+          tar -xzf "$lab/temporal.tar.gz" -C "$lab" temporal
+          test -x "$lab/temporal"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp72_disposable'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime72_disposable'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Same ACP Run mTLS recovery and Worker SIGKILL with synthetic HTTP
+        working-directory: acp
+        env:
+          ACP_CROSS_SERVICE: '1'
+          ACP_SAME_RUN_MODEL_FIXTURE: '1'
+          ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp72_disposable?sslmode=disable
+          ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime72_disposable?sslmode=disable
+          ACP_RUNTIME_API_BIN: ${{ runner.temp }}/same-run-runtime-api
+          ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN: ${{ runner.temp }}/same-run-runtime.test
+          ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI: ${{ runner.temp }}/same-run-temporal/temporal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = 'go1.27.4'
+          go test -race -count=1 -v -run '^TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture$' ./internal/runtimeinspect | tee "$RUNNER_TEMP/same-run-model.log"
+          grep -Fq -- '--- PASS: TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture ' "$RUNNER_TEMP/same-run-model.log"
+          grep -Fq 'ACP_SAME_RUN_MODEL_RECOVERY_PASS:' "$RUNNER_TEMP/same-run-model.log"
+          grep -Fq 'ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate' "$RUNNER_TEMP/same-run-model.log"
+
 # This gate proves two independent PG stores, real mTLS acceptance/Inspect,
 # process SIGKILL, lost 201/409 ACK and full-binding recovery against
 # the pinned Runtime candidate. It does not launch Temporal or verify a
 # deployed identity/policy authority. G01/G05 remain blocked.
+
+# The separate lifecycle job uses the exact candidate with a test-only,
+# loopback read-only fixture; it does not enable a deployed production route.

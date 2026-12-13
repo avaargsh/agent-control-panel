@@ -81,6 +81,17 @@ jobs:
           done
           printf 'POSTFAULT_SIGNED_CONTINUITY_CONTRACT=PASS; PHYSICAL_SANDBOX_AGENTD_EVIDENCE=NOT_VERIFIED\n'
 
+      - name: Require canonical signed Sandbox sentinel file references
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/postfault-sentinel-path.log"
+          go test -race -count=1 -v -run '^TestPostfaultSignedSentinelPathCanonical$' ./internal/postfault | tee "$log"
+          for scenario in dot_only leading_dot nested_dot duplicate_separator trailing_separator absolute parent_escape backslash empty canonical_hidden_file canonical_nested_file; do
+            grep -Fq -- "--- PASS: TestPostfaultSignedSentinelPathCanonical/$scenario " "$log" || { echo "missing sentinel path contract case: $scenario" >&2; exit 1; }
+          done
+          printf 'POSTFAULT_SIGNED_SENTINEL_PATH_CONTRACT=PASS; PHYSICAL_SANDBOX_EVIDENCE=NOT_VERIFIED\n'
+
       - name: Compile and run real local process SIGKILL, UNKNOWN and negative matrix
         shell: bash
         run: |
