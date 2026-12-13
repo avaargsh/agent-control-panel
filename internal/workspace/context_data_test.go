@@ -39,9 +39,9 @@ func TestProjectContextDataRejectsUnboundInput(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, tenant, workspace, digest, path string
-		revision int64
-		assets []Asset
-		content []byte
+		revision                              int64
+		assets                                []Asset
+		content                               []byte
 	}{
 		{"invalid tenant", "", "workspace-1", digest, a.Path, 7, assets, raw},
 		{"invalid workspace", "tenant-1", "../foreign", digest, a.Path, 7, assets, raw},
@@ -50,7 +50,7 @@ func TestProjectContextDataRejectsUnboundInput(t *testing.T) {
 		{"missing path", "tenant-1", "workspace-1", digest, "foreign.txt", 7, assets, raw},
 		{"tampered bytes", "tenant-1", "workspace-1", digest, a.Path, 7, assets, []byte("synthetic DATA")},
 		{"wrong size", "tenant-1", "workspace-1", digest, a.Path, 7, assets, []byte("x")},
-		{"duplicate path", "tenant-1", "workspace-1", digest, a.Path, 7, []Asset{a,a}, raw},
+		{"duplicate path", "tenant-1", "workspace-1", digest, a.Path, 7, []Asset{a, a}, raw},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ProjectContextData(tc.tenant, tc.workspace, tc.revision, tc.digest, tc.assets, tc.path, tc.content)
