@@ -239,8 +239,16 @@ func TestVerifyAuthoritySchemaRequiresLatestAdmissionMigration(t *testing.T) {
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
+	var receiptRole string
 	defer func() {
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+		if receiptRole != "" {
+			if _, err := admin.Exec(context.Background(), "DROP ROLE "+receiptRole); err != nil {
+				t.Error(err)
+			}
+		}
 	}()
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -258,17 +266,56 @@ func TestVerifyAuthoritySchemaRequiresLatestAdmissionMigration(t *testing.T) {
 	if err := verifyAuthoritySchema(ctx, pool); err != nil {
 		t.Fatalf("fully migrated ACP authority schema rejected: %v", err)
 	}
+	// Test the non-owner verifier independently of the producer/consumer
+	// process acceptance. A role without ledger access must initially fail.
+	role := fmt.Sprintf("test_goal_receipt_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" NOLOGIN NOINHERIT"); err != nil {
+		t.Fatal(err)
+	}
+	receiptRole = role
+	if _, err := pool.Exec(ctx, "GRANT USAGE ON SCHEMA "+schema+" TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	restrictedConfig := cfg.Copy()
+	restrictedConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	restricted, err := pgxpool.NewWithConfig(ctx, restrictedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restricted.Close()
+	if err := verifyAuthoritySchema(ctx, restricted); err == nil {
+		t.Fatal("non-owner without migration receipt was accepted")
+	}
+	if _, err := pool.Exec(ctx, "CREATE VIEW goal_migration_receipt AS SELECT version,name,checksum FROM schema_migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "GRANT SELECT ON goal_migration_receipt TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAuthoritySchema(ctx, restricted); err != nil {
+		t.Fatalf("owner-bound migration receipt rejected: %v", err)
+	}
+	if err := runpg.Migrate(ctx, pool); err != nil {
+		t.Fatalf("read-only receipt broke owner migration verification: %v", err)
+	}
 	if _, err := pool.Exec(ctx, "UPDATE schema_migrations SET checksum=repeat('0',64) WHERE version=12"); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyAuthoritySchema(ctx, pool); err == nil {
-		t.Fatal("schema with a modified migration checksum was accepted")
+	for _, reader := range []*pgxpool.Pool{pool, restricted} {
+		if err := verifyAuthoritySchema(ctx, reader); err == nil {
+			t.Fatal("schema with a modified migration checksum was accepted")
+		}
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM schema_migrations WHERE version=12"); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyAuthoritySchema(ctx, pool); err == nil {
-		t.Fatal("schema missing admission-origin migration was accepted")
+	for _, reader := range []*pgxpool.Pool{pool, restricted} {
+		if err := verifyAuthoritySchema(ctx, reader); err == nil {
+			t.Fatal("schema missing admission-origin migration was accepted")
+		}
 	}
 }
 

@@ -14,7 +14,17 @@ The separate database is not a production permit ledger; the module doesn't auth
 bash services/sandbox-journal/scripts/demo.sh
 ```
 
-The script starts a disposable PostgreSQL 16 container bound **only to 127.0.0.1:55439**, applies Sandbox-only SQL migrations, creates a separate **SELECT-only demo reader**, inserts synthetic pre-Permit fixtures and runs the real `sandboxctl inspect` against that database. It confirms the demo reader cannot UPDATE a lease row, asserts that dispatch, retry, business success and resource release are all denied or unverified, and also confirms a missing lease fails closed. It prints JSON + text and **automatically stops the container and deletes its database** even on error. To avoid a local port conflict, set `SANDBOX_DEMO_PORT=55539`.
+The script starts a disposable PostgreSQL 16 container bound **only to 127.0.0.1:55439**, applies Sandbox-only SQL migrations, creates a separate **SELECT-only demo reader**, inserts synthetic pre-Permit fixtures and runs the real `sandboxctl inspect` in its non-root, read-only OCI container against that database. It confirms the demo reader cannot UPDATE a lease row, asserts that dispatch, retry, business success and resource release are all denied or unverified, and also confirms a missing lease fails closed. The demo checks the container configuration (CPU 0.5, memory 128 MiB, 64 PIDs, all capabilities dropped, no-new-privileges, read-only secret mount and internal DB network), and rejects conflicting credential sources. These are configuration and real read-path checks, not kernel resource stress tests. It prints JSON + text and **automatically stops the containers and deletes the database and temporary credential file** even on error. To avoid a local port conflict, set `SANDBOX_DEMO_PORT=55539`.
+
+A separate fixed synthetic OCI acceptance uses the same CI job and trusted Linux cgroup-v2 Docker target:
+
+```bash
+bash services/sandbox-journal/scripts/verify-oci-isolation.sh
+```
+
+It builds a temporary static canary image, checks the live kernel UID mapping, capabilities, no-new-privileges, seccomp, mount and network namespace profile and cgroup limits, then observes a kernel CPU throttle counter increase, a PID limit rejection (bounded child processes) and Docker-reported cgroup OOM termination of a bounded memory workload. All inputs are synthetic; no database credentials, provider, external network, Permit or arbitrary command are passed into these containers. Setup refusal or any failed observation is nonzero, not a fallback. A successful run is a disposable target's fixed-workload enforcement result, not production workload isolation, independently provisioned service identity or resource release authority.
+
+The same disposable OCI acceptance also exercises controller SIGKILL recovery. It durably writes the full original container identity before start and an exact live-incarnation receipt before crashing the attached Docker client. The daemon-owned init and detached child must survive client death; a new recovery process validates the bounded private receipt, engine, exact full object ID, image, scope label, restart policy and original start identity before signaling. It observes real wait exit 137, crashes again before removal, then a fresh process reuses the exact stopped incarnation (no second kill), performs non-force removal, and independently observes both original processes exit via live-acquired pidfds. Tampered receipts, a different live incarnation and a same-name replacement must fail closed. This checks synthetic fixture recovery without an actual Guard Permit or release authorization; it does not implement a production Sandbox provider.
 
 This demo uses a fixed public test password. Never use it with production data or expose the port outside loopback. The demo is deliberately **read-only at the CLI layer**; it does not provision a Sandbox, execute AgentD, issue Guard Permit or prove provider recovery. See PR #84 for scope and CI evidence.
 
@@ -111,7 +121,27 @@ go run ./cmd/sandboxctl inspect --tenant tenant-a --sandbox-uid sandbox-uid-1 --
 
 To view *both* records, supply `--lease-intent`, `--sandbox-uid` and `--command-id`. Their tenant, canonical Run and Runtime Attempt must match. If any source is missing/unreadable/mismatched, the CLI exits nonzero and never claims a positive conclusion. `WAITING_FOR_PERMIT` and `PERMIT_UNAVAILABLE` mean `HOLD`; `CANCELLED_BEFORE_PROVISION` means `STOP_NO_PROVIDER_ACTION`, **not** confirmed RELEASED. All output has `can_dispatch=false`, `can_retry=false`, `can_declare_success=false`, `can_declare_released=false`, and `source=UNATTESTED_DB_SNAPSHOT`. Credentials and request digests are not printed.
 
-The [isolated CI workflow](../../.github/workflows/sandbox-journal.yml) seeds a synthetic pre-Permit record and denied command into PostgreSQL 16, executes the real CLI in read-only mode and checks JSON/text safety fields. It does not inspect a live SandboxProvider or claim a production command worked. `SANDBOX_JOURNAL_READ_DSN` is read from the environment, **not** from command arguments, to avoid placing secrets into process argument lists.
+The [isolated CI workflow](../../.github/workflows/sandbox-journal.yml) seeds a synthetic pre-Permit record and denied command into PostgreSQL 16, executes the real CLI in read-only mode and checks JSON/text safety fields. It does not inspect a live SandboxProvider or claim a production command worked. Credentials are provided using exactly one of `SANDBOX_JOURNAL_READ_DSN` (legacy environment alternative) or `SANDBOX_JOURNAL_READ_DSN_FILE` (absolute path to a trusted, regular, readable file, at most 16 KiB, one nonempty DSN line). Both configured, missing, invalid, or unreadable sources fail closed without printing the credential or file path. Do not put a credential in arguments, image layers, or the build context.
+
+### Containerized read-only inspection
+
+Build the operator image from this module:
+
+```bash
+docker build -t sandboxctl:local services/sandbox-journal
+```
+
+The final image contains the static CLI and system CA bundle, runs as UID/GID 65532, and has no shell. Use the existing disposable Compose demo to exercise the complete image and database reader. For an independently provisioned database, mount a trusted secret file readable by the container UID, configure its absolute in-container path, and connect only to the intended DB network. Use a dedicated SELECT-only tenant-scoped PostgreSQL LOGIN and TLS appropriate for the deployment. For example, with an already-provisioned internal Docker network and secret file:
+
+```bash
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --cpus 0.5 --memory 128m --pids-limit 64 --network sandbox-reader-db \
+  --mount type=bind,src=/secure/sandbox-reader-dsn,dst=/run/secrets/sandbox_reader,readonly \
+  -e SANDBOX_JOURNAL_READ_DSN_FILE=/run/secrets/sandbox_reader \
+  sandboxctl:local inspect --tenant tenant-a --lease-intent sandbox-intent-1 --format json
+```
+
+The image and deployment profile package a **read-only operator inspector**, not a Sandbox provider or untrusted workload runner. The profile is a candidate pending actual OCI target acceptance; configured limits are not evidence of production cgroup enforcement. No Permit, execution, retry or release authority is granted.
 
 ## Sandbox inspector PostgreSQL role gate (2026-11-22)
 

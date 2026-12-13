@@ -149,7 +149,16 @@ func TestCatalogGoalHTTPRealTLSIntrospectionAndPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	repository := runpg.New(pool)
+	goalPool := pool
+	if os.Getenv("ACP_GOAL_DB_ROLE_TEST") == "1" {
+		roleDSN := previewGoalRoleDSN(t, ctx, dsn, schema)
+		goalPool, err = pgxpool.New(ctx, roleDSN)
+		if err != nil {
+			t.Fatal("restricted Goal role connection failed")
+		}
+		defer goalPool.Close()
+	}
+	repository := runpg.New(goalPool)
 	factory, err := NewCatalogGoalServiceFactory(repository, auth)
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +278,12 @@ func TestCatalogGoalHTTPRealTLSIntrospectionAndPostgres(t *testing.T) {
 		}
 	}
 	assertCounts()
+	if goalPool != pool {
+		assertPreviewGoalRoleDenials(t, ctx, goalPool, pool)
+		if err := runpg.Migrate(ctx, pool); err != nil {
+			t.Fatalf("owner migration re-verification after role provisioning failed: %v", err)
+		}
+	}
 	raw, err := repository.GetExecutionInput(ctx, "tenant-a", id)
 	if err != nil || len(raw) == 0 {
 		t.Fatalf("canonical input missing from authoritative store: %v", err)

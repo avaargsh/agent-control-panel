@@ -249,8 +249,32 @@ func verifyAuthoritySchema(ctx context.Context, pool *pgxpool.Pool) error {
 			expectedMigrations = append(expectedMigrations, entry.Name())
 		}
 	}
+	// Full migration verification deliberately rejects every non-owner grant
+	// on schema_migrations. A non-owner Goal role must use the read-only
+	// receipt view created and owned by the same migration owner in the
+	// same schema. Never fall back to an inaccessible or shadow ledger.
+	ledger := "schema_migrations"
+	var ownsLedger, receiptBound bool
+	if err := pool.QueryRow(ctx, `SELECT
+		l.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user),
+		EXISTS (SELECT 1 FROM pg_class v
+			WHERE v.oid=to_regclass('goal_migration_receipt') AND v.relkind='v'
+			  AND v.relowner=l.relowner AND v.relnamespace=l.relnamespace
+			  AND EXISTS (SELECT 1 FROM pg_rewrite r
+				JOIN pg_depend d ON d.objid=r.oid AND d.classid='pg_rewrite'::regclass
+				WHERE r.ev_class=v.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=l.oid))
+		FROM pg_class l WHERE l.oid=to_regclass('schema_migrations')
+		  AND l.relkind='r' AND l.relnamespace=current_schema()::regnamespace`).Scan(&ownsLedger, &receiptBound); err != nil {
+		return errors.New("ACP authority migration ledger unavailable")
+	}
+	if !ownsLedger {
+		if !receiptBound {
+			return errors.New("ACP authority migration receipt unavailable")
+		}
+		ledger = "goal_migration_receipt"
+	}
 	var appliedCount int64
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&appliedCount); err != nil ||
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+ledger).Scan(&appliedCount); err != nil ||
 		appliedCount != int64(len(expectedMigrations)) || len(expectedMigrations) == 0 {
 		return errors.New("ACP authority schema migration incomplete")
 	}
@@ -270,7 +294,7 @@ func verifyAuthoritySchema(ctx context.Context, pool *pgxpool.Pool) error {
 		sum := sha256.Sum256(sql)
 		expectedChecksum := hex.EncodeToString(sum[:])
 		var actualChecksum string
-		if err := pool.QueryRow(ctx, "SELECT checksum FROM schema_migrations WHERE version=$1 AND name=$2", version, name).Scan(&actualChecksum); err != nil ||
+		if err := pool.QueryRow(ctx, "SELECT checksum FROM "+ledger+" WHERE version=$1 AND name=$2", version, name).Scan(&actualChecksum); err != nil ||
 			actualChecksum != expectedChecksum {
 			return errors.New("ACP authority schema migration checksum mismatch")
 		}

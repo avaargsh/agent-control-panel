@@ -23,10 +23,15 @@ The operations HTTP service exposes read-only endpoints. Its readiness check cov
 
 ## Local
 
+From the repository root, run the test suite, then start the operations process. `go run` stays in the foreground, so query it from another terminal:
+
 ```sh
 go test -race ./...
 go run ./cmd/agent-control-panel
-curl http://127.0.0.1:8080/api/v1/meta
 ```
 
-`LISTEN_ADDR` defaults to loopback. For containers choose `LISTEN_ADDR=:8080` behind authenticated ingress/network policy.
+```sh
+curl --fail --show-error --silent http://127.0.0.1:8080/api/v1/meta
+```
+
+The metadata response is a JSON object with `service` equal to `agent-control-panel` and `api_version` equal to `v1`. `LISTEN_ADDR` defaults to `127.0.0.1:8080`. For containers choose `LISTEN_ADDR=:8080` behind authenticated ingress/network policy. Stop the process with Ctrl-C.

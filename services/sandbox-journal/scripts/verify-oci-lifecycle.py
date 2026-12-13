@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Fixed disposable OCI recovery fixture; NOT a provider or Permit/release authority."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+ID = re.compile(r"[0-9a-f]{64}\Z")
+NONCE = re.compile(r"[0-9a-f]{32}\Z")
+FIXTURE = "acp.synthetic-oci-lifecycle.v1"
+
+
+class Hold(RuntimeError):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Hold(reason)
+
+
+def docker(*args):
+    try:
+        result = subprocess.run(["docker", *args], check=True, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        raise Hold("Docker operation unverified: " + args[0]) from exc
+    return result.stdout.strip()
+
+
+def local_engine():
+    # Never run the fixture against an SSH/TCP target, even if a context is set.
+    override = os.environ.get("DOCKER_HOST", "")
+    require(not override or override.startswith("unix://"), "nonlocal Docker override")
+    endpoint = docker("context", "inspect", docker("context", "show"),
+                      "--format", "{{.Endpoints.docker.Host}}")
+    require(endpoint.startswith("unix://"), "nonlocal Docker context")
+    value = docker("info", "--format", "{{.ID}}")
+    require(bool(value) and len(value) < 128 and value != "<no value>", "daemon identity")
+    return value
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def publish(path, obj):
+    raw = canonical(obj)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return digest(raw)
+
+
+def read_record(path, expected):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= 4096,
+                "private recovery record required")
+        raw = f.read(4097)
+    require(len(raw) <= 4096 and digest(raw) == expected, "record digest mismatch")
+    data = json.loads(raw)
+    require(canonical(data) == raw, "noncanonical recovery record")
+    return data
+
+
+def scope(nonce):
+    require(bool(NONCE.fullmatch(nonce)), "fixture nonce")
+    return {"schema": FIXTURE, "tenant": "synthetic-tenant", "run": "run-" + nonce,
+            "runtime_attempt": "attempt-" + nonce, "sandbox": "sandbox-" + nonce,
+            "command": "command-" + nonce, "synthetic_permit": "fixture-only-" + nonce}
+
+
+def inspect(cid):
+    require(bool(ID.fullmatch(cid)), "full immutable container ID required")
+    data = json.loads(docker("container", "inspect", cid))
+    require(isinstance(data, list) and len(data) == 1 and data[0]["Id"] == cid,
+            "original container identity mismatch")
+    return data[0]
+
+
+def validate_binding(b, live):
+    require(set(b) == {"scope", "nonce", "engine", "image", "id"}, "binding shape")
+    require(b["scope"] == scope(b["nonce"]) and b["engine"] == local_engine(),
+            "scope or engine mismatch")
+    require(bool(ID.fullmatch(b["id"])) and b["image"].startswith("sha256:")
+            and bool(ID.fullmatch(b["image"][7:])), "binding identity")
+    labels = live["Config"]["Labels"] or {}
+    require(live["Id"] == b["id"] and live["Image"] == b["image"]
+            and live["Name"] == "/acp-sandbox-oci-life-" + b["nonce"]
+            and labels.get("acp.oci.fixture") == FIXTURE
+            and labels.get("acp.oci.binding") == digest(canonical(b["scope"]))
+            and live["HostConfig"]["RestartPolicy"]["Name"] == "no"
+            and live["RestartCount"] == 0, "original object binding mismatch")
+
+
+def live_state(b, original):
+    live = inspect(b["id"])
+    validate_binding(b, live)
+    s = live["State"]
+    require(s["Running"] and not s["Paused"] and not s["Restarting"]
+            and s["Pid"] > 0 and s["StartedAt"] == original["started_at"]
+            and s["Pid"] == original["pid"], "original active incarnation unverified")
+    return live
+
+
+def present(cid):
+    return cid in docker("container", "ls", "--all", "--no-trunc", "--filter",
+                         "id=" + cid, "--format", "{{.ID}}").splitlines()
+
+
+def terminal_state(b, original):
+    terminal = inspect(b["id"])
+    validate_binding(b, terminal)
+    s = terminal["State"]
+    require(not s["Running"] and not s["Paused"] and not s["Restarting"]
+            and s["Pid"] == 0 and s["ExitCode"] == 137 and not s["OOMKilled"]
+            and s["StartedAt"] == original["started_at"] and not s["FinishedAt"].startswith("0001-"),
+            "terminal incarnation unverified")
+
+
+def recover(path, expected, pause_after_wait=False):
+    record = read_record(path, expected)
+    require(set(record) == {"binding", "started_at", "pid"}, "running receipt shape")
+    b = record["binding"]
+    # A live source lookup must succeed and match the exact durable identity.
+    # Never adopt a name match, missing object, stale start timestamp or label.
+    current = inspect(b["id"])
+    validate_binding(b, current)
+    if current["State"]["Running"]:
+        live_state(b, record)
+        docker("container", "kill", "--signal", "KILL", b["id"])
+        require(docker("container", "wait", b["id"]) == "137", "wait exit unverified")
+        terminal_state(b, record)
+        if pause_after_wait:
+            # Actual fault injection before removing the stopped object.
+            print("OCI_ORIGINAL_WAIT_CONFIRMED_BEFORE_REMOVE", flush=True)
+            time.sleep(45)
+            raise Hold("parent did not crash recovery process")
+    else:
+        require(not pause_after_wait, "expected live original for first recovery")
+        terminal_state(b, record)
+        require(docker("container", "wait", b["id"]) == "137", "replayed wait unverified")
+        print("OCI_RECOVERY_REUSED_ORIGINAL_TERMINAL", flush=True)
+    # Non-force removal only after exact terminal readback.
+    require(docker("container", "rm", b["id"]) == b["id"], "remove response unverified")
+    require(local_engine() == b["engine"] and not present(b["id"]), "original object still present")
+    print("OCI_ORIGINAL_WAIT_AND_REMOVE_PASS", flush=True)
+
+
+def recovery_process(path, expected, success):
+    result = subprocess.run([sys.executable, "-I", "-B", __file__, "--recover",
+                             str(path), expected], text=True, capture_output=True, timeout=45)
+    if success:
+        require(result.returncode == 0 and result.stdout.splitlines() == [
+                    "OCI_RECOVERY_REUSED_ORIGINAL_TERMINAL", "OCI_ORIGINAL_WAIT_AND_REMOVE_PASS"],
+                "independent recovery failed: " + result.stderr[-300:])
+        print(result.stdout.strip(), flush=True)
+    else:
+        require(result.returncode == 1 and result.stderr.startswith("OCI_LIFECYCLE_HOLD:")
+                and "_PASS" not in result.stdout, "negative recovery accepted")
+
+
+def run(image, directory, flags):
+    parent = Path(directory)
+    require(parent.is_absolute() and parent.is_dir()
+            and stat.S_IMODE(parent.stat().st_mode) == 0o700, "private fixture directory")
+    work = parent / "lifecycle"
+    work.mkdir(mode=0o700)
+    nonce = uuid.uuid4().hex
+    name = "acp-sandbox-oci-life-" + nonce
+    engine = local_engine()
+    image_id = docker("image", "inspect", image, "--format", "{{.Id}}")
+    require(image_id.startswith("sha256:") and bool(ID.fullmatch(image_id[7:])), "fixture image ID")
+    identity = scope(nonce)
+    owned = []
+    fds = []
+    controller = None
+
+    def create(binding):
+        cid = docker("container", "create", *flags, "--name", name, "--restart=no",
+                     "--cpus=0.25", "--label", "acp.oci.fixture=" + FIXTURE,
+                     "--label", "acp.oci.binding=" + digest(canonical(binding)),
+                     image_id, "lifecycle")
+        require(bool(ID.fullmatch(cid)), "create did not return full ID")
+        owned.append(cid)
+        return cid
+
+    try:
+        cid = create(identity)
+        b = {"scope": identity, "nonce": nonce, "engine": engine, "image": image_id, "id": cid}
+        validate_binding(b, inspect(cid))
+        # Persist original object ID BEFORE attempting its start.
+        binding_hash = publish(work / "binding.json", b)
+        require(read_record(work / "binding.json", binding_hash) == b, "binding replay")
+        with open(work / "controller.log", "wb") as output:
+            controller = subprocess.Popen(["docker", "container", "start", "--attach", cid],
+                                          stdout=output, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if "OCI_LIFECYCLE_READY" in (work / "controller.log").read_text().splitlines():
+                break
+            require(controller.poll() is None, "controller exited before readiness")
+            time.sleep(.05)
+        else:
+            raise Hold("lifecycle readiness timeout")
+        require("OCI_KERNEL_PROFILE_PASS" in (work / "controller.log").read_text().splitlines(),
+                "actual kernel profile missing")
+        live = inspect(cid)
+        validate_binding(b, live)
+        s = live["State"]
+        original = {"binding": b, "started_at": s["StartedAt"], "pid": s["Pid"]}
+        live_state(b, original)
+        expected = publish(work / "running.json", original)
+        pids = docker("container", "top", cid, "-eo", "pid").splitlines()[1:]
+        pids = {int(p.strip()) for p in pids}
+        require(len(pids) == 2 and original["pid"] in pids, "original init and detached child required")
+        poll = select.poll()
+        for pid in pids:
+            fd = os.pidfd_open(pid)
+            fds.append(fd)
+            poll.register(fd, select.POLLIN)
+        require(not poll.poll(0), "process already exited")
+        # Real abrupt loss of the attached Docker controller, NOT a stop.
+        controller.kill()
+        require(controller.wait(timeout=5) == -signal.SIGKILL, "controller not SIGKILLed")
+        live_state(b, original)
+        require(not poll.poll(0), "daemon-owned workload did not survive controller loss")
+        print("OCI_CONTROLLER_SIGKILL_WORKLOAD_SURVIVES", flush=True)
+
+        tampered = {**original, "pid": original["pid"] + 1}
+        wrong = work / "tampered.json"
+        wrong_hash = publish(wrong, tampered)
+        recovery_process(wrong, expected, False)  # bytes do not match pinned receipt
+        recovery_process(wrong, wrong_hash, False)  # even valid bytes, wrong actual incarnation
+        live_state(b, original)
+        require(not poll.poll(0), "negative recovery touched original")
+        print("OCI_TAMPERED_AND_WRONG_INCARNATION_DENIED", flush=True)
+
+        # Kill a different recovery process after daemon wait, before removal.
+        log = work / "recovery.log"
+        with open(log, "wb") as output:
+            stopping = subprocess.Popen([sys.executable, "-I", "-B", __file__, "--stop-and-pause",
+                                         str(work / "running.json"), expected],
+                                        stdout=output, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if "OCI_ORIGINAL_WAIT_CONFIRMED_BEFORE_REMOVE" in log.read_text().splitlines():
+                    break
+                require(stopping.poll() is None, "first recovery exited: " + log.read_text()[-300:])
+                time.sleep(.05)
+            else:
+                raise Hold("original wait readiness timeout")
+            stopping.kill()
+            require(stopping.wait(timeout=5) == -signal.SIGKILL, "recovery not SIGKILLed")
+            terminal_state(b, original)
+            print("OCI_RECOVERY_SIGKILL_AFTER_WAIT_BEFORE_REMOVE", flush=True)
+        finally:
+            if stopping.poll() is None:
+                stopping.kill()
+                stopping.wait(timeout=5)
+
+        recovery_process(work / "running.json", expected, True)
+        deadline = time.monotonic() + 10
+        exited = set()
+        while time.monotonic() < deadline and len(exited) < len(fds):
+            for fd, events in poll.poll(100):
+                require(bool(events & select.POLLIN), "pidfd exit unverified")
+                exited.add(fd)
+                poll.unregister(fd)
+        require(exited == set(fds), "init/descendant not terminated")
+        print("OCI_ORIGINAL_AND_DETACHED_PIDFD_EXIT_PASS", flush=True)
+
+        # An object with the same name is not the original incarnation.
+        replacement = create(scope(uuid.uuid4().hex))
+        require(replacement != cid and not present(cid), "replacement identity")
+        recovery_process(work / "running.json", expected, False)
+        require(inspect(replacement)["State"]["Status"] == "created", "replacement was touched")
+        print("OCI_SAME_NAME_REPLACEMENT_DENIED", flush=True)
+    finally:
+        if controller is not None and controller.poll() is None:
+            controller.kill()
+            controller.wait(timeout=5)
+        for fd in fds:
+            os.close(fd)
+        # Failure-only harness cleanup of exact IDs returned by its own create.
+        for cid in owned:
+            if present(cid):
+                docker("container", "rm", "-f", cid)
+    print("SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority", flush=True)
+
+
+def main():
+    try:
+        if len(sys.argv) == 4 and sys.argv[1] in {"--recover", "--stop-and-pause"}:
+            recover(Path(sys.argv[2]), sys.argv[3], sys.argv[1] == "--stop-and-pause")
+        elif len(sys.argv) > 4 and sys.argv[3] == "--":
+            run(sys.argv[1], sys.argv[2], sys.argv[4:])
+        else:
+            raise Hold("fixed fixture mode required")
+    except (Hold, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print("OCI_LIFECYCLE_HOLD: " + str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

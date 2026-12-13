@@ -25,12 +25,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/avaargsh/agent-control-panel/internal/postfault"
 	"github.com/avaargsh/agent-control-panel/services/sandbox-journal/agentd"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,11 +46,31 @@ func testSourceDB(t *testing.T) *pgxpool.Pool {
 		t.Skip("requires disposable PostgreSQL 16 with AgentD source SHA pinned in go.work")
 	}
 	ctx := context.Background()
-	db, err := pgxpool.New(ctx, dsn)
+	// The 0017 migration revokes PUBLIC TEMP database-wide. Never apply
+	// this destructive fixture to a shared or nonlocal database.
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("invalid disposable source DSN")
+	}
+	if cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Database != "agentd_cross_module" ||
+		cfg.ConnConfig.User != "sandbox_ci" {
+		t.Fatal("requires the dedicated loopback AgentD cross-module database and owner")
+	}
+	for _, fallback := range cfg.ConnConfig.Fallbacks {
+		if fallback.Host != "127.0.0.1" {
+			t.Fatal("nonlocal source DSN fallback")
+		}
+	}
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	var database, login string
+	if err := db.QueryRow(ctx, "SELECT current_database(), session_user").Scan(&database, &login); err != nil ||
+		database != "agentd_cross_module" || login != "sandbox_ci" {
+		t.Fatal("connected source database or owner does not match disposable fixture")
+	}
 	migrationRoot := os.Getenv("PINNED_AGENTD_MIGRATION_DIR")
 	if migrationRoot == "" {
 		t.Fatal("missing pinned AgentD source migration directory")
@@ -63,6 +85,7 @@ func testSourceDB(t *testing.T) *pgxpool.Pool {
 		"0014_agentd_inspect_events.sql",
 		"0015_agentd_evidence_reader_rls.sql",
 		"0016_agentd_reader_login_oid_fence.sql",
+		"0017_agentd_reader_database_temp_fence.sql",
 	} {
 		raw, err := os.ReadFile(filepath.Join(migrationRoot, migration))
 		if err != nil {
@@ -131,6 +154,17 @@ func newTenantEvidenceReader(t *testing.T, owner *pgxpool.Pool, tenant string) *
 	if err := reader.QueryRow(ctx, "SELECT session_user").Scan(&identity); err != nil || identity != role {
 		t.Fatalf("evidence query did not use distinct authenticated LOGIN: %q %v", identity, err)
 	}
+	// The evidence reader must not create TEMP objects that shadow trusted
+	// source objects. Exercise the actual database privilege, not just role metadata.
+	if _, err := reader.Exec(ctx, "CREATE TEMP TABLE acp_g05_temp_probe (id integer)"); err == nil {
+		t.Fatal("AgentD evidence reader unexpectedly created a TEMP table")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("TEMP creation did not fail with insufficient privilege: %v", err)
+		}
+	}
+	t.Log("ACP_AGENTD_SOURCE_TEMP_FENCE_PASS: independent LOGIN cannot create TEMP objects")
 	return reader
 }
 
@@ -449,23 +483,71 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 	beforeObservation := time.Now().UTC()
 	faultAt := time.Now().UTC()
 
-	// Pinned Head is deliberately maintained OUTSIDE the candidate source
-	// database/HTTP response. It is still a TEST callback, not a deployed
-	// ACP Head authority.
+	// Use the real independently controlled local floor/CAS implementation
+	// rather than a mutable in-memory Head callback. The signing authority
+	// remains a disposable TEST issuer, not a deployed ACP/Guard publisher.
 	pinned := agentd.InspectHead{
 		InspectCount:   before.Event.InspectCount,
 		JournalVersion: before.Event.JournalVersion,
 		Digest:         before.Digest,
 	}
-	readHead := func(_ context.Context, ref agentd.Ref) (agentd.InspectHead, error) {
-		if ref != original {
-			return agentd.InspectHead{}, errors.New("foreign original source attempt")
+	authorityPub, authorityPrivate := sourcePublicPrivate(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := agentd.OpenPinnedHeadStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	type grantPair struct {
+		raw []byte
+		sig []byte
+	}
+	var grant atomic.Pointer[grantPair]
+	mint := func(head agentd.InspectHead) *grantPair {
+		t.Helper()
+		now := time.Now().UTC()
+		raw, err := json.Marshal(struct {
+			Schema    string             `json:"schema"`
+			Ref       agentd.Ref         `json:"ref"`
+			Head      agentd.InspectHead `json:"head"`
+			IssuedAt  string             `json:"issued_at"`
+			ExpiresAt string             `json:"expires_at"`
+		}{
+			Schema: "acp.agentd-pinned-head-grant/v1", Ref: original, Head: head,
+			IssuedAt:  now.Add(-time.Second).Format(time.RFC3339Nano),
+			ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano),
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return pinned, nil
+		return &grantPair{raw: raw, sig: ed25519.Sign(authorityPrivate, append([]byte("acp.agentd-pinned-head-grant/v1\x00"), raw...))}
+	}
+	initialGrant := mint(pinned)
+	grant.Store(initialGrant)
+	if err := store.Enroll(original, pinned); err != nil {
+		t.Fatal(err)
+	}
+	readHead, err := agentd.NewAcceptedHeadLookup(store, authorityPub, sourcePub,
+		func(ctx context.Context, ref agentd.Ref) ([]byte, []byte, error) {
+			current := grant.Load()
+			if ref != original || current == nil || ctx.Err() != nil {
+				return nil, nil, agentd.ErrUnverified
+			}
+			return current.raw, current.sig, nil
+		}, time.Now)
+	if err != nil {
+		t.Fatal(err)
 	}
 	ca := realTestCA(t)
-	srv := httptest.NewUnstartedServer(agentd.NewReadOnlyEvidenceHandler(
-		reader, sourcePub, "sandbox.test", readHead))
+	var sourceReads atomic.Int64
+	handler := agentd.NewReadOnlyEvidenceHandler(reader, sourcePub, "sandbox.test", readHead)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceReads.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
 	srv.TLS = &tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, true, "spiffe://sandbox.test/role/agentd-evidence-server")},
 		ClientAuth:   tls.RequireAndVerifyClientCert, ClientCAs: ca.roots,
@@ -479,6 +561,9 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		RootCAs:      ca.roots,
 		Certificates: []tls.Certificate{ca.issue(t, false, clientScope)},
 		MinVersion:   tls.VersionTLS13,
+		// The CLI requires an explicit independently configured server name.
+		// The disposable server leaf is issued for this loopback IP SAN.
+		ServerName: "127.0.0.1",
 	}
 	httpClient := &http.Client{
 		Transport: &http.Transport{TLSClientConfig: credentials.Clone(), Proxy: nil},
@@ -528,6 +613,20 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		t.Fatalf("foreign Tenant/Run gained source evidence: HTTP %d readErr=%v", denied.StatusCode, readErr)
 	}
 
+	assertHeadDenied := func() {
+		t.Helper()
+		resp, err := httpClient.Post(srv.URL+agentd.EvidenceReadPath,
+			"application/json", bytes.NewReader(sourceRequest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if err != nil || resp.StatusCode != http.StatusServiceUnavailable ||
+			bytes.Contains(body, []byte("payload_b64")) || bytes.Contains(body, []byte("signature_b64")) {
+			t.Fatalf("unaccepted Head exported evidence: HTTP %d err=%v", resp.StatusCode, err)
+		}
+	}
 	unknown := readUnknown()
 	if unknown.State != agentd.Unknown || unknown.NextAction != agentd.Hold ||
 		unknown.Terminal != nil || unknown.CanRetry || len(unknown.Inspections) != 1 {
@@ -565,10 +664,43 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		after.Result.CanRetry || after.Result.CanDeclareReleased {
 		t.Fatalf("source failed to durably reconcile original OS Wait: %+v %v", after, err)
 	}
-	pinned = agentd.InspectHead{
+	next := agentd.InspectHead{
 		InspectCount:   after.Event.InspectCount,
 		JournalVersion: after.Event.JournalVersion, Digest: after.Digest,
 	}
+	nextGrant := mint(next)
+	grant.Store(nextGrant)
+	assertHeadDenied()
+	if floor, err := store.Read(original); err != nil || floor != pinned {
+		t.Fatalf("HTTP read promoted the independent floor: %v", err)
+	}
+	// The independently accepted extension must authenticate the actual
+	// persisted source history, including the previous floor at its ordinal.
+	history, err = agentd.LoadInspectChain(ctx, reader, original, sourcePub, time.Now().UTC())
+	if err != nil || len(history) != 2 {
+		t.Fatalf("complete signed source extension unavailable: %v", err)
+	}
+	accepted, err := store.AdvanceContext(ctx, original, pinned, nextGrant.raw, nextGrant.sig,
+		history, authorityPub, sourcePub, time.Now())
+	if err != nil || accepted != next {
+		t.Fatalf("independent Head CAS failed: %v", err)
+	}
+	// Reopen independently to verify that the accepted floor is durable.
+	reopened, err := agentd.OpenPinnedHeadStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if floor, err := reopened.Read(original); err != nil || floor != next {
+		t.Fatalf("reopened accepted Head mismatch: %v", err)
+	}
+	pinned = next
+	grant.Store(initialGrant)
+	assertHeadDenied()
+	grant.Store(nil)
+	assertHeadDenied()
+	grant.Store(nextGrant)
+	t.Log("ACP_G05_DURABLE_HEAD_GATE_PASS: unaccepted, replayed and missing grants denied; accepted extension reopened")
 	afterObservation := time.Now().UTC()
 	now := afterObservation.Add(time.Second)
 	bundle, keys, expected := realPostfaultBundle(t, original, before, after,
@@ -595,10 +727,7 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 	// The authenticated endpoint MUST NOT leak a 'complete' proof when
 	// the independent trusted Head is behind a newer source Inspector event.
 	stale := pinned
-	pinned = agentd.InspectHead{
-		InspectCount:   before.Event.InspectCount,
-		JournalVersion: before.Event.JournalVersion, Digest: before.Digest,
-	}
+	grant.Store(initialGrant)
 	if err := postfault.FetchAndVerifyAgentDEvidence(ctx, srv.URL+agentd.EvidenceReadPath,
 		credentials, bundle, keys, expected,
 		postfault.TrustedAgentDInspectHead{
@@ -607,6 +736,7 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		}, now); err == nil {
 		t.Fatal("stale source Head or truncated real Inspector history bypassed fail-closed")
 	}
+	grant.Store(nextGrant)
 	foreign := expected
 	foreign.Ref.AttemptID = "other-original-attempt"
 	if err := postfault.FetchAndVerifyAgentDEvidence(ctx, srv.URL+agentd.EvidenceReadPath,
@@ -617,5 +747,10 @@ func TestAgentDRealCrossModuleOriginalWaitInspectAndMTLS(t *testing.T) {
 		}, now); err == nil {
 		t.Fatal("foreign original AttemptID accessed signed source evidence")
 	}
+	verifyIndependentAcceptance(t, ctx, bundle, keys, expected, postfault.HeadAcceptanceHead{
+		InspectCount:   pinned.InspectCount,
+		JournalVersion: pinned.JournalVersion,
+		Digest:         pinned.Digest,
+	}, srv.URL+agentd.EvidenceReadPath, credentials, now, &sourceReads)
 	t.Log("SOURCE_REAL_OS_WAIT_PG16_MTLS_ACP_G05_CONSISTENT; GUARD_ISSUER_PEP_AND_PHYSICAL_RELEASE_NOT_TESTED")
 }
