@@ -299,6 +299,25 @@ jobs:
           grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
+      - name: Require real PostgreSQL Workspace context and reference regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/workspace-context-pg.log"
+          go test -race -count=1 -v -run '^(TestWorkspaceContextSizeLimitBeforeProviderRead|TestWorkspaceContextReadBoundToPersistentManifest|TestWorkspaceContextArtifactRef|TestWorkspaceContextReadFromArtifactRef)$' ./internal/runintent/postgres | tee "$log"
+          for probe in TestWorkspaceContextSizeLimitBeforeProviderRead TestWorkspaceContextReadBoundToPersistentManifest TestWorkspaceContextArtifactRef TestWorkspaceContextReadFromArtifactRef; do
+            grep -Fq -- "--- PASS: $probe (" "$log"
+          done
+          for leaf in empty oversize authority duplicate content digest; do
+            grep -Fq -- "--- PASS: TestWorkspaceContextArtifactRef/$leaf (" "$log"
+          done
+          for leaf in empty oversize authority duplicate other_asset; do
+            grep -Fq -- "--- PASS: TestWorkspaceContextReadFromArtifactRef/$leaf (" "$log"
+          done
+          if grep -E -- '--- SKIP: TestWorkspaceContext(SizeLimitBeforeProviderRead|ReadBoundToPersistentManifest|ArtifactRef|ReadFromArtifactRef)(/| )' "$log"; then
+            exit 1
+          fi
       # The regular PR checkout above tests GitHub's synthetic merge commit.
       # Security approval additionally needs the literal immutable PR source:
       # do not pass synthetic-merge tests off as source HEAD evidence.
