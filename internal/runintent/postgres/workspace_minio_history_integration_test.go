@@ -265,4 +265,25 @@ func verifyMinIOContextBoundary(t *testing.T, split *s3blob.SplitRoleStore) {
 		t.Fatalf("over limit: calls=%d size=%d err=%v", calls, len(denied.Content), err)
 	}
 	t.Log("REAL MINIO INLINE BOUNDARY PASS: 1 MiB round trip, 1 MiB + 1 artifact readable, zero oversized context reads")
+
+	ref, err := fresh.ReadWorkspaceContextArtifactRef(ctx, lock, assets[1].Path)
+	if err != nil || ref.Asset != assets[1] || ref.ManifestDigest != receipt.ManifestDigest ||
+		ref.RunIntentID != lock.RunIntentID || ref.TrustLevel != "untrusted" || ref.InstructionAuthority != "none" {
+		t.Fatalf("oversized artifact reference: %v", err)
+	}
+	refWire, err := json.Marshal(ref)
+	if err != nil || len(refWire) > 8192 || bytes.Contains(refWire, []byte(assets[0].Path)) {
+		t.Fatalf("unexpected reference projection: size=%d err=%v", len(refWire), err)
+	}
+	if checked, err := New(pool).ValidateWorkspaceContextArtifactRef(ctx, lock, assets[1].Path, refWire); err != nil || checked != ref {
+		t.Fatalf("validate real artifact reference: %v", err)
+	}
+	remove := WorkspaceCommitInput{CommitID: "inline-remove", ExpectedRevision: receipt.Revision}
+	if _, err := repo.CommitStagedWorkspace(ctx, lock, remove, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.ValidateWorkspaceContextArtifactRef(ctx, lock, assets[1].Path, refWire); !errors.Is(err, ErrWorkspaceAssetNotFound) {
+		t.Fatalf("removed artifact reference: %v", err)
+	}
+	t.Logf("REAL MINIO ARTIFACT REF PASS: bytes=%d wire_sha256=%x removed path denied", len(refWire), sha256.Sum256(refWire))
 }
