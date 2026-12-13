@@ -62,7 +62,7 @@ flags=(--pull=never --user=65532:65532 --read-only --network=none
   -e "CANARY_HOST_UID=$(id -u)" -e "CANARY_PRIVATE_PATH=$temp/owner-private/fixture")
 # timeout is a failure, never a fallback to a less restrictive target.
 timeout 30s docker run --name "$primary" "${flags[@]}" --cpus=0.25 "$image" cpu-pids | tee "$temp/primary.log"
-for marker in OCI_KERNEL_PROFILE_PASS OCI_CPU_THROTTLE_PASS OCI_PID_LIMIT_PASS; do
+for marker in OCI_KERNEL_PROFILE_PASS OCI_FILESYSTEM_WRITE_DENIED_PASS OCI_CPU_THROTTLE_PASS OCI_PID_LIMIT_PASS; do
   grep -Fxq "$marker" "$temp/primary.log"
 done
 set +e

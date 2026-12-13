@@ -90,6 +90,8 @@ func profile() {
 	}
 	must(rootRO && inputRO && workspace, "filesystem mount profile")
 	must(read("/input/fixture") == "readonly-test-input", "fixture")
+	must(probeDeniedCreate("/.acp-canary-write-probe"), "root write denial")
+	must(probeDeniedCreate("/input/.acp-canary-write-probe"), "input write denial")
 	must(os.WriteFile("/workspace/output", []byte("canary-output"), 0600) == nil, "workspace write")
 	private := os.Getenv("CANARY_PRIVATE_PATH")
 	must(strings.HasPrefix(private, "/") && private != "/input/fixture", "synthetic path missing")
@@ -97,6 +99,7 @@ func profile() {
 		_, err := os.Stat(p)
 		must(errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission), "private path visible")
 	}
+	fmt.Println("OCI_FILESYSTEM_WRITE_DENIED_PASS")
 	fmt.Println("OCI_KERNEL_PROFILE_PASS")
 }
 
