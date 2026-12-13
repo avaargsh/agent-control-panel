@@ -205,6 +205,64 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 			t.Fatalf("historical revision %d lost its exact immutable reference: count=%d err=%v", idx+1, matched, err)
 		}
 	}
+	verifyMinIOContextBoundary(t, split)
 	t.Log("REAL MINIO CONTEXT PASS: v1/v2 data-only projection and decode; stale replay, foreign scope and removed path denied")
 	t.Log("REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS; immutable revisions and refs retained; both GC claims DENIED; no S3 DELETE")
+}
+
+// Use a separate schema so the historical retention ledger above stays exact.
+func verifyMinIOContextBoundary(t *testing.T, split *s3blob.SplitRoleStore) {
+	t.Helper()
+	ctx := context.Background()
+	repo, pool := testRepository(t)
+	lock := workspacePinnedFixture(t, repo, 98603)
+	if _, _, err := repo.OpenWorkspace(ctx, lock); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 1 << 20
+	payload := bytes.Repeat([]byte("m"), limit+1)
+	var assets []workspace.Asset
+	for i, name := range []string{"inline-limit", "inline-over"} {
+		data := payload[:limit+i]
+		sum := sha256.Sum256(data)
+		asset := workspace.Asset{Path: name, Digest: "sha256:" + hex.EncodeToString(sum[:]), SizeBytes: int64(len(data))}
+		intent := WorkspaceUploadInput{IntentID: name, Asset: asset, LeaseSeconds: 300}
+		if _, err := repo.UploadWorkspaceObject(ctx, lock, intent, bytes.NewReader(data), split); err != nil {
+			t.Fatalf("stage %s: %v", name, err)
+		}
+		assets = append(assets, asset)
+	}
+	receipt, err := repo.CommitStagedWorkspace(ctx, lock, WorkspaceCommitInput{CommitID: "inline-boundary", Assets: assets}, split)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both objects must be readable. Count only calls from the context API.
+	fresh := New(pool)
+	raw, err := fresh.ReadVerifiedWorkspaceAsset(ctx, lock, assets[1].Path, split)
+	if err != nil || !bytes.Equal(raw, payload) {
+		t.Fatalf("oversized artifact unavailable through verified read: %v", err)
+	}
+	calls := 0
+	reader := contextAssetReadFunc(func(ctx context.Context, tenant, id string, asset workspace.Asset) ([]byte, error) {
+		calls++
+		return split.ReadAsset(ctx, tenant, id, asset)
+	})
+	got, err := fresh.ReadWorkspaceContextData(ctx, lock, assets[0].Path, reader)
+	if err != nil || calls != 1 || !bytes.Equal(got.Content, payload[:limit]) {
+		t.Fatalf("at limit: calls=%d size=%d err=%v", calls, len(got.Content), err)
+	}
+	wire, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := workspace.DecodeContextData(wire, lock.TenantID, lock.WorkspaceID, receipt.Revision, receipt.ManifestDigest, assets, assets[0].Path)
+	if err != nil || !bytes.Equal(decoded.Content, payload[:limit]) || decoded.InstructionAuthority != "none" {
+		t.Fatalf("at-limit context round trip failed: %v", err)
+	}
+	calls = 0
+	denied, err := fresh.ReadWorkspaceContextData(ctx, lock, assets[1].Path, reader)
+	if !errors.Is(err, workspace.ErrInvalidContextData) || calls != 0 || denied.Content != nil {
+		t.Fatalf("over limit: calls=%d size=%d err=%v", calls, len(denied.Content), err)
+	}
+	t.Log("REAL MINIO INLINE BOUNDARY PASS: 1 MiB round trip, 1 MiB + 1 artifact readable, zero oversized context reads")
 }
