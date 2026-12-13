@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -14,6 +15,38 @@ type contextAssetReadFunc func(context.Context, string, string, workspace.Asset)
 
 func (f contextAssetReadFunc) ReadAsset(ctx context.Context, tenant, workspaceID string, a workspace.Asset) ([]byte, error) {
 	return f(ctx, tenant, workspaceID, a)
+}
+
+func TestWorkspaceContextSizeLimitBeforeProviderRead(t *testing.T) {
+	repo, _ := testRepository(t)
+	ctx := context.Background()
+	lock := workspacePinnedFixture(t, repo, 9986)
+	if _, _, err := repo.OpenWorkspace(ctx, lock); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 1 << 20
+	raw := bytes.Repeat([]byte("x"), limit+1)
+	atLimit := workspace.Asset{Path: "at-limit", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw[:limit])), SizeBytes: limit}
+	overLimit := workspace.Asset{Path: "over-limit", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), SizeBytes: limit + 1}
+	if _, err := repo.CommitWorkspace(ctx, lock, WorkspaceCommitInput{
+		CommitID: "context-size", Assets: []workspace.Asset{overLimit, atLimit},
+	}, approveAssets{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	reader := contextAssetReadFunc(func(_ context.Context, _, _ string, asset workspace.Asset) ([]byte, error) {
+		calls++
+		return raw[:asset.SizeBytes], nil
+	})
+	got, err := repo.ReadWorkspaceContextData(ctx, lock, atLimit.Path, reader)
+	if err != nil || got.Asset != atLimit || !bytes.Equal(got.Content, raw[:limit]) || calls != 1 {
+		t.Fatalf("at limit: calls=%d size=%d err=%v", calls, len(got.Content), err)
+	}
+	calls = 0
+	got, err = repo.ReadWorkspaceContextData(ctx, lock, overLimit.Path, reader)
+	if !errors.Is(err, workspace.ErrInvalidContextData) || got.Content != nil || calls != 0 {
+		t.Fatalf("over limit: calls=%d size=%d err=%v", calls, len(got.Content), err)
+	}
 }
 
 func TestWorkspaceContextReadBoundToPersistentManifest(t *testing.T) {
