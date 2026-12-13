@@ -9,7 +9,8 @@ import (
 
 var ErrInvalidContextData = errors.New("invalid workspace context data")
 
-const maxContextDataBytes = 1 << 20
+// MaxContextDataBytes limits inline file content, before base64 encoding.
+const MaxContextDataBytes = 1 << 20
 
 // ContextData is a data-only projection, never an authenticated instruction,
 // policy decision or permission to read/write a Workspace. Its metadata and
@@ -32,7 +33,7 @@ type ContextData struct {
 // This function checks consistency only, not the authenticity or freshness of
 // those arguments. No file name or content may elevate instruction authority.
 func ProjectContextData(tenantID, workspaceID string, revision int64, manifestDigest string, assets []Asset, logicalPath string, raw []byte) (ContextData, error) {
-	if !ValidID(tenantID) || !ValidID(workspaceID) || revision <= 0 || !ValidDigest(manifestDigest) || !validPath(logicalPath) || len(raw) > maxContextDataBytes {
+	if !ValidID(tenantID) || !ValidID(workspaceID) || revision <= 0 || !ValidDigest(manifestDigest) || !validPath(logicalPath) || len(raw) > MaxContextDataBytes {
 		return ContextData{}, ErrInvalidContextData
 	}
 	// Use one private snapshot for both manifest validation and lookup.

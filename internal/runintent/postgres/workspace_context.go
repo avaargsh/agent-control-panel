@@ -34,6 +34,9 @@ func (r *Repository) ReadWorkspaceContextData(ctx context.Context, lock research
 		if err := ctx.Err(); err != nil {
 			return workspace.ContextData{}, err
 		}
+		if asset.SizeBytes > workspace.MaxContextDataBytes {
+			return workspace.ContextData{}, workspace.ErrInvalidContextData
+		}
 		raw, err := reader.ReadAsset(ctx, lock.TenantID, lock.WorkspaceID, asset)
 		if err != nil {
 			return workspace.ContextData{}, err

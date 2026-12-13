@@ -6,7 +6,7 @@ import (
 )
 
 // Allow base64 expansion of the existing content limit plus bounded metadata.
-const maxContextWireBytes = ((maxContextDataBytes+2)/3)*4 + 8192
+const maxContextWireBytes = ((MaxContextDataBytes+2)/3)*4 + 8192
 
 // DecodeContextData accepts only the exact JSON representation emitted by a
 // validated ContextData projection. It is an internal checkpoint candidate,
