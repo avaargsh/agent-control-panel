@@ -13,6 +13,22 @@ import (
 // detects observed manifest drift across provider I/O; it is not a live
 // revocation check, an atomic freshness fence or a Guard authorization.
 func (r *Repository) ReadWorkspaceContextData(ctx context.Context, lock researchlock.Lock, logicalPath string, reader WorkspaceAssetReader) (workspace.ContextData, error) {
+	return r.readWorkspaceContextData(ctx, lock, logicalPath, nil, reader)
+}
+
+// ReadWorkspaceContextDataFromArtifactRef consumes an internal canonical
+// reference for an inline-sized file. Expected lock and path must come from
+// the independently authorized host, not the wire. The reference is checked
+// against the same manifest snapshot used to select the provider read.
+// This does not grant dereference permission or guarantee live revocation.
+func (r *Repository) ReadWorkspaceContextDataFromArtifactRef(ctx context.Context, lock researchlock.Lock, logicalPath string, wire []byte, reader WorkspaceAssetReader) (workspace.ContextData, error) {
+	if len(wire) == 0 || len(wire) > maxContextArtifactRefWireBytes {
+		return workspace.ContextData{}, workspace.ErrInvalidContextData
+	}
+	return r.readWorkspaceContextData(ctx, lock, logicalPath, wire, reader)
+}
+
+func (r *Repository) readWorkspaceContextData(ctx context.Context, lock researchlock.Lock, logicalPath string, wire []byte, reader WorkspaceAssetReader) (workspace.ContextData, error) {
 	if reader == nil || logicalPath == "" {
 		return workspace.ContextData{}, ErrWorkspaceUnverifiedAsset
 	}
@@ -33,6 +49,12 @@ func (r *Repository) ReadWorkspaceContextData(ctx context.Context, lock research
 		}
 		if err := ctx.Err(); err != nil {
 			return workspace.ContextData{}, err
+		}
+		if wire != nil {
+			ref := contextArtifactRef(state.TenantID, state.WorkspaceID, lock.RunIntentID, state.Revision, digest, asset)
+			if !matchesContextArtifactRefWire(ref, wire) {
+				return workspace.ContextData{}, workspace.ErrInvalidContextData
+			}
 		}
 		if asset.SizeBytes > workspace.MaxContextDataBytes {
 			return workspace.ContextData{}, workspace.ErrInvalidContextData
