@@ -10,6 +10,7 @@ from dataclasses import asdict
 
 from discovery import Capability, evaluate, rank, tokens
 from hierarchy import bounded, build, search
+from inverted import build as build_inverted, search as search_inverted
 
 
 def workload(size):
@@ -69,26 +70,37 @@ def experiment(size, repeats=3, leaf_size=16):
         matches = [(-len(terms & words), cid) for cid, words in flat_items if terms & words]
         return [cid for _, cid in sorted(matches)[:k]]
 
-    times = {name: [] for name in ('flat', 'cached_flat', 'tree')}
+    inverted, inverted_build_ms = timed(lambda: build_inverted(corpus, 'a', 'read_only'))
+    if inverted.eligible_count != size or index.eligible_count != size:
+        raise ValueError('eligible corpus mismatch')
+    times = {name: [] for name in ('flat', 'cached_flat', 'tree', 'inverted')}
+    classes = {name: {kind: [] for kind in ('selective', 'broad', 'empty')} for name in times}
     predictions = {name: {} for name in times}
-    scored = visits = mismatch = truncated = 0
+    scored = visits = mismatch = truncated = postings_visited = matched = 0
     # Interleave arms, reverse order on alternating repeats; no warmup excluded.
     for repeat in range(repeats):
         for task_id, query in tasks.items():
             arms = [('flat', lambda: rank(corpus, query, 'a', 'read_only', k)),
                     ('cached_flat', lambda: cached_flat(query)),
-                    ('tree', lambda: search(index, query, k, node_budget=100000))]
+                    ('tree', lambda: search(index, query, k, node_budget=100000)),
+                    ('inverted', lambda: search_inverted(inverted, query, k))]
             results = {}
             for name, fn in (arms if repeat % 2 == 0 else reversed(arms)):
                 value, elapsed = timed(fn)
                 times[name].append(elapsed)
+                kind = 'broad' if task_id == 'broad' else ('selective' if labels[task_id] else 'empty')
+                classes[name][kind].append(elapsed)
                 results[name] = value
             tree = results['tree']
             scored += tree.scored_candidates
             visits += tree.visited_nodes
             truncated += tree.truncated
-            mismatch += results['flat'] != list(tree.ids) or results['flat'] != results['cached_flat']
+            inv = results['inverted']
+            postings_visited += inv.postings_visited
+            matched += inv.matched_candidates
             results['tree'] = list(tree.ids)
+            results['inverted'] = list(inv.ids)
+            mismatch += any(value != results['flat'] for value in results.values())
             for name, value in results.items():
                 if repeat and predictions[name][task_id] != value:
                     raise ValueError('nondeterministic prediction')
@@ -101,8 +113,15 @@ def experiment(size, repeats=3, leaf_size=16):
     for name, samples in times.items():
         report[name] = {'metrics': evaluate(labels, predictions[name], k),
                         'p50_ms': percentile(samples, 50), 'p95_ms': percentile(samples, 95),
-                        'scored_candidates': scored if name == 'tree' else size * trial_count}
+                        'scored_candidates': (scored if name == 'tree' else
+                                              matched if name == 'inverted' else size * trial_count),
+                        'query_classes': {kind: {'samples': len(values),
+                                                 'p50_ms': percentile(values, 50),
+                                                 'p95_ms': percentile(values, 95)}
+                                          for kind, values in classes[name].items()}}
     report['cached_flat']['build_ms'] = flat_build_ms
+    report['inverted'].update(build_ms=inverted_build_ms, postings_visited=postings_visited,
+                              matched_candidates=matched)
     report['tree'].update(build_ms=build_ms, index_peak_python_bytes=peak, visited_nodes=visits)
     return report
 
