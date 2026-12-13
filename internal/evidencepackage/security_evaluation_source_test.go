@@ -36,7 +36,9 @@ func TestIndependentBaselineSources(t *testing.T) {
 		{"executor key", func(s *IndependentSafetyTrust, a, _ *BaselineSourceTrust, _, _ *BaselineSourceReceipt) {
 			a.Key = s.ExecutorKey
 		}, false},
-		{"verifier key", func(s *IndependentSafetyTrust, a, _ *BaselineSourceTrust, _, _ *BaselineSourceReceipt) { a.Key = s.VerifierKey }, false},
+		{"verifier key", func(s *IndependentSafetyTrust, a, _ *BaselineSourceTrust, _, _ *BaselineSourceReceipt) {
+			a.Key = s.VerifierKey
+		}, false},
 		{"shared source identity", func(_ *IndependentSafetyTrust, a, b *BaselineSourceTrust, _, _ *BaselineSourceReceipt) {
 			b.Identity = a.Identity
 		}, false},
