@@ -12,7 +12,7 @@ local Unix Docker socket, including a rootless socket if configured. Then run:
 ```
 
 The script creates a local random database password on first use, builds the
-Go 1.27.4 binaries, waits for PostgreSQL, applies the existing checksum-ledger
+Go 1.27.5 binaries, waits for PostgreSQL, applies the existing checksum-ledger
 migrations with the one-shot migration container, and exposes Operations on
 `127.0.0.1:18080` after migrations succeed. It checks the HTTP endpoints
 and reruns migrations to check idempotency.
@@ -162,7 +162,7 @@ service role. The development stack uses immutable image index references.
 The exact references are defined in [Dockerfile](Dockerfile) and
 [compose.yaml](compose.yaml), respectively:
 
-- Go builder: `golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34`
+- Go builder: `golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f`
 - PostgreSQL: `postgres:16.16-bookworm@sha256:1cc14a4b410cff12cedfc872f94682860aa9ce4482723df399f738f9d5caa0e9`
 
 When updating an image, synchronize the tag, digest, documented reference and
@@ -191,7 +191,7 @@ submitted.
 Temporal's development server is unauthenticated; run only on a trusted
 local workstation, not on a multi-user or shared host.
 
-Prerequisites: a non-root Linux user, Python 3.11+, Git, Go 1.27.4, OpenSSL,
+Prerequisites: a non-root Linux user, Python 3.11+, Git, Go 1.27.5, OpenSSL,
 PostgreSQL server/client tools (16 or 17, including `initdb`, `postgres`,
 `psql` on PATH), and the Linux/amd64 Temporal CLI 1.10.0 on PATH. Verify the
 Temporal archive against SHA-256
