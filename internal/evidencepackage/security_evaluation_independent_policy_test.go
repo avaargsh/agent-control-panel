@@ -82,6 +82,7 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				s.Review = BaselineSourceReview{ReceiptDigest: hash(raw), KeyStatus: BaselineSourceKeyActive, NotBefore: now, ExpiresAt: now.Add(time.Hour)}
 				return s, BaselineSourceReceipt{Raw: raw, Signature: ed25519.Sign(k, append([]byte(BaselineSourceSignatureDomain), raw...))}
 			}
 			rs, rr := source(BaselineRepository, "repo-source", "repo-123", trust.Binding.RepositoryBaselineDigest, 3)
@@ -94,6 +95,16 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 			}
 			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, BaselineSourceReceipt{}, es, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
 				t.Fatalf("missing source receipt must hold: %+v", got)
+			}
+			revoked := rs
+			revoked.Review.KeyStatus = "REVOKED"
+			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, revoked, rr, es, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
+				t.Fatalf("revoked source must hold: %+v", got)
+			}
+			expired := es
+			expired.Review.ExpiresAt = now
+			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, rr, expired, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
+				t.Fatalf("expired source must hold: %+v", got)
 			}
 			if got := EvaluateIndependentSafetyPolicy(trust, receipt, policy, a, ar, b, br, now); got.Overall != tc.want {
 				t.Fatalf("got %+v want %s", got, tc.want)
