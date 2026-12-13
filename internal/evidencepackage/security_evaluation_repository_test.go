@@ -13,10 +13,10 @@ import (
 )
 
 type repositoryObservationFixture struct {
-	observation issuegoal.IdentityBoundBaselineInspection
-	err         error
-	calls       int
-	args        [4]string
+	observation  issuegoal.IdentityBoundBaselineInspection
+	err          error
+	calls        int
+	args         [4]string
 	repositoryID int64
 }
 

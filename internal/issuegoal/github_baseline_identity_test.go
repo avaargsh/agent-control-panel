@@ -12,10 +12,10 @@ import (
 
 func TestInspectIdentityBoundBaselines(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name                         string
 		expectedID, beforeID, afterID int64
-		want error
-		calls int
+		want                         error
+		calls                        int
 	}{
 		{"exact", 123, 123, 123, nil, 5},
 		{"missing pin", 0, 123, 123, ErrInvalidGoal, 0},

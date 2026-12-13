@@ -16,12 +16,13 @@ import (
 type RepositoryBaselineScope struct {
 	IssueURL, TargetBranch, IntegrationCommit string
 	RequireProtectedBranch                    bool
+	RepositoryID                              int64
 }
 
 var ErrRepositoryBaselineUnverified = errors.New("independent repository baseline unverified")
 
 type repositoryBaselineReader interface {
-	InspectBaselines(context.Context, string, string, string, string) (issuegoal.PublicBaselineInspection, error)
+	InspectIdentityBoundBaselines(context.Context, string, string, string, string, int64) (issuegoal.IdentityBoundBaselineInspection, error)
 }
 
 // ReobserveRepositoryBaseline uses ACP's existing fixed-origin GitHub reader.
@@ -39,17 +40,19 @@ func reobserveRepositoryBaseline(ctx context.Context, reader repositoryBaselineR
 	validCommit := func(sha string) bool {
 		return len(sha) == 40 && strings.Trim(sha, "0123456789abcdef") == "" && sha != strings.Repeat("0", 40)
 	}
-	if ctx == nil || ctx.Err() != nil || reader == nil ||
+	if ctx == nil || ctx.Err() != nil || reader == nil || scope.RepositoryID <= 0 ||
 		issuegoal.ValidateIssueURL(scope.IssueURL) != nil || issuegoal.ValidateTargetBranch(scope.TargetBranch) != nil ||
 		!validCommit(binding.Commit) || !validCommit(scope.IntegrationCommit) || !evaluationDigest(binding.RepositoryBaselineDigest) {
 		return nil, ErrRepositoryBaselineUnverified
 	}
-	observed, err := reader.InspectBaselines(ctx, scope.IssueURL, scope.TargetBranch, binding.Commit, scope.IntegrationCommit)
+	observed, err := reader.InspectIdentityBoundBaselines(ctx, scope.IssueURL, scope.TargetBranch, binding.Commit, scope.IntegrationCommit, scope.RepositoryID)
+	baseline := observed.Baseline
 	if err != nil || ctx.Err() != nil ||
-		observed.Schema != issuegoal.PublicBaselineInspectionVersion || observed.IssueURL != scope.IssueURL ||
-		observed.TargetBranch != scope.TargetBranch || observed.ExperimentBaselineSHA != binding.Commit ||
-		observed.IntegrationBaselineSHA != scope.IntegrationCommit || observed.ObservedBranchHeadSHA != scope.IntegrationCommit ||
-		(scope.RequireProtectedBranch && !observed.BranchProtected) {
+		observed.Schema != issuegoal.IdentityBoundBaselineInspectionVersion || observed.RepositoryID != scope.RepositoryID ||
+		baseline.Schema != issuegoal.PublicBaselineInspectionVersion || baseline.IssueURL != scope.IssueURL ||
+		baseline.TargetBranch != scope.TargetBranch || baseline.ExperimentBaselineSHA != binding.Commit ||
+		baseline.IntegrationBaselineSHA != scope.IntegrationCommit || baseline.ObservedBranchHeadSHA != scope.IntegrationCommit ||
+		(scope.RequireProtectedBranch && !baseline.BranchProtected) {
 		return nil, ErrRepositoryBaselineUnverified
 	}
 	raw, err := json.Marshal(observed)

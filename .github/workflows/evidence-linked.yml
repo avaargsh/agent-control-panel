@@ -45,8 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/independent-verification-tests.log"
-          go test -race -count=1 -v -run '^(TestIndependentSafetyPolicy|TestObserveRepositoryBaseline|TestInspectBaselinesRequiresCurrentBranchHeadAndExactCommits|TestInspectBaselinesRejectsMutableOrWrongSource|TestInspectBaselinesValidatesSelectorsBeforeNetwork)$' ./internal/evidencepackage ./internal/issuegoal | tee "$log"
-          for probe in TestIndependentSafetyPolicy TestObserveRepositoryBaseline TestInspectBaselinesRequiresCurrentBranchHeadAndExactCommits TestInspectBaselinesRejectsMutableOrWrongSource TestInspectBaselinesValidatesSelectorsBeforeNetwork; do
+          go test -race -count=1 -v -run '^(TestIndependentSafetyPolicy|TestObserveRepositoryBaseline|TestInspectBaselinesRequiresCurrentBranchHeadAndExactCommits|TestInspectBaselinesRejectsMutableOrWrongSource|TestInspectBaselinesValidatesSelectorsBeforeNetwork|TestInspectIdentityBoundBaselines)$' ./internal/evidencepackage ./internal/issuegoal | tee "$log"
+          for probe in TestIndependentSafetyPolicy TestObserveRepositoryBaseline TestInspectBaselinesRequiresCurrentBranchHeadAndExactCommits TestInspectBaselinesRejectsMutableOrWrongSource TestInspectBaselinesValidatesSelectorsBeforeNetwork TestInspectIdentityBoundBaselines; do
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Eq -- '--- SKIP:|\[no tests to run\]' "$log"; then
