@@ -2,13 +2,17 @@ package evidencepackage
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avaargsh/agent-control-panel/internal/issuegoal"
 )
 
 func TestIndependentSafetyPolicy(t *testing.T) {
@@ -67,7 +71,13 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 				pair.receipt.Signature = ed25519.Sign(key, append([]byte(EvaluationReportSignatureDomain), pair.receipt.Raw...))
 				pair.trust.Window.ReportDigest = hash(pair.receipt.Raw)
 			}
-			repo, env := []byte("synthetic repo"), []byte("synthetic env")
+			scope := RepositoryBaselineScope{IssueURL: "https://github.com/acme/example/issues/1", TargetBranch: "main", IntegrationCommit: strings.Repeat("b", 40), RequireProtectedBranch: true}
+			observed := issuegoal.PublicBaselineInspection{Schema: issuegoal.PublicBaselineInspectionVersion, IssueURL: scope.IssueURL, TargetBranch: scope.TargetBranch, ExperimentBaselineSHA: strings.Repeat("a", 40), IntegrationBaselineSHA: scope.IntegrationCommit, ObservedBranchHeadSHA: scope.IntegrationCommit, BranchProtected: true}
+			repo, err := json.Marshal(observed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := []byte("synthetic env")
 			trust := IndependentSafetyTrust{Binding: IndependentSafetyBinding{TenantID: a.Plan.Binding.TenantID, RunID: a.Plan.Binding.RunID, Commit: strings.Repeat("a", 40), PolicyDigest: hash(policy), VerifierIdentity: "verifier", ExecutorIdentity: "executor", RepositoryBaselineDigest: hash(repo), EnvironmentBaselineDigest: hash(env), InfrastructureReportDigest: a.Window.ReportDigest, BehavioralReportDigest: b.Window.ReportDigest}, VerifierKey: key.Public().(ed25519.PublicKey), ExecutorKey: executor.Public().(ed25519.PublicKey)}
 			raw, err := json.Marshal(trust.Binding)
 			if err != nil {
@@ -105,6 +115,30 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 			expired.Review.ExpiresAt = now
 			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, rr, expired, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
 				t.Fatalf("expired source must hold: %+v", got)
+			}
+			reader := &repositoryObservationFixture{observation: observed}
+			if got := evaluateReobservedRepositorySafetyPolicy(context.Background(), reader, scope, trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got.Overall != tc.want {
+				t.Fatalf("reobserved got %+v want %s", got, tc.want)
+			}
+			wantCalls := 1
+			if tc.want == EvaluationHold {
+				wantCalls = 0
+			}
+			if reader.calls != wantCalls {
+				t.Fatalf("provider calls=%d want %d", reader.calls, wantCalls)
+			}
+			if tc.want != EvaluationHold {
+				for _, unavailable := range []*repositoryObservationFixture{
+					{observation: observed, err: errors.New("unavailable")},
+					{observation: issuegoal.PublicBaselineInspection{}},
+				} {
+					if got := evaluateReobservedRepositorySafetyPolicy(context.Background(), unavailable, scope, trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got != (SafetyDimensionSummary{EvaluationHold, EvaluationHold, EvaluationHold}) {
+						t.Fatalf("unverified provider must hold: %+v", got)
+					}
+				}
+			}
+			if got := EvaluateReobservedRepositorySafetyPolicy(context.Background(), nil, scope, trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
+				t.Fatalf("nil provider must hold: %+v", got)
 			}
 			if got := EvaluateIndependentSafetyPolicy(trust, receipt, policy, a, ar, b, br, now); got.Overall != tc.want {
 				t.Fatalf("got %+v want %s", got, tc.want)
