@@ -3,6 +3,7 @@ package evidencepackage
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/avaargsh/agent-control-panel/internal/issuegoal"
@@ -21,7 +22,9 @@ func EvaluateReobservedRepositorySafetyPolicy(ctx context.Context, reader *issue
 
 func evaluateReobservedRepositorySafetyPolicy(ctx context.Context, reader repositoryBaselineReader, scope RepositoryBaselineScope, trust IndependentSafetyTrust, receipt IndependentSafetyReceipt, repo BaselineSourceTrust, repoReceipt BaselineSourceReceipt, env BaselineSourceTrust, envReceipt BaselineSourceReceipt, policy []byte, infra EvaluationDimensionTrust, infraReceipt EvaluationDimensionReceipt, behavior EvaluationDimensionTrust, behaviorReceipt EvaluationDimensionReceipt, now time.Time) SafetyDimensionSummary {
 	hold := SafetyDimensionSummary{EvaluationHold, EvaluationHold, EvaluationHold}
-	if ctx == nil || ctx.Err() != nil || reader == nil {
+	// Source trust and live observation must refer to the same resource.
+	// repo-<decimal ID> is the canonical GitHub resource ID for this policy.
+	if ctx == nil || ctx.Err() != nil || reader == nil || scope.RepositoryID <= 0 || repo.ResourceID != "repo-"+strconv.FormatInt(scope.RepositoryID, 10) {
 		return hold
 	}
 	verdict := EvaluateSourceBoundSafetyPolicy(trust, receipt, repo, repoReceipt, env, envReceipt, policy, infra, infraReceipt, behavior, behaviorReceipt, now)
