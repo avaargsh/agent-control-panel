@@ -149,6 +149,7 @@ def evaluate(state, *, expected_head, expected_main=None):
             errors.append("invalid required check app binding: " + context)
             continue
         candidate = None
+        seen_check_ids = set()
         for c in checks:
             if not isinstance(c, dict) or c.get("name") != context:
                 continue
@@ -156,11 +157,15 @@ def evaluate(state, *, expected_head, expected_main=None):
                 app = c.get("app")
                 if not isinstance(app, dict) or app.get("id") != app_id:
                     continue
-            check_id = c.get("id") or 0
-            if type(check_id) is not int or check_id < 0:
+            check_id = c.get("id")
+            if type(check_id) is not int or check_id <= 0:
                 errors.append("malformed exact-HEAD check run: " + context)
                 continue
-            if candidate is None or check_id >= (candidate.get("id") or 0):
+            if check_id in seen_check_ids:
+                errors.append("duplicate exact-HEAD check run ID: " + context)
+                continue
+            seen_check_ids.add(check_id)
+            if candidate is None or check_id > candidate["id"]:
                 candidate = c
         if (candidate is None or candidate.get("head_sha") != source_head or
                 candidate.get("status") != "completed" or
