@@ -47,7 +47,10 @@ chmod 0444 "$temp/input/fixture"
 printf '%s\n' 'synthetic-private-data' > "$temp/owner-private/fixture"
 chmod 0700 "$temp/owner-private"
 cd "$root"
+python3 -I -B "$root/scripts/test-verify-oci-memory.py"
 CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -o "$temp/build/probe" ./scripts/oci-canary
+# The scratch image runs as UID 65532 even when the builder uses umask 077.
+chmod 0555 "$temp/build/probe"
 cat > "$temp/build/Dockerfile" <<'DOCKERFILE'
 FROM scratch
 COPY probe /probe
@@ -87,13 +90,8 @@ timeout 30s docker run --name "$memory" "${flags[@]}" --cpus=0.25 "$image" memor
 code=$?
 set -e
 scan_fixture_log "$temp/memory.log"
+python3 -I -B "$root/scripts/verify-oci-memory.py" "$temp" "$memory" "$code"
 cat "$temp/memory.log"
-test "$code" = 137
-grep -Fxq OCI_KERNEL_PROFILE_PASS "$temp/memory.log"
-grep -Fxq OCI_MEMORY_PRESSURE_BEGIN "$temp/memory.log"
-test "$(docker inspect --format '{{.State.OOMKilled}}|{{.State.ExitCode}}' "$memory")" = 'true|137'
-test "$(cat "$temp/input/fixture")" = readonly-test-input
-test "$(cat "$temp/owner-private/fixture")" = synthetic-private-data
 echo "OCI_MEMORY_OOM_PASS"
 # Negative control: a wrong CPU quota must be denied before pressure starts.
 set +e
