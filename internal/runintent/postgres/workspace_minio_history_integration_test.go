@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -67,6 +68,7 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 	var originals [2][]byte
 	var receipts [2]WorkspaceCommitReceipt
 	var inputs [2]WorkspaceCommitInput
+	var firstContextWire []byte
 	for idx := 0; idx < 2; idx++ {
 		payload := []byte([]string{
 			"P0-2B6 v1 immutable historical report on real MinIO and PostgreSQL16",
@@ -101,6 +103,33 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		if err != nil || !bytes.Equal(current, payload) {
 			t.Fatalf("fresh reader cannot verify current revision %d: err=%v", idx+1, err)
 		}
+		projected, err := New(pool).ReadWorkspaceContextData(ctx, lock, logicalPath, split)
+		if err != nil || projected.TenantID != lock.TenantID || projected.WorkspaceID != lock.WorkspaceID ||
+			projected.ManifestRevision != receipt.Revision || projected.ManifestDigest != receipt.ManifestDigest ||
+			projected.Asset != asset || !bytes.Equal(projected.Content, payload) ||
+			projected.Source != "workspace.file" || projected.TrustLevel != "untrusted" || projected.InstructionAuthority != "none" {
+			t.Fatalf("real MinIO Context projection revision %d failed: %v", idx+1, err)
+		}
+		wire, err := json.Marshal(projected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := workspace.DecodeContextData(wire, lock.TenantID, lock.WorkspaceID, receipt.Revision, receipt.ManifestDigest, input.Assets, logicalPath)
+		if err != nil || !bytes.Equal(decoded.Content, payload) || decoded.InstructionAuthority != "none" {
+			t.Fatalf("real Context decode revision %d failed: %v", idx+1, err)
+		}
+		if idx == 0 {
+			firstContextWire = wire
+		} else {
+			if stale, err := workspace.DecodeContextData(firstContextWire, lock.TenantID, lock.WorkspaceID, receipt.Revision, receipt.ManifestDigest, input.Assets, logicalPath); err == nil || stale.Content != nil {
+				t.Fatal("stale Context replay accepted against newer real Manifest")
+			}
+		}
+		foreign := lock
+		foreign.TenantID = "tenant-other"
+		if denied, err := New(pool).ReadWorkspaceContextData(ctx, foreign, logicalPath, split); err == nil || denied.Content != nil {
+			t.Fatal("foreign tenant Context read accepted")
+		}
 	}
 	if historical[0].Digest == historical[1].Digest {
 		t.Fatal("distinct historical revisions must not alias the same digest key")
@@ -124,6 +153,9 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 	}
 	if _, err := freshRepo.ReadVerifiedWorkspaceAsset(ctx, lock, logicalPath, split); !errors.Is(err, ErrWorkspaceAssetNotFound) {
 		t.Fatalf("old path incorrectly exposed as current after empty revision: %v", err)
+	}
+	if denied, err := freshRepo.ReadWorkspaceContextData(ctx, lock, logicalPath, split); !errors.Is(err, ErrWorkspaceAssetNotFound) || denied.Content != nil {
+		t.Fatalf("removed path Context read accepted: %v", err)
 	}
 	for idx, asset := range historical {
 		oldBytes, err := split.ReadAsset(ctx, lock.TenantID, lock.WorkspaceID, asset)
@@ -173,5 +205,6 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 			t.Fatalf("historical revision %d lost its exact immutable reference: count=%d err=%v", idx+1, matched, err)
 		}
 	}
+	t.Log("REAL MINIO CONTEXT PASS: v1/v2 data-only projection and decode; stale replay, foreign scope and removed path denied")
 	t.Log("REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS; immutable revisions and refs retained; both GC claims DENIED; no S3 DELETE")
 }
