@@ -71,8 +71,8 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 				pair.receipt.Signature = ed25519.Sign(key, append([]byte(EvaluationReportSignatureDomain), pair.receipt.Raw...))
 				pair.trust.Window.ReportDigest = hash(pair.receipt.Raw)
 			}
-			scope := RepositoryBaselineScope{IssueURL: "https://github.com/acme/example/issues/1", TargetBranch: "main", IntegrationCommit: strings.Repeat("b", 40), RequireProtectedBranch: true}
-			observed := issuegoal.PublicBaselineInspection{Schema: issuegoal.PublicBaselineInspectionVersion, IssueURL: scope.IssueURL, TargetBranch: scope.TargetBranch, ExperimentBaselineSHA: strings.Repeat("a", 40), IntegrationBaselineSHA: scope.IntegrationCommit, ObservedBranchHeadSHA: scope.IntegrationCommit, BranchProtected: true}
+			scope := RepositoryBaselineScope{RepositoryID: 123, IssueURL: "https://github.com/acme/example/issues/1", TargetBranch: "main", IntegrationCommit: strings.Repeat("b", 40), RequireProtectedBranch: true}
+			observed := issuegoal.IdentityBoundBaselineInspection{Schema: issuegoal.IdentityBoundBaselineInspectionVersion, RepositoryID: 123, Baseline: issuegoal.PublicBaselineInspection{Schema: issuegoal.PublicBaselineInspectionVersion, IssueURL: scope.IssueURL, TargetBranch: scope.TargetBranch, ExperimentBaselineSHA: strings.Repeat("a", 40), IntegrationBaselineSHA: scope.IntegrationCommit, ObservedBranchHeadSHA: scope.IntegrationCommit, BranchProtected: true}}
 			repo, err := json.Marshal(observed)
 			if err != nil {
 				t.Fatal(err)
@@ -130,7 +130,8 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 			if tc.want != EvaluationHold {
 				for _, unavailable := range []*repositoryObservationFixture{
 					{observation: observed, err: errors.New("unavailable")},
-					{observation: issuegoal.PublicBaselineInspection{}},
+					{observation: issuegoal.IdentityBoundBaselineInspection{}},
+					{observation: issuegoal.IdentityBoundBaselineInspection{Schema: observed.Schema, RepositoryID: 456, Baseline: observed.Baseline}},
 				} {
 					if got := evaluateReobservedRepositorySafetyPolicy(context.Background(), unavailable, scope, trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got != (SafetyDimensionSummary{EvaluationHold, EvaluationHold, EvaluationHold}) {
 						t.Fatalf("unverified provider must hold: %+v", got)

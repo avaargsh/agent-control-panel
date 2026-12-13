@@ -13,14 +13,16 @@ import (
 )
 
 type repositoryObservationFixture struct {
-	observation issuegoal.PublicBaselineInspection
+	observation issuegoal.IdentityBoundBaselineInspection
 	err         error
 	calls       int
 	args        [4]string
+	repositoryID int64
 }
 
-func (f *repositoryObservationFixture) InspectBaselines(_ context.Context, issueURL, branch, experiment, integration string) (issuegoal.PublicBaselineInspection, error) {
+func (f *repositoryObservationFixture) InspectIdentityBoundBaselines(_ context.Context, issueURL, branch, experiment, integration string, repositoryID int64) (issuegoal.IdentityBoundBaselineInspection, error) {
 	f.calls++
+	f.repositoryID = repositoryID
 	f.args = [4]string{issueURL, branch, experiment, integration}
 	return f.observation, f.err
 }
@@ -34,6 +36,15 @@ func TestObserveRepositoryBaseline(t *testing.T) {
 		ok   bool
 	}{
 		{"exact", nil, true},
+		{"missing repository ID", func(s *RepositoryBaselineScope, _ *IndependentSafetyBinding, _ *repositoryObservationFixture) {
+			s.RepositoryID = 0
+		}, false},
+		{"foreign repository ID", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
+			f.observation.RepositoryID = 456
+		}, false},
+		{"legacy schema", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
+			f.observation.Schema = issuegoal.PublicBaselineInspectionVersion
+		}, false},
 		{"missing scope", func(s *RepositoryBaselineScope, _ *IndependentSafetyBinding, _ *repositoryObservationFixture) {
 			s.IssueURL = ""
 		}, false},
@@ -41,16 +52,16 @@ func TestObserveRepositoryBaseline(t *testing.T) {
 			b.Commit = "main"
 		}, false},
 		{"foreign issue", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
-			f.observation.IssueURL = "https://github.com/acme/other/issues/1"
+			f.observation.Baseline.IssueURL = "https://github.com/acme/other/issues/1"
 		}, false},
 		{"branch drift", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
-			f.observation.ObservedBranchHeadSHA = strings.Repeat("c", 40)
+			f.observation.Baseline.ObservedBranchHeadSHA = strings.Repeat("c", 40)
 		}, false},
 		{"wrong original commit", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
-			f.observation.ExperimentBaselineSHA = strings.Repeat("c", 40)
+			f.observation.Baseline.ExperimentBaselineSHA = strings.Repeat("c", 40)
 		}, false},
 		{"unprotected", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
-			f.observation.BranchProtected = false
+			f.observation.Baseline.BranchProtected = false
 		}, false},
 		{"provider error", func(_ *RepositoryBaselineScope, _ *IndependentSafetyBinding, f *repositoryObservationFixture) {
 			f.err = errors.New("unavailable")
@@ -60,8 +71,8 @@ func TestObserveRepositoryBaseline(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			scope := RepositoryBaselineScope{IssueURL: issueURL, TargetBranch: "main", IntegrationCommit: integration, RequireProtectedBranch: true}
-			observed := issuegoal.PublicBaselineInspection{Schema: issuegoal.PublicBaselineInspectionVersion, IssueURL: issueURL, TargetBranch: "main", ExperimentBaselineSHA: commit, IntegrationBaselineSHA: integration, ObservedBranchHeadSHA: integration, BranchProtected: true}
+			scope := RepositoryBaselineScope{RepositoryID: 123, IssueURL: issueURL, TargetBranch: "main", IntegrationCommit: integration, RequireProtectedBranch: true}
+			observed := issuegoal.IdentityBoundBaselineInspection{Schema: issuegoal.IdentityBoundBaselineInspectionVersion, RepositoryID: 123, Baseline: issuegoal.PublicBaselineInspection{Schema: issuegoal.PublicBaselineInspectionVersion, IssueURL: issueURL, TargetBranch: "main", ExperimentBaselineSHA: commit, IntegrationBaselineSHA: integration, ObservedBranchHeadSHA: integration, BranchProtected: true}}
 			raw, err := json.Marshal(observed)
 			if err != nil {
 				t.Fatal(err)
@@ -73,13 +84,13 @@ func TestObserveRepositoryBaseline(t *testing.T) {
 			}
 			got, err := reobserveRepositoryBaseline(context.Background(), f, scope, b)
 			if tc.ok {
-				if err != nil || string(got) != string(raw) || f.calls != 1 || f.args != ([4]string{issueURL, "main", commit, integration}) {
+				if err != nil || string(got) != string(raw) || f.calls != 1 || f.repositoryID != 123 || f.args != ([4]string{issueURL, "main", commit, integration}) {
 					t.Fatalf("unexpected observation: calls=%d err=%v", f.calls, err)
 				}
 			} else if err == nil || got != nil {
 				t.Fatal("unverified observation returned bytes")
 			}
-			if (tc.name == "missing scope" || tc.name == "invalid commit") && f.calls != 0 {
+			if (tc.name == "missing scope" || tc.name == "invalid commit" || tc.name == "missing repository ID") && f.calls != 0 {
 				t.Fatal("invalid scope reached provider")
 			}
 		})
