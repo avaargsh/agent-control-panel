@@ -214,6 +214,7 @@ jobs:
           grep --fixed-strings -- 'REAL MINIO CONTEXT PASS: v1/v2 data-only projection and decode; stale replay, foreign scope and removed path denied' "$RUNNER_TEMP/minio-history-pg.log"
           grep -Fq -- 'REAL MINIO INLINE BOUNDARY PASS: 1 MiB round trip, 1 MiB + 1 artifact readable, zero oversized context reads' "$RUNNER_TEMP/minio-history-pg.log"
           grep -Eq -- 'REAL MINIO ARTIFACT REF PASS: bytes=[1-9][0-9]* wire_sha256=[0-9a-f]{64} removed path denied$' "$RUNNER_TEMP/minio-history-pg.log"
+          grep -Fq -- 'REAL MINIO REFERENCE CONSUMPTION PASS: v1/v2 and 1 MiB verified; stale, forged, foreign, removed and oversized references denied before blob read' "$RUNNER_TEMP/minio-history-pg.log"
       - name: Revoke real reader principal and prove provider blocks existing object
         shell: bash
         env:

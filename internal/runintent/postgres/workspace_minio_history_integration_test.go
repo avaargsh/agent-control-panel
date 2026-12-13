@@ -69,6 +69,12 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 	var receipts [2]WorkspaceCommitReceipt
 	var inputs [2]WorkspaceCommitInput
 	var firstContextWire []byte
+	var firstRefWire, latestRefWire []byte
+	refReads := 0
+	refReader := contextAssetReadFunc(func(ctx context.Context, tenant, id string, asset workspace.Asset) ([]byte, error) {
+		refReads++
+		return split.ReadAsset(ctx, tenant, id, asset)
+	})
 	for idx := 0; idx < 2; idx++ {
 		payload := []byte([]string{
 			"P0-2B6 v1 immutable historical report on real MinIO and PostgreSQL16",
@@ -130,6 +136,35 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		if denied, err := New(pool).ReadWorkspaceContextData(ctx, foreign, logicalPath, split); err == nil || denied.Content != nil {
 			t.Fatal("foreign tenant Context read accepted")
 		}
+		ref, err := New(pool).ReadWorkspaceContextArtifactRef(ctx, lock, logicalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latestRefWire, err = json.Marshal(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := New(pool).ReadWorkspaceContextDataFromArtifactRef(ctx, lock, logicalPath, latestRefWire, refReader)
+		if err != nil || refReads != idx+1 || bound.Asset != asset || bound.ManifestRevision != receipt.Revision ||
+			bound.ManifestDigest != receipt.ManifestDigest || !bytes.Equal(bound.Content, payload) ||
+			bound.TrustLevel != "untrusted" || bound.InstructionAuthority != "none" {
+			t.Fatalf("reference-bound real read revision %d: calls=%d err=%v", idx+1, refReads, err)
+		}
+		if idx == 0 {
+			firstRefWire = latestRefWire
+		} else {
+			denied, err := New(pool).ReadWorkspaceContextDataFromArtifactRef(ctx, lock, logicalPath, firstRefWire, refReader)
+			if !errors.Is(err, workspace.ErrInvalidContextData) || denied.Content != nil || refReads != idx+1 {
+				t.Fatalf("stale reference reached real reader: calls=%d err=%v", refReads, err)
+			}
+		}
+		forged := bytes.Replace(latestRefWire, []byte(`"none"`), []byte(`"admin"`), 1)
+		if denied, err := New(pool).ReadWorkspaceContextDataFromArtifactRef(ctx, lock, logicalPath, forged, refReader); !errors.Is(err, workspace.ErrInvalidContextData) || denied.Content != nil || refReads != idx+1 {
+			t.Fatalf("forged reference reached real reader: calls=%d err=%v", refReads, err)
+		}
+		if denied, err := New(pool).ReadWorkspaceContextDataFromArtifactRef(ctx, foreign, logicalPath, latestRefWire, refReader); !errors.Is(err, ErrWorkspaceScope) || denied.Content != nil || refReads != idx+1 {
+			t.Fatalf("foreign reference reached real reader: calls=%d err=%v", refReads, err)
+		}
 	}
 	if historical[0].Digest == historical[1].Digest {
 		t.Fatal("distinct historical revisions must not alias the same digest key")
@@ -156,6 +191,9 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 	}
 	if denied, err := freshRepo.ReadWorkspaceContextData(ctx, lock, logicalPath, split); !errors.Is(err, ErrWorkspaceAssetNotFound) || denied.Content != nil {
 		t.Fatalf("removed path Context read accepted: %v", err)
+	}
+	if denied, err := freshRepo.ReadWorkspaceContextDataFromArtifactRef(ctx, lock, logicalPath, latestRefWire, refReader); !errors.Is(err, ErrWorkspaceAssetNotFound) || denied.Content != nil || refReads != 2 {
+		t.Fatalf("removed reference reached real reader: calls=%d err=%v", refReads, err)
 	}
 	for idx, asset := range historical {
 		oldBytes, err := split.ReadAsset(ctx, lock.TenantID, lock.WorkspaceID, asset)
@@ -206,6 +244,7 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		}
 	}
 	verifyMinIOContextBoundary(t, split)
+	t.Log("REAL MINIO REFERENCE CONSUMPTION PASS: v1/v2 and 1 MiB verified; stale, forged, foreign, removed and oversized references denied before blob read")
 	t.Log("REAL MINIO CONTEXT PASS: v1/v2 data-only projection and decode; stale replay, foreign scope and removed path denied")
 	t.Log("REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS; immutable revisions and refs retained; both GC claims DENIED; no S3 DELETE")
 }
@@ -277,6 +316,23 @@ func verifyMinIOContextBoundary(t *testing.T, split *s3blob.SplitRoleStore) {
 	}
 	if checked, err := New(pool).ValidateWorkspaceContextArtifactRef(ctx, lock, assets[1].Path, refWire); err != nil || checked != ref {
 		t.Fatalf("validate real artifact reference: %v", err)
+	}
+	if denied, err := fresh.ReadWorkspaceContextDataFromArtifactRef(ctx, lock, assets[1].Path, refWire, reader); !errors.Is(err, workspace.ErrInvalidContextData) || denied.Content != nil || calls != 0 {
+		t.Fatalf("oversized reference reached real reader: calls=%d err=%v", calls, err)
+	}
+	inlineRef, err := fresh.ReadWorkspaceContextArtifactRef(ctx, lock, assets[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineWire, err := json.Marshal(inlineRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := fresh.ReadWorkspaceContextDataFromArtifactRef(ctx, lock, assets[0].Path, inlineWire, reader)
+	if err != nil || calls != 1 || !bytes.Equal(bound.Content, payload[:limit]) ||
+		bound.ManifestRevision != receipt.Revision || bound.ManifestDigest != receipt.ManifestDigest ||
+		bound.TrustLevel != "untrusted" || bound.InstructionAuthority != "none" {
+		t.Fatalf("reference at inline limit: calls=%d err=%v", calls, err)
 	}
 	remove := WorkspaceCommitInput{CommitID: "inline-remove", ExpectedRevision: receipt.Revision}
 	if _, err := repo.CommitStagedWorkspace(ctx, lock, remove, nil); err != nil {
