@@ -116,6 +116,18 @@ func TestIndependentSafetyPolicy(t *testing.T) {
 			if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, rs, rr, expired, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold {
 				t.Fatalf("expired source must hold: %+v", got)
 			}
+			if tc.want != EvaluationHold {
+				for _, resource := range []string{"repo-456", "repo-0123"} {
+					foreign, foreignReceipt := source(BaselineRepository, "repo-source", resource, trust.Binding.RepositoryBaselineDigest, 3)
+					if got := EvaluateSourceBoundSafetyPolicy(trust, receipt, foreign, foreignReceipt, es, er, policy, a, ar, b, br, now); got.Overall != tc.want {
+						t.Fatalf("fixture must have valid offline signature: %+v", got)
+					}
+					unqueried := &repositoryObservationFixture{observation: observed}
+					if got := evaluateReobservedRepositorySafetyPolicy(context.Background(), unqueried, scope, trust, receipt, foreign, foreignReceipt, es, er, policy, a, ar, b, br, now); got.Overall != EvaluationHold || unqueried.calls != 0 {
+						t.Fatalf("foreign signed resource must hold before I/O: %+v calls=%d", got, unqueried.calls)
+					}
+				}
+			}
 			reader := &repositoryObservationFixture{observation: observed}
 			if got := evaluateReobservedRepositorySafetyPolicy(context.Background(), reader, scope, trust, receipt, rs, rr, es, er, policy, a, ar, b, br, now); got.Overall != tc.want {
 				t.Fatalf("reobserved got %+v want %s", got, tc.want)
