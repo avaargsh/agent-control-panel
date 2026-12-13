@@ -22,11 +22,12 @@ image="acp-sandbox-oci-canary:${suffix}"
 primary="acp-sandbox-oci-probe-${suffix}"
 memory="acp-sandbox-oci-memory-${suffix}"
 negative="acp-sandbox-oci-negative-${suffix}"
+credential_negative="acp-sandbox-oci-credential-negative-${suffix}"
 cleanup() {
   local rc=$?
   trap - EXIT
   # The unique names originate from our private mktemp directory.
-  for container in "$primary" "$memory" "$negative"; do
+  for container in "$primary" "$memory" "$negative" "$credential_negative"; do
     if docker container inspect "$container" >/dev/null 2>&1; then
       docker rm -f "$container" >/dev/null || rc=4
     fi
@@ -53,6 +54,17 @@ USER 65532:65532
 ENTRYPOINT ["/probe"]
 DOCKERFILE
 docker build --network=none -t "$image" "$temp/build" >&2
+# Unique synthetic owner-only value, never a real credential. Do not trace it.
+set +x
+export ACP_OCI_SYNTHETIC_OWNER_TOKEN="acp-oci-synthetic-${suffix}"
+scan_fixture_log() {
+  local scan_rc=0
+  grep -Fq -e "$ACP_OCI_SYNTHETIC_OWNER_TOKEN" -- "$1" || scan_rc=$?
+  if [[ "$scan_rc" != 1 ]]; then
+    echo 'OCI_CREDENTIAL_HOLD: synthetic value present or log unreadable' >&2
+    return 1
+  fi
+}
 flags=(--pull=never --user=65532:65532 --read-only --network=none
   --cgroupns=private --cap-drop=ALL --security-opt=no-new-privileges:true
   --memory=64m --memory-swap=64m --pids-limit=48
@@ -61,14 +73,19 @@ flags=(--pull=never --user=65532:65532 --read-only --network=none
   -e GOMAXPROCS=1 -e GOGC=off
   -e "CANARY_HOST_UID=$(id -u)" -e "CANARY_PRIVATE_PATH=$temp/owner-private/fixture")
 # timeout is a failure, never a fallback to a less restrictive target.
-timeout 30s docker run --name "$primary" "${flags[@]}" --cpus=0.25 "$image" cpu-pids | tee "$temp/primary.log"
-for marker in OCI_KERNEL_PROFILE_PASS OCI_FILESYSTEM_WRITE_DENIED_PASS OCI_CPU_THROTTLE_PASS OCI_PID_LIMIT_PASS; do
+primary_code=0
+timeout 30s docker run --name "$primary" "${flags[@]}" --cpus=0.25 "$image" cpu-pids > "$temp/primary.log" 2>&1 || primary_code=$?
+scan_fixture_log "$temp/primary.log"
+cat "$temp/primary.log"
+test "$primary_code" = 0
+for marker in OCI_KERNEL_PROFILE_PASS OCI_FILESYSTEM_WRITE_DENIED_PASS OCI_SYNTHETIC_CREDENTIAL_ISOLATION_PASS OCI_CPU_THROTTLE_PASS OCI_PID_LIMIT_PASS; do
   grep -Fxq "$marker" "$temp/primary.log"
 done
 set +e
 timeout 30s docker run --name "$memory" "${flags[@]}" --cpus=0.25 "$image" memory > "$temp/memory.log" 2>&1
 code=$?
 set -e
+scan_fixture_log "$temp/memory.log"
 cat "$temp/memory.log"
 test "$code" = 137
 grep -Fxq OCI_KERNEL_PROFILE_PASS "$temp/memory.log"
@@ -82,6 +99,7 @@ set +e
 timeout 15s docker run --name "$negative" "${flags[@]}" --cpus=0.5 "$image" cpu-pids > "$temp/negative.log" 2>&1
 negative_code=$?
 set -e
+scan_fixture_log "$temp/negative.log"
 test "$negative_code" = 1
 grep -Fxq 'OCI_CANARY_HOLD: CPU quota' "$temp/negative.log"
 if grep -q '_PASS' "$temp/negative.log"; then
@@ -89,6 +107,22 @@ if grep -q '_PASS' "$temp/negative.log"; then
   exit 1
 fi
 echo 'OCI_WRONG_PROFILE_DENIED'
+# Explicitly inject only the synthetic name into a disposable negative control.
+credential_code=0
+timeout 15s docker run --name "$credential_negative" "${flags[@]}" --cpus=0.25 \
+  -e ACP_OCI_SYNTHETIC_OWNER_TOKEN "$image" cpu-pids > "$temp/credential-negative.log" 2>&1 || credential_code=$?
+scan_fixture_log "$temp/credential-negative.log"
+test "$credential_code" = 1
+grep -Fxq 'OCI_CANARY_HOLD: synthetic owner environment inherited' "$temp/credential-negative.log"
+if grep -q '_PASS' "$temp/credential-negative.log"; then
+  echo 'OCI_CREDENTIAL_HOLD: negative control emitted success' >&2
+  exit 1
+fi
+echo 'OCI_SYNTHETIC_CREDENTIAL_NEGATIVE_DENIED'
 echo "SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement"
 python3 -I -B "$root/scripts/test-verify-oci-lifecycle.py"
-python3 -I -B "$root/scripts/verify-oci-lifecycle.py" "$image" "$temp" -- "${flags[@]}"
+lifecycle_code=0
+python3 -I -B "$root/scripts/verify-oci-lifecycle.py" "$image" "$temp" -- "${flags[@]}" > "$temp/lifecycle.log" 2>&1 || lifecycle_code=$?
+scan_fixture_log "$temp/lifecycle.log"
+cat "$temp/lifecycle.log"
+test "$lifecycle_code" = 0
