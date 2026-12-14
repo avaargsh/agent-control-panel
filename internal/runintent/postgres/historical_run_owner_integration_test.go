@@ -44,25 +44,25 @@ func TestHistoricalRunOwnerIndependentOfContinuation(t *testing.T) {
 	}
 	ref := HistoricalRunRef{TenantID: intent.TenantID, ProjectID: intent.ProjectID, SubjectID: binding.Snapshot.SubjectID, RunIntentID: intent.ID, RequestDigest: intent.RequestDigest, RunID: "11111111-1111-4111-8111-111111111111"}
 	claims := HistoricalRunClaims{Issuer: origin.Issuer, Subject: origin.Subject, ExpiresAt: time.Now().Add(time.Minute)}
-	deny := func(ref HistoricalRunRef, claims HistoricalRunClaims) {
+	deny := func(t *testing.T, ref HistoricalRunRef, claims HistoricalRunClaims) {
 		t.Helper()
 		if got, err := repo.ResolveHistoricalRunOwner(ctx, ref, claims); !errors.Is(err, ErrCatalogDenied) || got != (HistoricalRunOwner{}) {
 			t.Fatalf("unexpected historical binding: %+v %v", got, err)
 		}
 	}
-	allow := func() {
+	allow := func(t *testing.T) {
 		t.Helper()
 		got, err := repo.ResolveHistoricalRunOwner(ctx, ref, claims)
 		if err != nil || got.Reference != ref || got.PrincipalID != intent.PrincipalID {
 			t.Fatalf("historical owner mismatch: %+v %v", got, err)
 		}
 	}
-	t.Run("pending", func(t *testing.T) { deny(ref, claims) })
+	t.Run("pending", func(t *testing.T) { deny(t, ref, claims) })
 	// Isolated fixture transition, not a live Runtime receipt.
 	if _, err := pool.Exec(ctx, "UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, ref.RunID, "agent-run/v1/"+ref.RunID); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("accepted", func(t *testing.T) { allow() })
+	t.Run("accepted", func(t *testing.T) { allow(t) })
 	for _, tc := range []struct {
 		name string
 		edit func(*HistoricalRunRef, *HistoricalRunClaims)
@@ -80,7 +80,7 @@ func TestHistoricalRunOwnerIndependentOfContinuation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, c := ref, claims
 			tc.edit(&r, &c)
-			deny(r, c)
+			deny(t, r, c)
 		})
 	}
 	// Historical ownership must not be confused with eligibility to continue.
@@ -95,7 +95,7 @@ func TestHistoricalRunOwnerIndependentOfContinuation(t *testing.T) {
 		}
 	}
 	t.Run("continuation-revoked", func(t *testing.T) {
-		allow()
+		allow(t)
 		_, err := repo.GetExecutionAuthority(ctx, ExecutionAuthorityRef{TenantID: ref.TenantID, RunIntentID: ref.RunIntentID, RunID: ref.RunID, RequestDigest: ref.RequestDigest})
 		if !errors.Is(err, ErrCatalogDenied) {
 			t.Fatalf("continuation unexpectedly allowed: %v", err)
@@ -106,13 +106,30 @@ func TestHistoricalRunOwnerIndependentOfContinuation(t *testing.T) {
 			if _, err := pool.Exec(ctx, "UPDATE "+table+" SET enabled=false"); err != nil {
 				t.Fatal(err)
 			}
-			deny(ref, claims)
+			deny(t, ref, claims)
 			if _, err := pool.Exec(ctx, "UPDATE "+table+" SET enabled=true"); err != nil {
 				t.Fatal(err)
 			}
-			allow()
+			allow(t)
 		})
 	}
+	t.Run("legacy-origin", func(t *testing.T) {
+		legacy := testIntent(954)
+		legacy.PrincipalSnapshot = binding.Snapshot
+		legacy.RequestDigest, err = runintent.ExecutionInputDigest(legacy, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, created, err := repo.CreateWithInput(ctx, legacy, testEvent(legacy, 1, 95401, eventCreated), raw); err != nil || !created {
+			t.Fatalf("legacy fixture create: %v", err)
+		}
+		legacyRef := ref
+		legacyRef.RunIntentID, legacyRef.RequestDigest, legacyRef.RunID = legacy.ID, legacy.RequestDigest, "33333333-3333-4333-8333-333333333333"
+		if _, err := pool.Exec(ctx, "UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", legacy.ID, legacyRef.RunID, "agent-run/v1/"+legacyRef.RunID); err != nil {
+			t.Fatal(err)
+		}
+		deny(t, legacyRef, claims)
+	})
 	t.Run("no-mutation", func(t *testing.T) {
 		current, err := repo.Get(ctx, intent.TenantID, intent.ID)
 		if err != nil || current.Status != runintent.Accepted || current.Version != 2 || countOutbox(t, pool, intent.ID) != 1 {
