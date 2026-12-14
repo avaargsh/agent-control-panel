@@ -70,9 +70,13 @@ func TestHistoricalRunOwnerIndependentOfContinuation(t *testing.T) {
 		{"tenant", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.TenantID = "other" }},
 		{"project", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.ProjectID = "other" }},
 		{"subject", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.SubjectID = "other" }},
-		{"intent", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.RunIntentID = "22222222-2222-4222-8222-222222222222" }},
+		{"intent", func(r *HistoricalRunRef, _ *HistoricalRunClaims) {
+			r.RunIntentID = "22222222-2222-4222-8222-222222222222"
+		}},
 		{"run", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.RunID = "22222222-2222-4222-8222-222222222222" }},
-		{"digest", func(r *HistoricalRunRef, _ *HistoricalRunClaims) { r.RequestDigest = "sha256:" + strings.Repeat("c", 64) }},
+		{"digest", func(r *HistoricalRunRef, _ *HistoricalRunClaims) {
+			r.RequestDigest = "sha256:" + strings.Repeat("c", 64)
+		}},
 		{"issuer", func(_ *HistoricalRunRef, c *HistoricalRunClaims) { c.Issuer = "https://other.test" }},
 		{"external-subject", func(_ *HistoricalRunRef, c *HistoricalRunClaims) { c.Subject = "bob" }},
 		{"expired", func(_ *HistoricalRunRef, c *HistoricalRunClaims) { c.ExpiresAt = time.Now() }},
