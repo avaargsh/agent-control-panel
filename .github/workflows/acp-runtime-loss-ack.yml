@@ -87,7 +87,7 @@ jobs:
             migration_version: '22'
             workspace_checkpoint: 'f'
           - lane: workspace-v24
-            runtime_sha: '6aaa1ca3c627e771ca8b6b1e2699f88d160fba13'
+            runtime_sha: 'b656148d42d3631435f5571116226f99577d9780'
             migration_version: '24'
             workspace_checkpoint: 't'
     runs-on: ubuntu-latest
