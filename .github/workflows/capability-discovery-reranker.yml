@@ -1,0 +1,108 @@
+name: Opt-in pretrained cross-encoder experiment
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: discovery-reranker-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cross-encoder:
+    if: >-
+      github.event.label.name == 'reranker-benchmark' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      MODEL_ID: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+      MODEL_REVISION: 9b8bd7b40e70f84c2444fa0f6545773ad74c2fa6
+      WEIGHTS_SHA256: 5daeca2481a76b5976a2bdc32f0a78532b6716da4f8cd3ff59460ef8d2f359b4
+      DATASET_SHA256: 9c0578bad7008bbc9fb3f7a0f8a0ceaadbd92a6de09ac7f60b87826261ed0f1a
+      REPORT_SHA256: 46fe5f280af1f685f7aced4657ae04105ff0343b17298d474a406a7e67addde9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify archived E5 report from fixed experiment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cross-encoder-evidence"
+          mkdir "$out"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16736469784/zip" > "$RUNNER_TEMP/e5-evidence.zip"
+          echo "b4e25ad3cedfa27cbe673540145902baf29ba247397ea185fb607f12a6877127  $RUNNER_TEMP/e5-evidence.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/e5-evidence.zip" report.json > "$out/input-report.json"
+          test "$(unzip -p "$RUNNER_TEMP/e5-evidence.zip" source-head.txt)" = '113e5bcba4cbe63cf61beae764b103138e7fbce5'
+          echo "$REPORT_SHA256  $out/input-report.json" | sha256sum --check
+      - name: Install explicit CPU runtime versions
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0'
+          python -m pip install --only-binary=:all: 'transformers==4.57.6' 'huggingface-hub==0.36.0' 'tokenizers==0.22.2' 'safetensors==0.7.0' 'sentencepiece==0.2.1'
+          python -m pip check
+      - name: Download pinned Cross-Encoder weights and tokenizer
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/cross-encoder-model"
+          mkdir "$model"
+          for file in config.json model.safetensors sentencepiece.bpe.model special_tokens_map.json tokenizer.json tokenizer_config.json; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+              --proto '=https' --proto-redir '=https' \
+              "https://huggingface.co/$MODEL_ID/resolve/$MODEL_REVISION/$file" --output "$model/$file"
+          done
+          echo "$WEIGHTS_SHA256  $model/model.safetensors" | sha256sum --check
+      - name: Run actual Cross-Encoder on frozen RRF candidates
+        working-directory: experiments/capability-discovery
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cross-encoder-evidence"
+          model="$RUNNER_TEMP/cross-encoder-model"
+          python model_artifact.py snapshot --model-dir "$model" --output "$out/manifest.json"
+          manifest_sha=$(sha256sum "$out/manifest.json" | cut -d ' ' -f 1)
+          python reranker.py --dataset challenge-dev.json --dataset-sha256 "$DATASET_SHA256" \
+            --report "$out/input-report.json" --report-sha256 "$REPORT_SHA256" \
+            --model-dir "$model" --manifest "$out/manifest.json" --manifest-sha256 "$manifest_sha" \
+            --model-id "$MODEL_ID" --model-revision "$MODEL_REVISION" > "$out/reranker-report.json"
+          git rev-parse HEAD > "$out/source-head.txt"
+          python -m pip freeze > "$out/runtime.txt"
+          sha256sum "$out/manifest.json" "$out/input-report.json" "$out/reranker-report.json"
+          python - "$out/reranker-report.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          if len(r['scores']) != 16 or r['scored_pairs'] != 31 or r['selected_threshold'] is not None:
+              raise SystemExit('unexpected candidate coverage or threshold selection')
+          print(json.dumps({'evidence_kind': r['evidence_kind'], 'scored_pairs': r['scored_pairs'],
+                            'input_metrics': r['input_metrics'], 'reranked': r['reranked']['metrics'],
+                            'sweep': [{k: v for k, v in x.items() if k != 'predictions'} for x in r['sweep']]},
+                           sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pretrained-cross-encoder-dev-evidence
+          path: ${{ runner.temp }}/cross-encoder-evidence
+          if-no-files-found: error
+          retention-days: 7
