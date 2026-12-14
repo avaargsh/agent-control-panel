@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	LabelReviewSchema = "acp.discovery-label-review/v1"
-	LabelReviewDomain = LabelReviewSchema + "\x00"
+	LabelReviewSchema             = "acp.discovery-label-review/v1"
+	LabelReviewDomain             = LabelReviewSchema + "\x00"
 	maxLabelReviewLifetimeSeconds = 15 * 60
 )
 
