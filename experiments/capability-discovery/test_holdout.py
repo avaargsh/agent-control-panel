@@ -106,7 +106,7 @@ class HoldoutTests(unittest.TestCase):
         vector_raw, vector_sha = encode(vectors)
         report = compare(self.raw, self.digest, DEV_RAW, DEV_SHA, vector_raw, vector_sha)
         self.assertEqual(report['methods']['dense']['metrics']['hit_at_k'], 1.0)
-        self.assertIn('dense', report['methods']['hybrid_rrf']['predictions']['holdout-01'])
+        self.assertIn('a-latency', report['methods']['hybrid_rrf']['predictions']['holdout-01'])
         self.assertEqual(report['vector_provenance'], 'unverified_external_vectors')
         vectors['dataset_sha256'] = DEV_SHA
         vector_raw, vector_sha = encode(vectors)
