@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Explicit disposable provider approval and audited secrets
         shell: bash
@@ -84,7 +84,7 @@ jobs:
           test "$WRITER_KEY" != "$READER_KEY"
           test "$WRITER_KEY" != "$COPY_KEY"
           test "$READER_KEY" != "$COPY_KEY"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           echo "Approved HTTPS scratch endpoint/region present; distinct credentials supplied; provider security claims still depend on real test."
       - name: Assert raw PUT and independently authorized CopyObject bypasses denied
         shell: bash
