@@ -21,7 +21,7 @@ env:
 jobs:
   journal:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -36,6 +36,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      runtime-postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: runtime_oci_contract_ci
+          POSTGRES_USER: runtime_ci
+          POSTGRES_PASSWORD: isolated-runtime-only
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U runtime_ci -d runtime_oci_contract_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       SANDBOX_JOURNAL_TEST_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/sandbox_journal_ci?sslmode=disable
     steps:
@@ -101,11 +114,98 @@ jobs:
             echo 'Demo left a Docker network' >&2
             exit 1
           fi
-      - name: Fixed synthetic OCI cgroup enforcement (non-dispatch)
-        working-directory: services/sandbox-journal
-        timeout-minutes: 4
+      - name: Checkout pinned Guard contract implementation (test only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/EngageGuard
+          ref: 03a69ed4aaef30ca46e898929438b45e258b1640
+          path: .guard-oci-contract
+          persist-credentials: false
+      - name: Checkout pinned actual Runtime (test only)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/agent-runtime
+          ref: fbead237f8d5e09480d45d605fc6ff2bf7fc0d2d
+          path: .runtime-oci-contract
+          persist-credentials: false
+      - name: Compile pinned Runtime service binaries
+        working-directory: .runtime-oci-contract
+        timeout-minutes: 5
         run: |
-          bash scripts/verify-oci-isolation.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fbead237f8d5e09480d45d605fc6ff2bf7fc0d2d"
+          go mod verify
+          go build -trimpath -o "$RUNNER_TEMP/acp-oci-runtime-api" ./cmd/acp-api
+          go build -trimpath -o "$RUNNER_TEMP/acp-oci-runtime-authority" ./cmd/guard-authority-api
+          test ! -e internal/acpocifixture
+          mkdir -p internal/acpocifixture
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-temporal.go.txt internal/acpocifixture/recovery_test.go
+          gofmt -w internal/acpocifixture/recovery_test.go
+          go test -race -c -o "$RUNNER_TEMP/acp-oci-runtime-recovery.test" ./internal/acpocifixture
+      - name: Compile pinned Guard ledger test (no execution)
+        timeout-minutes: 3
+        working-directory: .guard-oci-contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "03a69ed4aaef30ca46e898929438b45e258b1640"
+          test ! -e internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          test ! -e internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-ledger.go.txt internal/acceptance/postgres/acp_observed_oci_ledger_test.go
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-gate.go.txt internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          gofmt -w internal/acceptance/postgres/acp_observed_oci_ledger_test.go internal/acceptance/postgres/acp_observed_oci_gate_test.go
+          go mod verify
+          go test -race -c -o "$RUNNER_TEMP/acp-guard-oci-ledger.test" ./internal/acceptance/postgres
+          test ! -e cmd/acp-oci-runtime-observe
+          mkdir -p cmd/acp-oci-runtime-observe
+          cp ../services/sandbox-journal/scripts/acp-observed-oci-runtime.go.txt cmd/acp-oci-runtime-observe/main.go
+          gofmt -w cmd/acp-oci-runtime-observe/main.go
+          go build -trimpath -o "$RUNNER_TEMP/acp-oci-runtime-observer" ./cmd/acp-oci-runtime-observe
+      - name: Fixed synthetic OCI cgroup enforcement and live owner preflight (non-dispatch)
+        working-directory: services/sandbox-journal
+        timeout-minutes: 6
+        env:
+          RUNTIME_SAFETY_BIN: ${{ runner.temp }}/acp-oci-runtime-api
+          RUNTIME_EXECUTION_AUTHORITY_BIN: ${{ runner.temp }}/acp-oci-runtime-authority
+          ACP_OCI_RUNTIME_OBSERVER: ${{ runner.temp }}/acp-oci-runtime-observer
+          ACP_OCI_RUNTIME_RECOVERY_BIN: ${{ runner.temp }}/acp-oci-runtime-recovery.test
+          GUARD_RUNTIME_TEST_FIXTURE_DSN: postgres://runtime_ci:isolated-runtime-only@127.0.0.1:5433/runtime_oci_contract_ci?sslmode=disable
+          GUARD_RUNTIME_EXECUTION_TEST_DSN: postgres://guard_execution_reader:isolated-reader-only@127.0.0.1:5433/runtime_oci_contract_ci?sslmode=disable
+          GUARD_PG_DSN: postgres://sandbox_ci:sandbox-test-only@127.0.0.1:5432/guard_oci_contract_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE guard_oci_contract_ci'
+          trap 'psql "$SANDBOX_JOURNAL_TEST_DSN" -v ON_ERROR_STOP=1 -c "DROP DATABASE guard_oci_contract_ci"' EXIT
+          export ACP_OCI_LEDGER_TEST_BINARY="$RUNNER_TEMP/acp-guard-oci-ledger.test"
+          test -x "$ACP_OCI_LEDGER_TEST_BINARY"
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/acp-oci-contract.XXXXXX")"
+          export ACP_OCI_CONTRACT_FIXTURE="$fixture_dir/binding.json"
+          bash scripts/verify-oci-runtime.sh | tee "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          test -s "$ACP_OCI_CONTRACT_FIXTURE"
+          grep -Fxq 'OCI_GUARD_CONTRACT_FIXTURE_WRITTEN synthetic_only=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_REAL_CONFIG_DRIFT_DENIED_BEFORE_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_REAL_CONFIG_RESTORE_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_OWNER_GATE_ORIGINAL_STILL_CREATED_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_OWNER_GATE_RETIRED_WITHOUT_START' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'OCI_DISTINCT_LIFECYCLE_OBJECT_PASS' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LIVE_OWNER_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_DURABLE_APPROVAL_PASS terminal=unknown dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_DURABLE_APPROVAL_PASS terminal=revoked dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_APPROVAL_REVOCATION_PASS permit_not_revoked=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fxq 'ACP_OCI_RUNTIME_RECEIPT_OBSERVED isolated_attempt_turn=true' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_RUNTIME_IDENTITY_PASS isolated_attempt_turn=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_PENDING_APPROVAL_RECOVERY_PASS revision=1 permits=0 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_OCI_TEMPORAL_SAME_RUN_RECOVERY_PASS sigkill=true same_execution=true attempts=1 turns=1 checkpoints=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_OCI_TEMPORAL_CANCELLED_PASS run_cancelled=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_RUNTIME_SUPERSESSION_PASS approval_active=true permit_active=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=superseded permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Eq '^--- PASS: TestACPObservedOCIPermitLedger \(' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=unknown permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_BRANCH_PASS terminal=revoked permits=1 claims=1 dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_LEDGER_PASS synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=unknown synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          grep -Fq 'ACP_GUARD_OCI_MTLS_GATE_PASS terminal=revoked synthetic_authority=true dispatch=false' "$RUNNER_TEMP/sandbox-oci-kernel.log"
+          printf 'ACP_OCI_CONTRACT_FIXTURE=%s\n' "$ACP_OCI_CONTRACT_FIXTURE" >> "$GITHUB_ENV"
           grep -Fxq 'SANDBOX_OCI_KERNEL_PASS: bounded actual cgroup CPU/PID/memory enforcement' "$RUNNER_TEMP/sandbox-oci-kernel.log"
           grep -Fxq 'SANDBOX_OCI_LIFECYCLE_PASS: synthetic recovery only; no Permit or release authority' "$RUNNER_TEMP/sandbox-oci-kernel.log"
       - name: Smoke sandboxctl against isolated PostgreSQL (read-only)
@@ -156,3 +256,19 @@ jobs:
           text = pathlib.Path(sys.argv[2]).read_text()
           assert "Dispatch: DENIED" in text and "Release: UNVERIFIED" in text
           PY
+      - name: Verify actual Guard ActionHash against observed synthetic OCI binding
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$(git -C .guard-oci-contract rev-parse HEAD)" = "03a69ed4aaef30ca46e898929438b45e258b1640"
+          test -n "$ACP_OCI_CONTRACT_FIXTURE"
+          test -s "$ACP_OCI_CONTRACT_FIXTURE"
+          test ! -e .guard-oci-contract/internal/action/acp_observed_oci_contract_test.go
+          cp services/sandbox-journal/scripts/acp-observed-oci-contract.go.txt .guard-oci-contract/internal/action/acp_observed_oci_contract_test.go
+          cd .guard-oci-contract
+          gofmt -w internal/action/acp_observed_oci_contract_test.go
+          go mod verify
+          go test -race -count=1 -v ./internal/action -run '^TestACPObservedOCIStartContract$' | tee "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          grep -Eq '^--- PASS: TestACPObservedOCIStartContract \(' "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          grep -Fq 'ACP_GUARD_OCI_CONTRACT_PASS synthetic_only=true dispatch=false' "$RUNNER_TEMP/acp-guard-oci-contract.log"
+          rm -f -- "$ACP_OCI_CONTRACT_FIXTURE"

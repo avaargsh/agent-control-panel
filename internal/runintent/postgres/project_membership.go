@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,22 +30,47 @@ func (r *Repository) ResolveProjectMembership(ctx context.Context, tenant, proje
 	if r == nil || r.pool == nil {
 		return out, ErrCatalogUnavailable
 	}
+	return resolveProjectMembership(ctx, r.pool, "", tenant, project, claims, false)
+}
+
+type projectMembershipQuery interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// ResolveProjectMembershipInTransaction uses the supplied connection and
+// explicitly qualified catalog, never a second connection or search_path.
+// It locks the matching catalog rows FOR SHARE until the caller ends the
+// transaction. This requires a separately qualified lock-only role profile.
+// It returns a fact, not a durable authorization.
+func ResolveProjectMembershipInTransaction(ctx context.Context, tx pgx.Tx, schema, tenant, project string, claims CatalogClaims) (ProjectMembershipSnapshot, error) {
+	if ctx == nil || tx == nil || !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" {
+		return ProjectMembershipSnapshot{}, ErrCatalogUnavailable
+	}
+	return resolveProjectMembership(ctx, tx, pgx.Identifier{schema}.Sanitize()+".", tenant, project, claims, true)
+}
+
+func resolveProjectMembership(ctx context.Context, q projectMembershipQuery, prefix, tenant, project string, claims CatalogClaims, lock bool) (ProjectMembershipSnapshot, error) {
+	var out ProjectMembershipSnapshot
 	if tenant == "" || project == "" || claims.Issuer == "" || claims.Subject == "" ||
 		claims.ClientID == "" || !claims.ExpiresAt.After(time.Now()) {
 		return out, ErrCatalogDenied
 	}
-	err := r.pool.QueryRow(ctx, `
+	sql := `
 		SELECT t.tenant_id, p.project_id, i.principal_id, p.policy_revision, m.role
-		FROM admission_tenants t
-		JOIN admission_projects p ON p.tenant_id=t.tenant_id
-		JOIN admission_principals i ON i.tenant_id=t.tenant_id
-		JOIN admission_memberships m ON m.tenant_id=i.tenant_id
+		FROM ` + prefix + `admission_tenants t
+		JOIN ` + prefix + `admission_projects p ON p.tenant_id=t.tenant_id
+		JOIN ` + prefix + `admission_principals i ON i.tenant_id=t.tenant_id
+		JOIN ` + prefix + `admission_memberships m ON m.tenant_id=i.tenant_id
 		  AND m.principal_id=i.principal_id AND m.project_id=p.project_id
 		WHERE t.tenant_id=$1 AND p.project_id=$2 AND i.issuer=$3
 		  AND i.external_subject=$4 AND m.client_id=$5
 		  AND t.enabled AND p.enabled AND i.enabled AND m.enabled
-		  AND $6::timestamptz > clock_timestamp()
-	`, tenant, project, claims.Issuer, claims.Subject, claims.ClientID, claims.ExpiresAt).
+		  AND $6::timestamptz > pg_catalog.clock_timestamp()
+	`
+	if lock {
+		sql += " FOR SHARE OF t,p,i,m"
+	}
+	err := q.QueryRow(ctx, sql, tenant, project, claims.Issuer, claims.Subject, claims.ClientID, claims.ExpiresAt).
 		Scan(&out.TenantID, &out.ProjectID, &out.PrincipalID, &out.PolicyRevision, &out.Role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProjectMembershipSnapshot{}, ErrCatalogDenied

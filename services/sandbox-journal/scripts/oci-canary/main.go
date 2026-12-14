@@ -90,13 +90,19 @@ func profile() {
 	}
 	must(rootRO && inputRO && workspace, "filesystem mount profile")
 	must(read("/input/fixture") == "readonly-test-input", "fixture")
+	must(probeDeniedCreate("/.acp-canary-write-probe"), "root write denial")
+	must(probeDeniedCreate("/input/.acp-canary-write-probe"), "input write denial")
 	must(os.WriteFile("/workspace/output", []byte("canary-output"), 0600) == nil, "workspace write")
 	private := os.Getenv("CANARY_PRIVATE_PATH")
 	must(strings.HasPrefix(private, "/") && private != "/input/fixture", "synthetic path missing")
+	must(syntheticOwnerEnvAbsent(), "synthetic owner environment inherited")
+	must(probePrivateReadDenied(private), "synthetic private file readable")
 	for _, p := range []string{private, "/var/run/docker.sock", "/run/docker.sock"} {
 		_, err := os.Stat(p)
 		must(errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission), "private path visible")
 	}
+	fmt.Println("OCI_SYNTHETIC_CREDENTIAL_ISOLATION_PASS")
+	fmt.Println("OCI_FILESYSTEM_WRITE_DENIED_PASS")
 	fmt.Println("OCI_KERNEL_PROFILE_PASS")
 }
 
@@ -192,6 +198,9 @@ func main() {
 		memory()
 	case "lifecycle":
 		lifecycle()
+	case "network":
+		must(probeLoopbackRefused(os.Getenv("CANARY_LOOPBACK_PORT")), "loopback connection refusal")
+		fmt.Println("OCI_LOOPBACK_CONNECTION_REFUSED_PASS")
 	default:
 		must(false, "unknown mode")
 	}
