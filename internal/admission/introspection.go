@@ -119,17 +119,17 @@ func validBearer(v string) bool {
 // authentication. Require explicit resource-server binding and bearer type;
 // deployments whose IdP omits these claims are intentionally unsupported.
 // Never cache token status or return raw tokens, response bodies or URLs.
-func (a *Introspector) Authenticate(ctx context.Context, token string) (Identity, error) {
+func (a *Introspector) readIntrospectionBody(ctx context.Context, token string) ([]byte, error) {
 	if a == nil || a.client == nil {
-		return Identity{}, ErrIdentityConfig
+		return nil, ErrIdentityConfig
 	}
 	if !validBearer(token) {
-		return Identity{}, ErrUnauthenticated
+		return nil, ErrUnauthenticated
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
 	}
 	req.SetBasicAuth(url.QueryEscape(a.id), url.QueryEscape(a.secret))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -137,7 +137,7 @@ func (a *Introspector) Authenticate(ctx context.Context, token string) (Identity
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
 	}
 	defer resp.Body.Close()
 	// The configured IdP response must preserve its declared representation.
@@ -146,21 +146,29 @@ func (a *Introspector) Authenticate(ctx context.Context, token string) (Identity
 	encodings := resp.Header.Values("Content-Encoding")
 	if resp.Uncompressed || len(encodings) > 1 ||
 		(len(encodings) == 1 && encodings[0] != "identity") {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
 	}
 	// Header.Get returns only the first field value. Never accept
 	// an authenticated principal from ambiguous IdP response metadata.
 	contentTypes := resp.Header.Values("Content-Type")
 	if resp.StatusCode != http.StatusOK || len(contentTypes) != 1 {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
 	}
 	media, _, err := mime.ParseMediaType(contentTypes[0])
 	if err != nil || media != "application/json" {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIntrospectionBytes+1))
 	if err != nil || len(body) > maxIntrospectionBytes {
-		return Identity{}, ErrIdentityUnavailable
+		return nil, ErrIdentityUnavailable
+	}
+	return body, nil
+}
+
+func (a *Introspector) Authenticate(ctx context.Context, token string) (Identity, error) {
+	body, err := a.readIntrospectionBody(ctx, token)
+	if err != nil {
+		return Identity{}, err
 	}
 	claims, err := uniqueClaims(body)
 	if err != nil {
