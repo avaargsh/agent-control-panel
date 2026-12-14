@@ -23,7 +23,7 @@ def holdout_tasks():
         {'id': 'holdout-02', 'tenant': 'a', 'effect': 'read_only',
          'query': 'invoice total due', 'relevant': ['a-invoice']},
         {'id': 'holdout-03', 'tenant': 'b', 'effect': 'read_only',
-         'query': 'payroll salary employee', 'relevant': ['b-payroll']},
+         'query': 'employee compensation records', 'relevant': ['b-payroll']},
         {'id': 'holdout-none', 'tenant': 'a', 'effect': 'read_only',
          'query': 'lunar eclipse forecast', 'relevant': []},
     ]
@@ -57,7 +57,7 @@ class HoldoutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(raw, digest, DEV_RAW, DEV_SHA)
         value = json.loads(self.raw)
-        value['tasks'][0]['query'] = '  QUERY service latency p95 p99 '
+        value['tasks'][0]['query'] = '  QUERY service latency p95 '
         raw, digest = encode(value)
         with self.assertRaises(ValueError):
             compare(raw, digest, DEV_RAW, DEV_SHA)
