@@ -10,6 +10,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var ErrInvalidManifest = errors.New("invalid workspace manifest")
@@ -53,7 +54,7 @@ func ValidDigest(d string) bool {
 }
 
 func validPath(p string) bool {
-	if len(p) == 0 || len(p) > 512 || strings.HasPrefix(p, "/") ||
+	if len(p) == 0 || len(p) > 512 || !utf8.ValidString(p) || strings.HasPrefix(p, "/") ||
 		strings.ContainsAny(p, "\\:\x00\r\n\t") || strings.HasPrefix(p, ".") {
 		return false
 	}
