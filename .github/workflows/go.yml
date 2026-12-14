@@ -356,6 +356,50 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      - name: Require exact-source Reviewer Authority migration and recovery evidence
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/reviewer-authority-source.log"
+          go test -race -count=1 -v -run '^TestReviewer(GrantV15ForwardMigration|GrantV15RejectsDrift|RevocationV16RejectsCatalogDrift)      - name: Store verified offline preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-offline-preview-${{ github.sha }}-linux-amd64
+          path: |
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+ ./internal/runintent/postgres | tee "$log"
+          go test -race -count=1 -v -run '^TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)      - name: Store verified offline preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-offline-preview-${{ github.sha }}-linux-amd64
+          path: |
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz
+            ${{ runner.temp }}/acp-offline-preview/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+ ./cmd/acp-authority-api | tee -a "$log"
+          base=TestReviewerWriterTenantRLSPrototype
+          v18=$base/versioned_catalog_lock_activation
+          v19=$v18/versioned_owner_audit_ledger
+          v20=$v19/versioned_audit_writer_activation
+          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction"; do
+            grep -Fq -- "--- PASS: $probe (" "$log"
+          done
+          if grep -E -- '--- SKIP: TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)' "$log"; then
+            echo 'Required reviewer security probe skipped' >&2
+            exit 1
+          fi
+          echo "REVIEWER_AUTHORITY_EXACT_SOURCE_PASS=$EXPECTED_SOURCE_SHA"
       # Keep the tested archive only after the existing merge/source gates pass.
       - name: Store verified offline preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
