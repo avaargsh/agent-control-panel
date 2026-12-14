@@ -25,7 +25,7 @@ RUNTIME_SHA = "b5e2a7473189c7be5f27ccd6a17642c5b75e2459"
 RUNTIME_SCHEMA_VERSION = 22
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 QUEUE = "agent-runtime-v1"
-GO_VERSION = "go1.27.4"
+GO_VERSION = "go1.27.5"
 BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
                  ("acp", "acp-devctl", "acp-devctl"),
                  ("runtime", "acp-api", "runtime-api"),
