@@ -1,0 +1,108 @@
+name: Opt-in pretrained embedding experiment
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discovery-pretrained-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pretrained-e5:
+    if: >-
+      github.event.label.name == 'embedding-benchmark' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install explicit CPU runtime versions
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0'
+          python -m pip install --only-binary=:all: 'transformers==4.57.6' 'huggingface-hub==0.36.0' 'tokenizers==0.22.2' 'safetensors==0.7.0' 'sentencepiece==0.2.1'
+          python -m pip check
+          python -m pip freeze
+      - name: Fetch pinned public weights and tokenizer
+        env:
+          MODEL_REVISION: fd1525a9fd15316a2d503bf26ab031a61d056e98
+          WEIGHTS_SHA256: 1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477
+        run: |
+          set -euo pipefail
+          model_dir="$RUNNER_TEMP/discovery-e5-model"
+          mkdir "$model_dir"
+          for file in config.json model.safetensors sentencepiece.bpe.model special_tokens_map.json tokenizer.json tokenizer_config.json; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+              --proto '=https' --proto-redir '=https' \
+              "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$MODEL_REVISION/$file" \
+              --output "$model_dir/$file"
+          done
+          echo "$WEIGHTS_SHA256  $model_dir/model.safetensors" | sha256sum --check
+      - name: Run real pretrained CPU inference and public Dev comparison
+        working-directory: experiments/capability-discovery
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          MODEL_REVISION: fd1525a9fd15316a2d503bf26ab031a61d056e98
+          DATASET_SHA256: 9c0578bad7008bbc9fb3f7a0f8a0ceaadbd92a6de09ac7f60b87826261ed0f1a
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/discovery-e5-evidence"
+          mkdir "$out"
+          model_dir="$RUNNER_TEMP/discovery-e5-model"
+          python model_artifact.py snapshot --model-dir "$model_dir" --output "$out/manifest.json"
+          manifest_sha=$(sha256sum "$out/manifest.json" | cut -d ' ' -f 1)
+          python model_artifact.py encode --model-dir "$model_dir" --manifest "$out/manifest.json" \
+            --manifest-sha256 "$manifest_sha" --dataset challenge-dev.json --dataset-sha256 "$DATASET_SHA256" \
+            --model-id intfloat/multilingual-e5-small --model-revision "$MODEL_REVISION" \
+            --query-prefix 'query: ' --passage-prefix 'passage: ' --batch-size 8 --max-length 512 \
+            --output-dir "$out/encoded"
+          vector_sha=$(sha256sum "$out/encoded/vectors.json" | cut -d ' ' -f 1)
+          python dense.py --dataset challenge-dev.json --expected-sha256 "$DATASET_SHA256" \
+            --vectors "$out/encoded/vectors.json" --vectors-sha256 "$vector_sha" --min-similarity 0 \
+            > "$out/report.json"
+          python -m pip freeze > "$out/runtime.txt"
+          git rev-parse HEAD > "$out/source-head.txt"
+          sha256sum "$out/manifest.json" "$out/encoded/vectors.json" "$out/encoded/receipt.json" "$out/report.json"
+          python - "$out/report.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text())
+          if report['dimension'] != 384 or len(report['dense_trials']) != 16:
+              raise SystemExit('incomplete or unexpected E5 output')
+          print(json.dumps({
+              'evidence_kind': 'pretrained_cpu_public_dev_experiment',
+              'model_id': report['model_id'],
+              'model_revision': report['model_revision'],
+              'dimension': report['dimension'],
+              'dataset_sha256': report['dataset_sha256'],
+              'vectors_sha256': report['vectors_sha256'],
+              'methods': {name: arm['metrics'] for name, arm in report['methods'].items()},
+          }, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pretrained-e5-dev-evidence
+          path: ${{ runner.temp }}/discovery-e5-evidence
+          if-no-files-found: error
+          retention-days: 7
