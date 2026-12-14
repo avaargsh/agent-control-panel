@@ -1,0 +1,80 @@
+{
+  "schema": "acp.discovery-subgoal-candidate.v1",
+  "dataset_sha256": "9c0578bad7008bbc9fb3f7a0f8a0ceaadbd92a6de09ac7f60b87826261ed0f1a",
+  "approval_status": "UNREVIEWED",
+  "tasks": {
+    "hard-01": [
+      [
+        "a-latency"
+      ]
+    ],
+    "hard-02": [
+      [
+        "a-invoice"
+      ]
+    ],
+    "hard-03": [
+      [
+        "a-logs"
+      ]
+    ],
+    "paraphrase-01": [
+      [
+        "a-latency"
+      ]
+    ],
+    "paraphrase-02": [
+      [
+        "a-sales"
+      ]
+    ],
+    "paraphrase-03": [
+      [
+        "a-stock",
+        "a-zh-stock"
+      ]
+    ],
+    "cross-01": [
+      [
+        "a-sales"
+      ],
+      [
+        "a-logs"
+      ]
+    ],
+    "cross-02": [
+      [
+        "a-invoice"
+      ],
+      [
+        "a-payment"
+      ]
+    ],
+    "zh-01": [
+      [
+        "a-stock",
+        "a-zh-stock"
+      ]
+    ],
+    "zh-02": [
+      [
+        "a-stock",
+        "a-zh-stock"
+      ]
+    ],
+    "scope-01": [
+      [
+        "b-latency"
+      ]
+    ],
+    "scope-02": [
+      [
+        "a-restart"
+      ]
+    ],
+    "absent-01": [],
+    "absent-02": [],
+    "absent-03": [],
+    "absent-04": []
+  }
+}
