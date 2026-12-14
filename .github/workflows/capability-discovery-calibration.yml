@@ -1,0 +1,172 @@
+name: Opt-in synthetic calibration replay
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discovery-calibration-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  calibration:
+    if: >-
+      github.event.label.name == 'calibration-benchmark' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      E5_ID: intfloat/multilingual-e5-small
+      E5_REVISION: fd1525a9fd15316a2d503bf26ab031a61d056e98
+      E5_SHA256: 1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477
+      RERANKER_ID: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+      RERANKER_REVISION: 9b8bd7b40e70f84c2444fa0f6545773ad74c2fa6
+      RERANKER_SHA256: 5daeca2481a76b5976a2bdc32f0a78532b6716da4f8cd3ff59460ef8d2f359b4
+      DEV_SHA256: 9c0578bad7008bbc9fb3f7a0f8a0ceaadbd92a6de09ac7f60b87826261ed0f1a
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Preflight frozen public synthetic splits
+        working-directory: experiments/capability-discovery
+        run: |
+          set -euo pipefail
+          echo "$DEV_SHA256  challenge-dev.json" | sha256sum --check
+          out="$RUNNER_TEMP/calibration-evidence"
+          mkdir "$out"
+          git rev-parse HEAD > "$out/source-head.txt"
+          sha256sum challenge-dev.json synthetic-calibration.json synthetic-validation.json > "$out/dataset-digests.txt"
+          cat "$out/dataset-digests.txt"
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from calibration import partition, disjoint
+          parts = []
+          for path, split in [('challenge-dev.json', 'dev'),
+                              ('synthetic-calibration.json', 'calibration'),
+                              ('synthetic-validation.json', 'holdout')]:
+              raw = Path(path).read_bytes()
+              part = partition((raw, hashlib.sha256(raw).hexdigest()), split)
+              if len(part[2]) != 16 or sum(bool(x) for x in part[2].values()) != 12:
+                  raise SystemExit('unexpected fixture coverage')
+              parts.append(part)
+          for i in range(len(parts)):
+              for j in range(i):
+                  disjoint(parts[j], parts[i])
+          print('PUBLIC_SYNTHETIC_ONLY: 3 splits; disjoint token sets and task IDs; same corpus/k')
+          PY
+      - name: Install explicit CPU runtime versions
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0'
+          python -m pip install --only-binary=:all: 'transformers==4.57.6' 'huggingface-hub==0.36.0' 'tokenizers==0.22.2' 'safetensors==0.7.0' 'sentencepiece==0.2.1'
+          python -m pip check
+          python -m pip freeze > "$RUNNER_TEMP/calibration-evidence/runtime.txt"
+      - name: Download and verify previously qualified public weights
+        run: |
+          set -euo pipefail
+          fetch_model() {
+            local id="$1" rev="$2" hash="$3" model="$4" file
+            mkdir "$model"
+            for file in config.json model.safetensors sentencepiece.bpe.model special_tokens_map.json tokenizer.json tokenizer_config.json; do
+              curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+                --proto '=https' --proto-redir '=https' \
+                "https://huggingface.co/$id/resolve/$rev/$file" --output "$model/$file"
+            done
+            echo "$hash  $model/model.safetensors" | sha256sum --check
+          }
+          fetch_model "$E5_ID" "$E5_REVISION" "$E5_SHA256" "$RUNNER_TEMP/calibration-e5"
+          fetch_model "$RERANKER_ID" "$RERANKER_REVISION" "$RERANKER_SHA256" "$RUNNER_TEMP/calibration-reranker"
+      - name: Real model calibration then conditional public synthetic validation
+        working-directory: experiments/capability-discovery
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/calibration-evidence"
+          e5="$RUNNER_TEMP/calibration-e5"
+          reranker="$RUNNER_TEMP/calibration-reranker"
+          hash() { sha256sum "$1" | cut -d ' ' -f 1; }
+          python model_artifact.py snapshot --model-dir "$e5" --output "$out/e5-manifest.json"
+          python model_artifact.py snapshot --model-dir "$reranker" --output "$out/reranker-manifest.json"
+          score_split() {
+            local file="$1" dest="$2" dataset_sha
+            dataset_sha=$(hash "$file")
+            mkdir "$dest"
+            python model_artifact.py encode --model-dir "$e5" --manifest "$out/e5-manifest.json" \
+              --manifest-sha256 "$(hash "$out/e5-manifest.json")" --dataset "$file" --dataset-sha256 "$dataset_sha" \
+              --model-id "$E5_ID" --model-revision "$E5_REVISION" --query-prefix 'query: ' --passage-prefix 'passage: ' \
+              --batch-size 8 --max-length 512 --output-dir "$dest/encoded"
+            python score_pipeline.py --dataset "$file" --dataset-sha256 "$dataset_sha" \
+              --vectors "$dest/encoded/vectors.json" --vectors-sha256 "$(hash "$dest/encoded/vectors.json")" \
+              --embedding-receipt "$dest/encoded/receipt.json" --embedding-receipt-sha256 "$(hash "$dest/encoded/receipt.json")" \
+              --model-dir "$reranker" --manifest "$out/reranker-manifest.json" \
+              --manifest-sha256 "$(hash "$out/reranker-manifest.json")" --model-id "$RERANKER_ID" \
+              --model-revision "$RERANKER_REVISION" --output-dir "$dest/scored"
+          }
+          score_split synthetic-calibration.json "$out/calibration"
+          pipeline_sha=$(hash "$out/calibration/scored/pipeline.json")
+          cal_sha=$(hash synthetic-calibration.json)
+          scores="$out/calibration/scored/scores.json"
+          python calibration.py fit --dev challenge-dev.json --dev-sha256 "$DEV_SHA256" \
+            --calibration synthetic-calibration.json --calibration-sha256 "$cal_sha" \
+            --calibration-scores "$scores" --calibration-scores-sha256 "$(hash "$scores")" \
+            --pipeline-sha256 "$pipeline_sha" --threshold-grid -10 -8 -6 -5 -4 -3 -2 -1 0 2 5 \
+            --min-recall 0.8 --min-no-answer 0.75 > "$out/policy.json"
+          policy_sha=$(hash "$out/policy.json")
+          python - "$out/policy.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = json.loads(Path(sys.argv[1]).read_text())
+          print(json.dumps({'evidence_kind': 'public_synthetic_calibration_only',
+                            'status': p['status'], 'threshold': p['threshold'],
+                            'selected_metrics': p['selected_metrics'], 'sweep': p['sweep']}, sort_keys=True))
+          PY
+          echo "$policy_sha  policy.json" > "$out/frozen-policy.sha256"
+          status=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$out/policy.json")
+          if [[ "$status" == HOLD ]]; then
+            printf '%s\n' '{"evidence_kind":"public_synthetic_validation_only","status":"NOT_RUN_CALIBRATION_HOLD"}' > "$out/validation-status.json"
+            cat "$out/validation-status.json"
+            exit 0
+          fi
+          test "$status" = CALIBRATED
+          score_split synthetic-validation.json "$out/validation"
+          test "$(hash "$out/validation/scored/pipeline.json")" = "$pipeline_sha"
+          test "$(hash "$out/policy.json")" = "$policy_sha"
+          val_scores="$out/validation/scored/scores.json"
+          python calibration.py evaluate --dev challenge-dev.json --dev-sha256 "$DEV_SHA256" \
+            --calibration synthetic-calibration.json --calibration-sha256 "$cal_sha" \
+            --calibration-scores "$scores" --calibration-scores-sha256 "$(hash "$scores")" \
+            --pipeline-sha256 "$pipeline_sha" --policy "$out/policy.json" --policy-sha256 "$policy_sha" \
+            --holdout synthetic-validation.json --holdout-sha256 "$(hash synthetic-validation.json)" \
+            --holdout-scores "$val_scores" --holdout-scores-sha256 "$(hash "$val_scores")" > "$out/validation-report.json"
+          python - "$out/validation-report.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          print(json.dumps({'evidence_kind':'public_synthetic_validation_only',
+                            'status':r['status'],'threshold':r['threshold'],'metrics':r['metrics']}, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-synthetic-calibration-evidence
+          path: ${{ runner.temp }}/calibration-evidence
+          if-no-files-found: error
+          retention-days: 7
