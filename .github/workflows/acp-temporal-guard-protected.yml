@@ -120,6 +120,7 @@ jobs:
           ACP_LIVE_GUARD_STEP: '1'
           ACP_LIVE_GUARD_CLIENT: '1'
           ACP_LIVE_GUARD_CAPABILITY: '1'
+          ACP_LIVE_GUARD_REVIEWER: '1'
           ACP_LIVE_GUARD_PROTECTED: '1'
           ACP_GUARD_TEST_BIN: ${{ runner.temp }}/live-guard-client
           ACP_LIVE_CONTINUATION: '1'
