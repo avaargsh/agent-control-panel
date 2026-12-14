@@ -77,6 +77,7 @@ jobs:
 
 
   current-runtime-candidate:
+    name: ACP Runtime recovery (${{ matrix.lane }})
     strategy:
       fail-fast: false
       matrix:
@@ -317,6 +318,30 @@ jobs:
           grep -Fq -- '--- PASS: TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture ' "$RUNNER_TEMP/same-run-model.log"
           grep -Fq 'ACP_SAME_RUN_MODEL_RECOVERY_PASS:' "$RUNNER_TEMP/same-run-model.log"
           grep -Fq 'ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate' "$RUNNER_TEMP/same-run-model.log"
+
+  runtime-recovery-qualification:
+    name: ACP Runtime recovery qualification
+    if: ${{ always() }}
+    needs:
+      - two-service-recovery
+      - current-runtime-candidate
+      - lifecycle-recovery
+      - same-run-model-synthetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every recovery dependency to succeed
+        env:
+          TWO_SERVICE: ${{ needs.two-service-recovery.result }}
+          CURRENT_RUNTIME: ${{ needs.current-runtime-candidate.result }}
+          LIFECYCLE: ${{ needs.lifecycle-recovery.result }}
+          SAME_RUN: ${{ needs.same-run-model-synthetic.result }}
+        run: |
+          set -euo pipefail
+          for result in "$TWO_SERVICE" "$CURRENT_RUNTIME" "$LIFECYCLE" "$SAME_RUN"; do
+            test "$result" = success
+          done
+          echo ACP_RUNTIME_RECOVERY_QUALIFICATION_PASS
 
 # This gate proves two independent PG stores, real mTLS acceptance/Inspect,
 # process SIGKILL, lost 201/409 ACK and full-binding recovery against
