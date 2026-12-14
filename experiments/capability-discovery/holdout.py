@@ -69,8 +69,8 @@ def load_dataset(raw, expected_sha256, split):
             text(task[field])
         task_id = task['id']
         fingerprint = query_fingerprint(task['query'])
-        if task_id in labels or fingerprint in fingerprints:
-            raise ValueError('duplicate task ID or normalized query')
+        if task_id in labels or (split == 'holdout' and fingerprint in fingerprints):
+            raise ValueError('duplicate task ID or holdout query token set')
         fingerprints.add(fingerprint)
         if type(task['relevant']) is not list:
             raise ValueError('relevant labels must be a list')
