@@ -13,7 +13,7 @@ from pathlib import Path
 from benchmark import MAX_BYTES, exact_fields, text, unique_object
 from bm25 import build as build_bm25, search as search_bm25
 from dense import MAX_VECTOR_BYTES, load_vectors
-from discovery import Capability, check_k, evaluate, rank
+from discovery import Capability, check_k, evaluate, rank, tokens
 from fusion import fuse, han_rank
 
 MAX_TASKS = 100000
@@ -22,10 +22,10 @@ MAX_CAPABILITIES = 100000
 
 def query_fingerprint(query):
     text(query)
-    normalized = ' '.join(unicodedata.normalize('NFKC', query).casefold().split())
+    normalized = sorted(tokens(unicodedata.normalize('NFKC', query).casefold()))
     if not normalized:
         raise ValueError('empty normalized query')
-    return normalized
+    return ' '.join(normalized)
 
 
 def corpus_digest(corpus):
@@ -140,7 +140,7 @@ def compare(holdout_raw, holdout_sha256, dev_raw, dev_sha256,
               'corpus_sha256': holdout_corpus_sha, 'k': k,
               'holdout_task_count': len(tasks),
               'leakage_checks': {'task_ids_disjoint': True,
-                                 'normalized_queries_disjoint': True,
+                                 'query_token_sets_disjoint': True,
                                  'frozen_corpus_equal': True},
               'methods': methods, 'trials': trials, 'token_usage': None}
 
