@@ -106,3 +106,55 @@ jobs:
           path: ${{ runner.temp }}/cross-encoder-evidence
           if-no-files-found: error
           retention-days: 7
+
+  mine-dev-pairs:
+    if: >-
+      github.event.label.name == 'dev-pair-mining' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify archived real Dev scores and export review-required pairs
+        working-directory: experiments/capability-discovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dev-pair-evidence"
+          mkdir "$out"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16738823786/zip" > "$RUNNER_TEMP/cross-encoder-dev.zip"
+          echo "3aed146e616b4cbc8378231e70f27206756b60eaa89d7b10c7f06432b81dc933  $RUNNER_TEMP/cross-encoder-dev.zip" | sha256sum --check
+          test "$(unzip -p "$RUNNER_TEMP/cross-encoder-dev.zip" source-head.txt)" = '4dd82e40b318435d6aa8f13d4c7ec8893214bb7d'
+          unzip -p "$RUNNER_TEMP/cross-encoder-dev.zip" reranker-report.json > "$out/source-report.json"
+          python pair_mining.py --dataset challenge-dev.json \
+            --dataset-sha256 9c0578bad7008bbc9fb3f7a0f8a0ceaadbd92a6de09ac7f60b87826261ed0f1a \
+            --report "$out/source-report.json" \
+            --report-sha256 0e9c5896f8329de455bb6102ae3236d54460737d1a51f99b17e27637f6398d58 \
+            > "$out/training-candidates.json"
+          git rev-parse HEAD > "$out/source-head.txt"
+          sha256sum "$out/training-candidates.json"
+          python - "$out/training-candidates.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          if r['training_approved'] is not False or r['source_split'] != 'dev':
+              raise SystemExit('unexpected training candidate status')
+          print(json.dumps({k: r[k] for k in ('evidence_kind', 'training_approved', 'counts')}, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-dev-training-candidates
+          path: ${{ runner.temp }}/dev-pair-evidence
+          if-no-files-found: error
+          retention-days: 7
