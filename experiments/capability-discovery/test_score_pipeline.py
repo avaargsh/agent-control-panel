@@ -55,7 +55,7 @@ class ScorePipelineTests(unittest.TestCase):
         rows = score_rows(pack(artifact), self.dataset, part, artifact['pipeline_sha256'])
         self.assertEqual(rows['p']['ranked'][0], 'a')
         self.assertTrue(all(d in ('invoice', 'latency') for _, d in calls))
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(pipeline['schema'], 'acp.discovery-score-pipeline.v1')
 
     def test_same_pipeline_across_splits_but_config_changes_digest(self):
