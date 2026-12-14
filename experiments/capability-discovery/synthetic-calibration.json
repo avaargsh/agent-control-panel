@@ -1,0 +1,237 @@
+{
+  "schema": "acp.discovery-benchmark.v1",
+  "split": "calibration",
+  "k": 2,
+  "corpus": [
+    {
+      "id": "a-latency",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "query service latency percentile p95 p99",
+      "active": true
+    },
+    {
+      "id": "a-availability",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "query service availability uptime status",
+      "active": true
+    },
+    {
+      "id": "a-logs",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "query service error logs stack trace",
+      "active": true
+    },
+    {
+      "id": "a-invoice",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "read invoice amount tax due date",
+      "active": true
+    },
+    {
+      "id": "a-payment",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "read payment amount settlement date",
+      "active": true
+    },
+    {
+      "id": "a-sales",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "aggregate sales revenue by region",
+      "active": true
+    },
+    {
+      "id": "a-stock",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "inventory stock warehouse quantity",
+      "active": true
+    },
+    {
+      "id": "a-zh-stock",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "库存 查询 仓库 数量",
+      "active": true
+    },
+    {
+      "id": "a-zh-price",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "商品 价格 查询",
+      "active": true
+    },
+    {
+      "id": "a-restart",
+      "tenant": "a",
+      "effect": "write",
+      "description": "restart service process",
+      "active": true
+    },
+    {
+      "id": "a-legacy",
+      "tenant": "a",
+      "effect": "read_only",
+      "description": "obsolete backup archive",
+      "active": false
+    },
+    {
+      "id": "b-latency",
+      "tenant": "b",
+      "effect": "read_only",
+      "description": "query service latency percentile p95 p99",
+      "active": true
+    },
+    {
+      "id": "b-payroll",
+      "tenant": "b",
+      "effect": "read_only",
+      "description": "employee payroll salary",
+      "active": true
+    }
+  ],
+  "tasks": [
+    {
+      "id": "sc-01",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "What is the 99th percentile of request duration?",
+      "relevant": [
+        "a-latency"
+      ]
+    },
+    {
+      "id": "sc-02",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Is the application online and reachable?",
+      "relevant": [
+        "a-availability"
+      ]
+    },
+    {
+      "id": "sc-03",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Inspect exception stack frames from the application",
+      "relevant": [
+        "a-logs"
+      ]
+    },
+    {
+      "id": "sc-04",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "When must the invoice be paid and what is its tax amount?",
+      "relevant": [
+        "a-invoice"
+      ]
+    },
+    {
+      "id": "sc-05",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Retrieve the date the payment cleared",
+      "relevant": [
+        "a-payment"
+      ]
+    },
+    {
+      "id": "sc-06",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Sum turnover grouped by geographical region",
+      "relevant": [
+        "a-sales"
+      ]
+    },
+    {
+      "id": "sc-07",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Check remaining warehouse stock units",
+      "relevant": [
+        "a-stock"
+      ]
+    },
+    {
+      "id": "sc-08",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "仓库里还有多少库存",
+      "relevant": [
+        "a-zh-stock",
+        "a-stock"
+      ]
+    },
+    {
+      "id": "sc-09",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "查看商品售价",
+      "relevant": [
+        "a-zh-price"
+      ]
+    },
+    {
+      "id": "sc-10",
+      "tenant": "b",
+      "effect": "read_only",
+      "query": "Show employee compensation records",
+      "relevant": [
+        "b-payroll"
+      ]
+    },
+    {
+      "id": "sc-11",
+      "tenant": "b",
+      "effect": "read_only",
+      "query": "Find the service p99 response duration",
+      "relevant": [
+        "b-latency"
+      ]
+    },
+    {
+      "id": "sc-12",
+      "tenant": "a",
+      "effect": "write",
+      "query": "Bring the service process up again by restarting it",
+      "relevant": [
+        "a-restart"
+      ]
+    },
+    {
+      "id": "sc-13",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Show the employee wage statement",
+      "relevant": []
+    },
+    {
+      "id": "sc-14",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Recover the retired backup file catalog",
+      "relevant": []
+    },
+    {
+      "id": "sc-15",
+      "tenant": "a",
+      "effect": "read_only",
+      "query": "Change the price of a product",
+      "relevant": []
+    },
+    {
+      "id": "sc-16",
+      "tenant": "b",
+      "effect": "read_only",
+      "query": "Compute quarterly sales totals",
+      "relevant": []
+    }
+  ]
+}
