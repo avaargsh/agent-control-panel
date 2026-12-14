@@ -53,8 +53,8 @@ def produce(raw, dataset_sha256, encoder, model_id, model_revision,
     if type(raw) is not bytes or len(raw) > MAX_BYTES or sha(raw) != dataset_sha256:
         raise ValueError('dataset bytes or digest invalid')
     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
-    if type(data) is not dict or data.get('split') not in ('dev', 'holdout'):
-        raise ValueError('explicit dev or holdout split required')
+    if type(data) is not dict or data.get('split') not in ('dev', 'calibration', 'holdout'):
+        raise ValueError('explicit dev, calibration or holdout split required')
     _, corpus, _, tasks, _, _ = load_dataset(raw, dataset_sha256, data['split'])
     text(model_id)
     text(model_revision)
