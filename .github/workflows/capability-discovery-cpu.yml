@@ -32,9 +32,9 @@ jobs:
           python - <<'PY'
           import unittest
           suite = unittest.defaultTestLoader.loadTestsFromNames([
-              'test_discovery', 'test_benchmark', 'test_hierarchy', 'test_scale', 'test_inverted', 'test_bm25', 'test_challenge', 'test_fusion'])
+              'test_discovery', 'test_benchmark', 'test_hierarchy', 'test_scale', 'test_inverted', 'test_bm25', 'test_challenge', 'test_fusion', 'test_dense'])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun < 46 or result.skipped:
+          if not result.wasSuccessful() or result.testsRun < 51 or result.skipped:
               raise SystemExit('offline acceptance failed or incomplete')
           PY
           python -m compileall -q .
