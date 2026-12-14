@@ -164,6 +164,8 @@ Use the [PR evidence template](.github/PULL_REQUEST_TEMPLATE.md) to record the b
 
 ## Documentation
 
+Security reports and contribution steps: [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
 - [Local Compose development stack](deploy/dev/README.md)
 
 - [Domain ownership](docs/architecture/DOMAIN-OWNERSHIP.md)

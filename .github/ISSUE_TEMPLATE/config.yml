@@ -1,0 +1,8 @@
+# Blank issues stay closed. Install and run problems use bug_report.yml.
+# Documentation gaps use docs_gap.yml. Suspected vulnerabilities use the
+# private-reporting section of SECURITY.md, not a public issue.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/avaargsh/agent-control-panel/blob/main/SECURITY.md#reporting-a-vulnerability
+    about: Read SECURITY.md before reporting. It points at GitHub private vulnerability reporting and Security Advisories for this repository. Do not open a public issue.

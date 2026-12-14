@@ -1,0 +1,121 @@
+name: Bug report
+description: A problem with an install or run path documented on main.
+title: "Bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem with an install or run path that the README documents today.
+
+        **Never paste tokens, OAuth secrets, DSNs with passwords, private keys, or tenant data.** Redact them before you paste a command, log, or BUILD-INFO value. A database URL that still contains a password is not safe to file.
+
+        The Offline preview, Goal install preview, and Native application install preview are short-lived, unsigned Linux/amd64 CI previews, not production releases. Checksums check integrity. They are not publisher signatures. No preview provides a complete authorized business execution stack. The local Compose stack is not an Agent task execution installation. The source build is a local checkout helper, not a production deployment. The README states that its component table does not establish a production deployment or authorize Runtime dispatch, protected effects, or provider mutations.
+
+        A suspected vulnerability does not belong in this issue. Follow [SECURITY.md](https://github.com/avaargsh/agent-control-panel/blob/main/SECURITY.md#reporting-a-vulnerability).
+
+        Guides:
+
+        - [Offline preview](https://github.com/avaargsh/agent-control-panel/blob/main/docs/operations/OFFLINE-PREVIEW.md) (`docs/operations/OFFLINE-PREVIEW.md`). Artifact workflow: [Go and PostgreSQL validation](https://github.com/avaargsh/agent-control-panel/blob/main/.github/workflows/go.yml).
+        - [Goal install preview](https://github.com/avaargsh/agent-control-panel/blob/main/docs/implementation/ISSUE-GOAL-OPERATOR-PROCESS-ACCEPTANCE.md#download-and-verify-the-non-production-linuxamd64-preview). Artifact workflow: [Live OIDC service-account admission](https://github.com/avaargsh/agent-control-panel/blob/main/.github/workflows/real-oidc-admission.yml).
+        - [Native application install preview](https://github.com/avaargsh/agent-control-panel/blob/main/deploy/dev/EXECUTION-INSTALL.md) (`deploy/dev/EXECUTION-INSTALL.md`). Artifact workflow: [development Compose](https://github.com/avaargsh/agent-control-panel/blob/main/.github/workflows/acp-dev-compose.yml).
+        - [Local Compose stack](https://github.com/avaargsh/agent-control-panel/blob/main/deploy/dev/README.md) (`deploy/dev/README.md`).
+        - [Source build](https://github.com/avaargsh/agent-control-panel/blob/main/README.md#build-and-run-the-local-operations-service).
+
+  - type: dropdown
+    id: install_path
+    attributes:
+      label: Install path
+      description: Select the path that failed. Names match the installation paths in the README.
+      options:
+        - Offline preview
+        - Goal install preview
+        - Native application install preview
+        - Local Compose stack
+        - Source build
+    validations:
+      required: true
+
+  - type: textarea
+    id: revision
+    attributes:
+      label: Source commit, or preview BUILD-INFO and artifact workflow run
+      description: For a source build or the local Compose stack, paste the full output of `git rev-parse HEAD`. For a prebuilt preview, paste BUILD-INFO.txt and the URL of the successful artifact workflow run you downloaded (Go/PG for Offline, OIDC for Goal, development Compose for Native). A pull-request artifact can use a different commit than the source head. Do not mix artifacts from unrelated revisions.
+      placeholder: 40-character commit, or BUILD-INFO.txt plus the Actions run URL
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: os_arch
+    attributes:
+      label: OS and architecture
+      description: Paste `uname -srm`. Prebuilt previews are documented for Linux/amd64.
+      placeholder: Linux 6.x x86_64
+    validations:
+      required: true
+
+  - type: input
+    id: go_version
+    attributes:
+      label: Go version
+      description: Only for a source build. Paste `go version`. go.mod requires Go 1.27.0 or newer; CI pins Go 1.27.5. The Makefile sets GOTOOLCHAIN=local and does not download a toolchain. For every other path, write "not used".
+      placeholder: go version go1.27.5 linux/amd64
+    validations:
+      required: true
+
+  - type: textarea
+    id: docker_compose_version
+    attributes:
+      label: Docker and Compose version
+      description: Only for the local Compose stack. Paste `docker version` and `docker compose version` (Compose v2). For every other path, write "not used".
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command
+      description: Paste the complete command line and the working directory. Omit tokens, OAuth secrets, DSN passwords, private keys, and tenant data.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected the command, page, or preview to do.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead, including the exit status when you have it.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      description: Paste the stdout and stderr that show the failure. Remove tokens, OAuth secrets, DSNs with passwords, private keys, and tenant data before pasting.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed tokens, OAuth secrets, DSNs with passwords, private keys, and tenant data from this report.
+          required: true
+        - label: I understand these previews and local development paths are not a production release, a signed release, or authorization for Runtime dispatch or protected effects.
+          required: true
