@@ -77,6 +77,18 @@ jobs:
 
 
   current-runtime-candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: coding-v22
+            runtime_sha: '9228829203021da68ddf56f3872a191d214df978'
+            migration_version: '22'
+            workspace_checkpoint: 'f'
+          - lane: workspace-v24
+            runtime_sha: '6aaa1ca3c627e771ca8b6b1e2699f88d160fba13'
+            migration_version: '24'
+            workspace_checkpoint: 't'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -99,18 +111,20 @@ jobs:
         with:
           path: acp
           persist-credentials: false
-      - name: Check out exact Runtime #125 candidate
+      - name: Check out exact qualified Runtime candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           repository: avaargsh/agent-runtime
-          ref: 9228829203021da68ddf56f3872a191d214df978
+          ref: ${{ matrix.runtime_sha }}
           path: runtime-source
           persist-credentials: false
       - name: Verify exact ACP and Runtime candidate sources
+        env:
+          EXPECTED_RUNTIME_SHA: ${{ matrix.runtime_sha }}
         run: |
           set -euo pipefail
           test "$(git -C acp rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C runtime-source rev-parse HEAD)" = '9228829203021da68ddf56f3872a191d214df978'
+          test "$(git -C runtime-source rev-parse HEAD)" = "$EXPECTED_RUNTIME_SHA"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
           go-version: '1.27.4'
@@ -126,10 +140,10 @@ jobs:
           set -euo pipefail
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp_candidate'
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime_candidate'
-      - name: Compile exact Runtime #125 mTLS API process
+      - name: Compile exact Runtime candidate mTLS API process
         working-directory: runtime-source
         run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
-      - name: Execute real ACP-to-Runtime lost-ACK recovery against #125
+      - name: Execute real ACP-to-Runtime lost-ACK recovery
         working-directory: acp
         env:
           ACP_CROSS_SERVICE: '1'
@@ -138,9 +152,25 @@ jobs:
         run: |
           set -euo pipefail
           export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/acp-runtime-api"
-          log="$RUNNER_TEMP/runtime-125-lost-ack.log"
+          log="$RUNNER_TEMP/runtime-candidate-lost-ack.log"
           go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect | tee "$log"
           grep -Fq -- '--- PASS: TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart (' "$log"
+          if grep -Fq -- '--- SKIP: TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart' "$log"; then
+            exit 1
+          fi
+      - name: Verify actual Runtime migration ledger after lost-ACK recovery
+        env:
+          PGPASSWORD: agent-ci
+          EXPECTED_VERSION: ${{ matrix.migration_version }}
+          EXPECTED_WORKSPACE: ${{ matrix.workspace_checkpoint }}
+        run: |
+          set -euo pipefail
+          db=(psql -h 127.0.0.1 -U postgres -d runtime_candidate -v ON_ERROR_STOP=1 -At)
+          actual="$("${db[@]}" -c 'SELECT count(*)::text || chr(58) || min(version)::text || chr(58) || max(version)::text FROM public.runtime_schema_migrations')"
+          test "$actual" = "$EXPECTED_VERSION:1:$EXPECTED_VERSION"
+          workspace="$("${db[@]}" -c "SELECT to_regclass('public.runtime_workspace_checkpoints') IS NOT NULL")"
+          test "$workspace" = "$EXPECTED_WORKSPACE"
+          printf 'ACP_RUNTIME_MIGRATION_LEDGER_PASS: version=%s workspace_checkpoint=%s\n' "$EXPECTED_VERSION" "$EXPECTED_WORKSPACE"
 
   lifecycle-recovery:
     runs-on: ubuntu-latest
