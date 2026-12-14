@@ -103,14 +103,14 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           repository: avaargsh/agent-runtime
-          ref: 22d66399b8053d1b71d7668594d5ac5b738e5330
+          ref: 9228829203021da68ddf56f3872a191d214df978
           path: runtime-source
           persist-credentials: false
       - name: Verify exact ACP and Runtime candidate sources
         run: |
           set -euo pipefail
           test "$(git -C acp rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C runtime-source rev-parse HEAD)" = '22d66399b8053d1b71d7668594d5ac5b738e5330'
+          test "$(git -C runtime-source rev-parse HEAD)" = '9228829203021da68ddf56f3872a191d214df978'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
           go-version: '1.27.4'
