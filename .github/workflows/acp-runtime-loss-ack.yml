@@ -76,6 +76,72 @@ jobs:
           go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
 
 
+  current-runtime-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out ACP PR integration head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          path: acp
+          persist-credentials: false
+      - name: Check out exact Runtime #125 candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/agent-runtime
+          ref: 22d66399b8053d1b71d7668594d5ac5b738e5330
+          path: runtime-source
+          persist-credentials: false
+      - name: Verify exact ACP and Runtime candidate sources
+        run: |
+          set -euo pipefail
+          test "$(git -C acp rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C runtime-source rev-parse HEAD)" = '22d66399b8053d1b71d7668594d5ac5b738e5330'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Assert patched Go toolchain
+        run: |
+          test "$(go env GOVERSION)" = "go1.27.4"
+          go version
+      - name: Create independent ACP and Runtime databases
+        env:
+          PGPASSWORD: agent-ci
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp_candidate'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime_candidate'
+      - name: Compile exact Runtime #125 mTLS API process
+        working-directory: runtime-source
+        run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
+      - name: Execute real ACP-to-Runtime lost-ACK recovery against #125
+        working-directory: acp
+        env:
+          ACP_CROSS_SERVICE: '1'
+          ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp_candidate?sslmode=disable
+          ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime_candidate?sslmode=disable
+        run: |
+          set -euo pipefail
+          export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/acp-runtime-api"
+          log="$RUNNER_TEMP/runtime-125-lost-ack.log"
+          go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect | tee "$log"
+          grep -Fq -- '--- PASS: TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart (' "$log"
+
   lifecycle-recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 20
