@@ -33,8 +33,8 @@ def complete():
             {"user": {"login": "runtime-independent"}, "state": "APPROVED", "commit_id": HEAD},
         ],
         "checks": [
-            {"name": "Go + PG + Race", "head_sha": HEAD, "status": "completed", "conclusion": "success"},
-            {"name": "Sandbox PG16", "head_sha": HEAD, "status": "completed", "conclusion": "success"},
+            {"id": 11, "name": "Go + PG + Race", "head_sha": HEAD, "status": "completed", "conclusion": "success"},
+            {"id": 12, "name": "Sandbox PG16", "head_sha": HEAD, "status": "completed", "conclusion": "success"},
         ],
     }
 
@@ -125,6 +125,16 @@ class P0MergePolicyTests(unittest.TestCase):
         state["protection"].pop("required_pull_request_reviews")
         self.assertEqual(evaluate(state, expected_head=HEAD), [])
 
+    def test_incomplete_review_history_cannot_clear_gate(self):
+        for record in (None, {}, {"state": "UNKNOWN"},
+                       *({"state": "CHANGES_REQUESTED", "user": user}
+                         for user in (None, "invalid", {}, {"login": " "},
+                                      {"login": " db-independent"}))):
+            with self.subTest(record=record):
+                state = complete()
+                state["reviews"].append(record)
+                self.assertDenied(state, "malformed review")
+
     def test_comment_after_requested_changes_does_not_clear_block(self):
         state = complete()
         state["reviews"].append({
@@ -213,6 +223,36 @@ class P0MergePolicyTests(unittest.TestCase):
         state = complete()
         state["protection"]["required_status_checks"]["checks"] = []
         self.assertDenied(state, "required")
+
+    def test_required_check_run_id_must_be_positive_integer(self):
+        for value in (None, 0, False, "", -1, "101", 1.5):
+            with self.subTest(value=value):
+                state = complete()
+                state["checks"][0]["id"] = value
+                self.assertDenied(state, "malformed exact-HEAD check run")
+        state = complete()
+        del state["checks"][0]["id"]
+        self.assertDenied(state, "malformed exact-HEAD check run")
+
+    def test_duplicate_required_check_run_ids_are_denied(self):
+        for first, second in (("failure", "success"), ("success", "failure"), ("success", "success")):
+            with self.subTest(first=first, second=second):
+                state = complete()
+                state["checks"][0]["conclusion"] = first
+                state["checks"].append(dict(state["checks"][0], conclusion=second))
+                self.assertDenied(state, "duplicate exact-HEAD check run ID")
+
+    def test_latest_distinct_required_check_id_is_order_independent(self):
+        for newest in ("success", "failure"):
+            for reverse in (False, True):
+                with self.subTest(newest=newest, reverse=reverse):
+                    state = complete()
+                    state["checks"][0]["conclusion"] = "failure" if newest == "success" else "success"
+                    state["checks"].append(dict(state["checks"][0], id=101, conclusion=newest))
+                    if reverse:
+                        state["checks"].reverse()
+                    reasons = evaluate(state, expected_head=HEAD)
+                    self.assertEqual(bool(reasons), newest != "success")
 
     def test_missing_or_skipped_check_is_denied(self):
         for status in ("skipped", "in_progress", "failure"):

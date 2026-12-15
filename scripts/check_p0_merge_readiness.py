@@ -124,14 +124,18 @@ def evaluate(state, *, expected_head, expected_main=None):
         errors.append("missing complete PR review history")
         reviews = []
     for r in reviews:
-        if not isinstance(r, dict):
+        state_name = r.get("state") if isinstance(r, dict) else None
+        if state_name in ("COMMENTED", "PENDING"):
             continue
-        if r.get("state") not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+        if state_name not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            errors.append("malformed review state")
             continue
-        user = r.get("user") or {}
-        login = user.get("login")
-        if isinstance(login, str) and login:
-            latest_decisive[login.lower()] = r
+        user = r.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login or any(c.isspace() for c in login):
+            errors.append("malformed review actor")
+            continue
+        latest_decisive[login.lower()] = r
     for login, record in latest_decisive.items():
         if record.get("state") == "CHANGES_REQUESTED":
             errors.append("unresolved review requests changes from " + login)
@@ -145,6 +149,7 @@ def evaluate(state, *, expected_head, expected_main=None):
             errors.append("invalid required check app binding: " + context)
             continue
         candidate = None
+        seen_check_ids = set()
         for c in checks:
             if not isinstance(c, dict) or c.get("name") != context:
                 continue
@@ -152,11 +157,15 @@ def evaluate(state, *, expected_head, expected_main=None):
                 app = c.get("app")
                 if not isinstance(app, dict) or app.get("id") != app_id:
                     continue
-            check_id = c.get("id") or 0
-            if type(check_id) is not int or check_id < 0:
+            check_id = c.get("id")
+            if type(check_id) is not int or check_id <= 0:
                 errors.append("malformed exact-HEAD check run: " + context)
                 continue
-            if candidate is None or check_id >= (candidate.get("id") or 0):
+            if check_id in seen_check_ids:
+                errors.append("duplicate exact-HEAD check run ID: " + context)
+                continue
+            seen_check_ids.add(check_id)
+            if candidate is None or check_id > candidate["id"]:
                 candidate = c
         if (candidate is None or candidate.get("head_sha") != source_head or
                 candidate.get("status") != "completed" or
