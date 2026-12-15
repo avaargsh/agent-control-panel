@@ -248,14 +248,17 @@ func TestApprovedS3WriteOnceSecurityGate(t *testing.T) {
 	if status, _ := rawS3CopyStatus(t, ctx, copier, copyFreshKey, freshKey); status != http.StatusForbidden {
 		t.Fatalf("P0 COPY WORM FAILURE: unconditioned CopyObject into ABSENT protected digest returned %d (want server 403)", status)
 	}
-	if _, err := reader.ReadAsset(ctx, tenant, workspaceID, copyFreshAsset); !errors.Is(err, ErrObjectMissing) {
-		t.Fatalf("denied COPY into absent digest left unexpected object or storage error: %v", err)
-	}
-	if status := rawS3Status(t, ctx, copier, http.MethodPut, copyFreshKey, copyFreshBytes, true); status != http.StatusOK {
-		t.Fatalf("protected fresh COPY destination rejected legitimate conditional PUT: HTTP %d", status)
-	}
-	if err := reader.VerifyAsset(ctx, tenant, workspaceID, copyFreshAsset); err != nil {
-		t.Fatalf("conditional PUT after denied COPY failed to retain verified bytes: %v", err)
+	// A GetObject response of 403 may mean an absent key when ListBucket
+	// is intentionally denied. Do not infer absence from that status.
+	// A conditional first PUT must still succeed, then the independent
+	// reader must verify the exact original bytes.
+	readStatus := rawS3Status(t, ctx, reader, http.MethodGet, copyFreshKey, nil, false)
+	if err := probeFreshCopyDestination(readStatus, func() int {
+		return rawS3Status(t, ctx, copier, http.MethodPut, copyFreshKey, copyFreshBytes, true)
+	}, func() error {
+		return reader.VerifyAsset(ctx, tenant, workspaceID, copyFreshAsset)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	t.Log("APPROVED COPY WORM CONTRACT PASS: copy-capable principal passed actual source COPY/GET and protected conditional PUT positive controls, while raw existing/fresh protected CopyObject both returned 403")
 
