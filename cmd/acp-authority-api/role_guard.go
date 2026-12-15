@@ -18,14 +18,7 @@ import (
 // relations used by GetExecutionAuthorityInput. No schema ownership, DDL,
 // table mutation, extra application-table SELECT or RLS bypass is permitted.
 func verifyAuthorityDatabaseRole(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return errors.New("ACP authority database role unavailable")
-	}
-	return verifyBoundAuthorityRole(ctx, pool, "", "", []string{
-		"run_intents", "admission_tenants", "admission_projects",
-		"admission_principals", "admission_memberships",
-		"admission_releases", "admission_sessions",
-	}, "")
+	return runpg.VerifyAuthorityDatabaseRole(ctx, pool)
 }
 
 // Reviewer authorization needs a distinct login and a different exact
