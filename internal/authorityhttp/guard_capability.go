@@ -16,6 +16,36 @@ import (
 const GuardCapabilityPath = "/internal/v1/guard-capabilities:verify"
 const GuardCapabilitySchema = "acp.guard-capability.v1"
 
+// Candidate review-only projections. Constructors require an independently authenticated
+// Guard-only listener; neither route is registered by the shipped authority API.
+const GuardReviewCapabilityPath = "/internal/v2/guard-capabilities:verify"
+const GuardReviewCapabilitySchema = "acp.guard-capability.v2"
+const GuardBoundReviewCapabilityPath = "/internal/v3/guard-capabilities:verify"
+const GuardBoundReviewCapabilitySchema = "acp.guard-capability.v3"
+
+type guardReviewCapabilityReceipt struct {
+	GuardCapabilityReceipt
+	SubjectID string `json:"subject_id"`
+}
+
+type guardBoundReviewCapabilityReceipt struct {
+	guardReviewCapabilityReceipt
+	ToolBindingDigest string `json:"tool_binding_digest"`
+	Audience          string `json:"audience"`
+}
+
+func validReviewAdmissionSubject(value string) bool {
+	if len(value) == 0 || len(value) > 255 {
+		return false
+	}
+	for _, c := range value {
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // GuardCapabilityRequest only contains selectors. It must NEVER contain the
 // tenant, authenticated identity, token, catalog snapshot, or a Permit.
 type GuardCapabilityRequest struct {
@@ -70,7 +100,7 @@ func publishedGuardBindingsIntact(p Publication) bool {
 		return false
 	}
 	config, err := decodeRelease(p.CapabilityContent)
-	if err != nil || config.SchemaVersion != "acp.release-publication.v1" ||
+	if err != nil || !validReleaseToolBindings(config) ||
 		config.TenantID != p.Authority.TenantID ||
 		config.ProjectID != p.Authority.ProjectID ||
 		config.AgentID != p.Authority.AgentID ||
@@ -140,6 +170,30 @@ type GuardCapabilityReader interface {
 func NewGuardCapabilityHandler(
 	reader GuardCapabilityReader, publisher *Publisher, guardPeer, tenant string,
 ) (http.Handler, error) {
+	return newGuardCapabilityCandidateHandler(reader, publisher, guardPeer, tenant, false, false)
+}
+
+func NewGuardReviewCapabilityCandidateHandler(
+	reader GuardCapabilityReader, publisher *Publisher, guardPeer, tenant string,
+) (http.Handler, error) {
+	return newGuardCapabilityCandidateHandler(reader, publisher, guardPeer, tenant, true, false)
+}
+
+func NewGuardBoundReviewCapabilityCandidateHandler(
+	reader GuardCapabilityReader, publisher *Publisher, guardPeer, tenant string,
+) (http.Handler, error) {
+	return newGuardCapabilityCandidateHandler(reader, publisher, guardPeer, tenant, true, true)
+}
+
+func newGuardCapabilityCandidateHandler(
+	reader GuardCapabilityReader, publisher *Publisher, guardPeer, tenant string, review, bound bool,
+) (http.Handler, error) {
+	path, schema := GuardCapabilityPath, GuardCapabilitySchema
+	if bound {
+		path, schema = GuardBoundReviewCapabilityPath, GuardBoundReviewCapabilitySchema
+	} else if review {
+		path, schema = GuardReviewCapabilityPath, GuardReviewCapabilitySchema
+	}
 	if nilReaderInterface(reader) || publisher == nil || publisher.root == nil ||
 		!validIdentity(guardPeer) || !validTenant(tenant) {
 		return nil, ErrPublicationUnavailable
@@ -156,7 +210,7 @@ func NewGuardCapabilityHandler(
 			fail(http.StatusUnauthorized, "UNAUTHENTICATED")
 			return
 		}
-		if r.URL.Path != GuardCapabilityPath || r.URL.RawPath != "" ||
+		if r.URL.Path != path || r.URL.RawPath != "" ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery || r.Method != http.MethodPost {
 			fail(http.StatusNotFound, "NOT_FOUND")
 			return
@@ -168,12 +222,18 @@ func NewGuardCapabilityHandler(
 		defer r.Body.Close()
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
 		var q GuardCapabilityRequest
-		if err != nil || json.Unmarshal(raw, &q) != nil || q.Validate() != nil {
+		if err != nil || json.Unmarshal(raw, &q) != nil || q.SchemaVersion != schema {
 			fail(http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		canonical, err := json.Marshal(q)
-		if err != nil || !bytes.Equal(bytes.TrimSpace(raw), canonical) {
+		if err != nil || !bytes.Equal(bytes.TrimSpace(raw), canonical) || (review && !bytes.Equal(raw, canonical)) {
+			fail(http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		// Reuse the existing complete selector and publication validation.
+		q.SchemaVersion = GuardCapabilitySchema
+		if q.Validate() != nil || (review && (q.CapabilityID != "sre.metrics.read" || q.CapabilityVersion != "1.0.0")) {
 			fail(http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
@@ -228,6 +288,38 @@ func NewGuardCapabilityHandler(
 		}
 		if err != nil {
 			fail(http.StatusForbidden, "CAPABILITY_DENIED")
+			return
+		}
+		if review {
+			if !validReviewAdmissionSubject(decoded.Authority.SubjectID) {
+				fail(http.StatusServiceUnavailable, "AUTHORITY_UNAVAILABLE")
+				return
+			}
+			receipt.SchemaVersion = schema
+			observed := guardReviewCapabilityReceipt{GuardCapabilityReceipt: receipt, SubjectID: decoded.Authority.SubjectID}
+			if bound {
+				config, err := decodeRelease(decoded.CapabilityContent)
+				if err != nil {
+					fail(http.StatusServiceUnavailable, "AUTHORITY_UNAVAILABLE")
+					return
+				}
+				digest, audience, err := releaseToolBinding(config, q.CapabilityID, q.CapabilityVersion)
+				if ctx.Err() != nil {
+					fail(http.StatusServiceUnavailable, "AUTHORITY_UNAVAILABLE")
+					return
+				}
+				if err != nil {
+					fail(http.StatusForbidden, "CAPABILITY_DENIED")
+					return
+				}
+				_ = json.NewEncoder(w).Encode(guardBoundReviewCapabilityReceipt{guardReviewCapabilityReceipt: observed, ToolBindingDigest: digest, Audience: audience})
+				return
+			}
+			if ctx.Err() != nil {
+				fail(http.StatusServiceUnavailable, "AUTHORITY_UNAVAILABLE")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(observed)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(receipt)
