@@ -2,9 +2,8 @@ name: Sandbox-owned Command Journal (non-dispatch)
 
 on:
   pull_request:
-    paths:
-      - 'services/sandbox-journal/**'
-      - '.github/workflows/sandbox-journal.yml'
+  push:
+    branches: [main]
   workflow_dispatch:
 
 # Coalesce superseded PR runs only; preserve main and manual evidence.
@@ -94,6 +93,20 @@ jobs:
       - name: Vet independent sandbox module
         working-directory: services/sandbox-journal
         run: go vet ./...
+      - name: Require real AgentD tenant RLS and LOGIN OID upgrade evidence
+        working-directory: services/sandbox-journal
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SANDBOX_JOURNAL_TEST_DSN"
+          go test -p 1 -race -count=1 -v -run '^(TestEvidenceReaderTwoLoginsAllSourceTables|TestAgentDEvidenceReaderOIDUpgradeRequiresExplicitReenrollment)$' ./agentd | tee "$RUNNER_TEMP/agentd-rls-gate.log"
+          for probe in TestEvidenceReaderTwoLoginsAllSourceTables TestAgentDEvidenceReaderOIDUpgradeRequiresExplicitReenrollment; do
+            grep -F -- "--- PASS: $probe (" "$RUNNER_TEMP/agentd-rls-gate.log"
+            if grep -F -- "--- SKIP: $probe" "$RUNNER_TEMP/agentd-rls-gate.log"; then
+              echo "Required AgentD security probe skipped: $probe" >&2
+              exit 1
+            fi
+          done
       - name: One-command disposable demo (Docker Compose)
         working-directory: services/sandbox-journal
         timeout-minutes: 8
