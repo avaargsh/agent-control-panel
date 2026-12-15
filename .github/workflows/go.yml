@@ -40,11 +40,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Verify Go formatting
         run: |
@@ -430,13 +430,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Build literal ACP source and validate reviewer CLI
         shell: bash
         run: |
           set -euo pipefail
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_ACP_SHA"
           go test -race -count=1 -v ./cmd/acp-goal -run '^(TestApproval(StatusCLI|DecideCLI)|TestDecodeApprovalDecisionReceipt)'
           CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/acp-goal" ./cmd/acp-goal
