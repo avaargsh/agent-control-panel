@@ -16,6 +16,77 @@ import (
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
 )
 
+func TestCandidateReleaseToolBinding(t *testing.T) {
+	capability := CapabilityContract{ID: "sre.metrics.read", Version: "1.0.0"}
+	binding := ReleaseToolBinding{
+		SchemaVersion: "acp.tool-binding.v1", CapabilityID: capability.ID, CapabilityVersion: capability.Version,
+		ToolID: "fixture-sre.metrics.read", ToolVersion: "1.0.0", Audience: "fixture-sre-executor",
+	}
+	config := ReleaseConfig{SchemaVersion: "acp.release-publication.v2", Capabilities: []CapabilityContract{capability}, ToolBindings: []ReleaseToolBinding{binding}}
+	const canonical = `{"schema_version":"acp.tool-binding.v1","capability_id":"sre.metrics.read","capability_version":"1.0.0","tool_id":"fixture-sre.metrics.read","tool_version":"1.0.0","audience":"fixture-sre-executor"}`
+	expected := sha256.Sum256([]byte(canonical))
+	digest, audience, err := releaseToolBinding(config, capability.ID, capability.Version)
+	if err != nil || digest != hex.EncodeToString(expected[:]) || audience != binding.Audience {
+		t.Fatalf("did not derive exact tuple digest: %v", err)
+	}
+	if _, _, err := releaseToolBinding(config, "sre.logs.read", "1.0.0"); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatalf("foreign selector accepted: %v", err)
+	}
+	changed := config
+	changed.ToolBindings = append([]ReleaseToolBinding(nil), config.ToolBindings...)
+	changed.ToolBindings[0].Audience = "fixture-other-executor"
+	other, _, err := releaseToolBinding(changed, capability.ID, capability.Version)
+	if err != nil || other == digest {
+		t.Fatal("audience was not bound to tool tuple digest")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ReleaseConfig)
+	}{
+		{"legacy-with-binding", func(c *ReleaseConfig) { c.SchemaVersion = "acp.release-publication.v1" }},
+		{"unknown-schema", func(c *ReleaseConfig) { c.SchemaVersion = "acp.release-publication.v3" }},
+		{"missing", func(c *ReleaseConfig) { c.ToolBindings = nil }},
+		{"duplicate", func(c *ReleaseConfig) { c.ToolBindings = append(c.ToolBindings, c.ToolBindings[0]) }},
+		{"wrong-capability", func(c *ReleaseConfig) { c.ToolBindings[0].CapabilityID = "sre.logs.read" }},
+		{"wrong-version", func(c *ReleaseConfig) { c.ToolBindings[0].CapabilityVersion = "2.0.0" }},
+		{"bad-tool", func(c *ReleaseConfig) { c.ToolBindings[0].ToolID = "" }},
+		{"bad-audience", func(c *ReleaseConfig) { c.ToolBindings[0].Audience = "other audience" }},
+		{"bad-binding-schema", func(c *ReleaseConfig) { c.ToolBindings[0].SchemaVersion = "acp.tool-binding.v2" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config
+			c.ToolBindings = append([]ReleaseToolBinding(nil), config.ToolBindings...)
+			tc.mutate(&c)
+			if validReleaseToolBindings(c) {
+				t.Fatal("invalid release binding was accepted")
+			}
+			if got, aud, err := releaseToolBinding(c, capability.ID, capability.Version); err == nil || got != "" || aud != "" {
+				t.Fatal("invalid release produced receipt values")
+			}
+		})
+	}
+	// Two mutually matching duplicate rows must not select the first tool.
+	duplicate := config
+	duplicate.Capabilities = []CapabilityContract{capability, capability}
+	duplicate.ToolBindings = []ReleaseToolBinding{binding, binding}
+	if validReleaseToolBindings(duplicate) {
+		t.Fatal("duplicate capability and binding pair accepted")
+	}
+	if _, _, err := releaseToolBinding(duplicate, capability.ID, capability.Version); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatal("duplicate candidate emitted a binding")
+	}
+	legacy := config
+	legacy.SchemaVersion = "acp.release-publication.v1"
+	legacy.ToolBindings = nil
+	if !validReleaseToolBindings(legacy) {
+		t.Fatal("legacy release shape changed")
+	}
+	if got, aud, err := releaseToolBinding(legacy, capability.ID, capability.Version); err == nil || got != "" || aud != "" {
+		t.Fatal("legacy release must not supply review binding")
+	}
+	t.Log("ACP_CANDIDATE_RELEASE_TOOL_BINDING_PASS exact_tuple=true legacy_no_binding=true invalid_denied=true executor=not_verified")
+}
+
 func TestPublishExactReleaseContentAndRejectTamper(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	config := ReleaseConfig{
