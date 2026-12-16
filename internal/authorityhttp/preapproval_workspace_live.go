@@ -24,6 +24,35 @@ func resolveCurrentProtectedWorkspace(
 	if !publicationID.MatchString(tenant) || !idPattern.MatchString(runID) || !publicationID.MatchString(workspaceID) {
 		return zero, ErrProtectedWorkspaceDenied
 	}
+	a, input, raw, err := readStableProtectedRelease(ctx, pool, publisher, tenant, runID, ErrProtectedWorkspaceDenied)
+	if err != nil {
+		return zero, err
+	}
+	got, err := resolveProtectedWorkspaceRelease(a, input, raw, tenant, runID, workspaceID, time.Now().UTC())
+	if ctx.Err() != nil || runpg.VerifyAuthorityDatabaseRole(ctx, pool) != nil || ctx.Err() != nil {
+		return zero, ErrPublicationUnavailable
+	}
+	if err != nil {
+		return zero, err
+	}
+	if !got.ReleaseExpiresAt.After(time.Now().UTC()) {
+		return zero, ErrProtectedWorkspaceDenied
+	}
+	return got, nil
+}
+
+// readStableProtectedRelease shares the existing dedicated-role, original
+// admission, content-addressed file and double catalog read boundary. It is
+// an observation, not a fence against changes after the final read.
+func readStableProtectedRelease(
+	ctx context.Context, pool *pgxpool.Pool, publisher *Publisher, tenant, runID string, denied error,
+) (Snapshot, []byte, []byte, error) {
+	if ctx == nil || ctx.Err() != nil || pool == nil || publisher == nil || publisher.root == nil {
+		return Snapshot{}, nil, nil, ErrPublicationUnavailable
+	}
+	if !publicationID.MatchString(tenant) || !idPattern.MatchString(runID) {
+		return Snapshot{}, nil, nil, denied
+	}
 	reader := runpg.New(pool)
 	read := func() (runpg.ExecutionAuthority, []byte, error) {
 		var empty runpg.ExecutionAuthority
@@ -35,7 +64,7 @@ func resolveCurrentProtectedWorkspace(
 			return empty, nil, ErrPublicationUnavailable
 		}
 		if errors.Is(err, runpg.ErrCatalogDenied) {
-			return empty, nil, ErrProtectedWorkspaceDenied
+			return empty, nil, denied
 		}
 		if err != nil || current.Ref.TenantID != tenant || current.Ref.RunID != runID ||
 			current.PrincipalID == "" || current.ReleaseID == "" ||
@@ -46,7 +75,7 @@ func resolveCurrentProtectedWorkspace(
 	}
 	current, input, err := read()
 	if err != nil {
-		return zero, err
+		return Snapshot{}, nil, nil, err
 	}
 	a := Snapshot{
 		SchemaVersion: "acp.run-authority.v1", TenantID: current.Ref.TenantID,
@@ -61,27 +90,17 @@ func resolveCurrentProtectedWorkspace(
 	}
 	raw, err := publisher.readProtectedWorkspaceRelease(a.ConfigDigest)
 	if err != nil || ctx.Err() != nil {
-		return zero, ErrPublicationUnavailable
+		return Snapshot{}, nil, nil, ErrPublicationUnavailable
 	}
 	// Re-read the independent live catalog after the file observation. A
 	// change is not a new authorization, and matching observations do not
 	// make the later distributed effect atomic.
 	fresh, freshInput, err := read()
 	if err != nil {
-		return zero, err
+		return Snapshot{}, nil, nil, err
 	}
 	if fresh != current || !bytes.Equal(freshInput, input) {
-		return zero, ErrPublicationUnavailable
+		return Snapshot{}, nil, nil, ErrPublicationUnavailable
 	}
-	got, err := resolveProtectedWorkspaceRelease(a, input, raw, tenant, runID, workspaceID, time.Now().UTC())
-	if ctx.Err() != nil || runpg.VerifyAuthorityDatabaseRole(ctx, pool) != nil || ctx.Err() != nil {
-		return zero, ErrPublicationUnavailable
-	}
-	if err != nil {
-		return zero, err
-	}
-	if !got.ReleaseExpiresAt.After(time.Now().UTC()) {
-		return zero, ErrProtectedWorkspaceDenied
-	}
-	return got, nil
+	return a, input, raw, nil
 }

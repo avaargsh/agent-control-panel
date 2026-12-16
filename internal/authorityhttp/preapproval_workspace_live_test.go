@@ -241,4 +241,90 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		t.Fatalf("cancelled source returned %+v %v", result, err)
 	}
 	t.Log("ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied tampered=unavailable missing=unavailable restored=true production=false")
+	t.Run("ProtectedComputeCurrentCatalog", func(t *testing.T) {
+		computeNow := time.Now().UTC().Truncate(time.Second)
+		a, input, release, q := computeReleaseFixture(t, "CREATE", computeNow)
+		a.RunIntentID = "44444444-4444-4444-8444-444444444444"
+		a.RunID = "55555555-5555-4555-8555-555555555555"
+		a.AgentReleaseID, a.SessionID = "release-compute-1", "session-compute-1"
+		release.AgentReleaseID = a.AgentReleaseID
+		q.RunID, q.ReleaseID, q.SessionID = a.RunID, a.AgentReleaseID, a.SessionID
+		q.ResourceRef = "agent-runtime/run/" + a.RunID
+		raw, err := json.Marshal(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.ConfigDigest = "sha256:" + sha256Hex(raw)
+		exec("INSERT INTO admission_releases VALUES ('tenant-1','project-1','agent-1','release-compute-1',$1,true)", a.ConfigDigest)
+		exec("INSERT INTO admission_sessions VALUES ('tenant-1','project-1','session-compute-1','agent-1','release-compute-1','principal-1',true)")
+		intent := runintent.Intent{
+			ID: a.RunIntentID, TenantID: a.TenantID, PrincipalID: a.PrincipalID,
+			ProjectID: a.ProjectID, AgentID: a.AgentID, ReleaseID: a.AgentReleaseID,
+			SessionID: a.SessionID, IdempotencyKey: "protected-compute-fixture", Version: 1, Status: runintent.Pending,
+		}
+		intent.RequestDigest, err = runintent.ExecutionInputDigest(intent, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := repo.ResolveCatalogAuthorization(ctx, intent, claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent.PrincipalSnapshot = binding.Snapshot
+		createdEvent := event
+		createdEvent.ID, createdEvent.AggregateID = "66666666-6666-4666-8666-666666666666", intent.ID
+		createdEvent.CorrelationID = "protected-compute-integration"
+		createdEvent.Payload = json.RawMessage(`{"run_intent_id":"44444444-4444-4444-8444-444444444444"}`)
+		if _, created, err := repo.CreateWithCatalog(ctx, intent, createdEvent, input, claims); err != nil || !created {
+			t.Fatalf("create original compute intent: %v %v", created, err)
+		}
+		file := filepath.Join(dir, sha256Hex(raw)+".json")
+		if err := os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check := func(scope string, selector protectedComputeSelector, db *pgxpool.Pool, want error) {
+			t.Helper()
+			got, err := resolveCurrentProtectedCompute(ctx, db, p, scope, selector)
+			if !errors.Is(err, want) || got != (protectedComputeObservation{}) {
+				t.Fatalf("expected zero observation / %v, got %+v / %v", want, got, err)
+			}
+		}
+		check(a.TenantID, q, reader, ErrProtectedComputeDenied)
+		exec("UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, a.RunID, "agent-run/v1/"+a.RunID)
+		got, err := resolveCurrentProtectedCompute(ctx, reader, p, a.TenantID, q)
+		ref, refErr := capabilityReference(release.Capability)
+		if err != nil || refErr != nil || got.Selector != q || got.ContractSHA256 != ref.ContractSHA256 ||
+			got.Authority.RequestDigest != intent.RequestDigest || got.Authority.RunIntentID != intent.ID ||
+			got.Authority.ConfigDigest != a.ConfigDigest || !got.ReleaseValidUntil.Equal(release.ExpiresAt) {
+			t.Fatalf("live compute observation mismatch: %+v %v %v", got, err, refErr)
+		}
+		check("tenant-2", q, reader, ErrProtectedComputeDenied)
+		check(a.TenantID, q, pool, ErrPublicationUnavailable)
+		changed := q
+		changed.ResourceRef = "sandbox-provider/sandbox-claim/other"
+		check(a.TenantID, changed, reader, ErrProtectedComputeDenied)
+		exec("GRANT UPDATE (enabled) ON " + schema + ".admission_projects TO " + role)
+		check(a.TenantID, q, reader, ErrPublicationUnavailable)
+		exec("REVOKE UPDATE (enabled) ON " + schema + ".admission_projects FROM " + role)
+		exec("UPDATE admission_releases SET enabled=false WHERE release_id='release-compute-1'")
+		check(a.TenantID, q, reader, ErrProtectedComputeDenied)
+		exec("UPDATE admission_releases SET enabled=true WHERE release_id='release-compute-1'")
+		if err := os.WriteFile(file, append(append([]byte(nil), raw...), ' '), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(a.TenantID, q, reader, ErrPublicationUnavailable)
+		if err := os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := resolveCurrentProtectedCompute(ctx, reader, p, a.TenantID, q)
+		if err != nil || recovered != got {
+			t.Fatalf("restored compute source changed observation: %+v %v", recovered, err)
+		}
+		stopped, stop := context.WithCancel(ctx)
+		stop()
+		if obs, err := resolveCurrentProtectedCompute(stopped, reader, p, a.TenantID, q); !errors.Is(err, ErrPublicationUnavailable) || obs != (protectedComputeObservation{}) {
+			t.Fatalf("cancelled compute read: %+v %v", obs, err)
+		}
+		t.Log("ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied role_drift=denied tampered=unavailable restored=true production=false permit=false mtls=false")
+	})
 }
