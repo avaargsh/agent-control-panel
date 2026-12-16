@@ -418,3 +418,81 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  protected-compute-observation:
+    name: Source-pinned Guard protected compute observation (non-production)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      PGTEST_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
+      ACP_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      GUARD_SOURCE_SHA: 08167d8797bab5d3545652a6839b93f8a72f1156
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: acp
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/EngageGuard
+          ref: 08167d8797bab5d3545652a6839b93f8a72f1156
+          path: guard
+          persist-credentials: false
+      - name: Verify independent source pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C acp rev-parse HEAD)" = "$ACP_SOURCE_SHA"
+          test "$(git -C guard rev-parse HEAD)" = "$GUARD_SOURCE_SHA"
+          printf 'acp=%s guard=%s production=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Compile independent Guard consumer
+        working-directory: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.26.12
+          go mod verify
+          go test -race -c -o "$RUNNER_TEMP/guard-compute-observation.test" ./internal/admission
+          test -x "$RUNNER_TEMP/guard-compute-observation.test"
+          "$RUNNER_TEMP/guard-compute-observation.test" -test.list '^TestExternalACPProtectedComputeCandidateObservation$' | grep -Fx TestExternalACPProtectedComputeCandidateObservation
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Require real PostgreSQL and independent Guard mTLS observation
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.5
+          test -n "$PGTEST_DSN"
+          test "$(git rev-parse HEAD)" = "$ACP_SOURCE_SHA"
+          test "$(git -C ../guard rev-parse HEAD)" = "$GUARD_SOURCE_SHA"
+          go mod verify
+          export ACP_GUARD_COMPUTE_TEST_BIN="$RUNNER_TEMP/guard-compute-observation.test"
+          log="$RUNNER_TEMP/protected-compute-observation.log"
+          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee "$log"
+          grep -Fq -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' "$log"
+          grep -Fq 'ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS' "$log"
+          grep -Fq 'ACP_GUARD_PROTECTED_COMPUTE_EXTERNAL_CANDIDATE_PASS phases=4 pg=real mtls=real production=false permit=false' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          printf 'ACP_GUARD_COMPUTE_OBSERVATION_SOURCE_PASS acp=%s guard=%s production=false permit=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
