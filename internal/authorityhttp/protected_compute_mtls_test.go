@@ -2,11 +2,17 @@ package authorityhttp
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -106,4 +112,80 @@ func testProtectedComputeObservationMTLS(t *testing.T, pool *pgxpool.Pool, p *Pu
 		t.Fatal("forwarded header bypassed client authentication")
 	}
 	t.Log("ACP_PROTECTED_COMPUTE_MTLS_PG_OBSERVATION_PASS tls13=true pg=true revoked=denied header_identity=denied production=false permit=false guard_process=false")
+	if binary := os.Getenv("ACP_GUARD_COMPUTE_TEST_BIN"); binary != "" {
+		testExternalGuardComputeObservation(t, binary, server.URL, clientCert, expected, setEnabled)
+	}
+}
+
+// The opt-in test runner is an independently compiled Guard test binary from
+// an exact source pin. The test fixture owns its temporary certificate keys;
+// neither production credentials nor a Permit are passed to the subprocess.
+func testExternalGuardComputeObservation(t *testing.T, binary, origin string, credential tls.Certificate, expected protectedComputeObservation, setEnabled func(bool)) {
+	t.Helper()
+	if !filepath.IsAbs(binary) || len(credential.Certificate) != 2 {
+		t.Fatal("external Guard test requires an absolute binary path and disposable two-certificate chain")
+	}
+	dir := t.TempDir()
+	write := func(name string, raw []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: credential.Certificate[1]})
+	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: credential.Certificate[0]})
+	private, err := x509.MarshalPKCS8PrivateKey(credential.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPath := write("root.pem", root)
+	certPath := write("client.pem", append(leaf, root...))
+	keyPath := write("client-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))
+	receipt := protectedComputeObservationReceipt{
+		SchemaVersion:     protectedComputeObservationSchema,
+		Status:            "OBSERVED",
+		TenantID:          expected.Authority.TenantID,
+		ProjectID:         expected.Authority.ProjectID,
+		Selector:          expected.Selector,
+		ConfigDigest:      expected.Authority.ConfigDigest,
+		ContractSHA256:    expected.ContractSHA256,
+		ReleaseValidUntil: expected.ReleaseValidUntil,
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedPath := write("expected.json", raw)
+	run := func(phase, peer, want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "-test.run=^TestExternalACPProtectedComputeCandidateObservation$", "-test.v", "-test.count=1")
+		cmd.Env = []string{
+			"GUARD_COMPUTE_OBSERVATION_ORIGIN=" + origin,
+			"GUARD_COMPUTE_OBSERVATION_PEER=" + peer,
+			"GUARD_COMPUTE_OBSERVATION_ROOTS=" + rootPath,
+			"GUARD_COMPUTE_OBSERVATION_CERT=" + certPath,
+			"GUARD_COMPUTE_OBSERVATION_KEY=" + keyPath,
+			"GUARD_COMPUTE_OBSERVATION_EXPECTED=" + expectedPath,
+			"GUARD_COMPUTE_OBSERVATION_PHASE=" + phase,
+			"GUARD_COMPUTE_OBSERVATION_RESULT=" + want,
+		}
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "--- PASS: TestExternalACPProtectedComputeCandidateObservation (") ||
+			!strings.Contains(string(output), "GUARD_ACP_COMPUTE_OBSERVATION_PASS phase="+phase+" result="+want) ||
+			strings.Contains(string(output), "--- SKIP:") {
+			t.Fatalf("independent Guard observation %s: %v\n%s", phase, err, output)
+		}
+	}
+	run("observed", protectedTestServerPeer, "observed")
+	setEnabled(false)
+	defer setEnabled(true)
+	run("revoked", protectedTestServerPeer, "denied")
+	setEnabled(true)
+	run("restored", protectedTestServerPeer, "observed")
+	run("wrong_peer", "spiffe://example.org/ns/acp/sa/other", "unavailable")
+	t.Log("ACP_GUARD_PROTECTED_COMPUTE_EXTERNAL_CANDIDATE_PASS phases=4 pg=real mtls=real production=false permit=false")
 }
