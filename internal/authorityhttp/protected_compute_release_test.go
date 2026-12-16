@@ -96,20 +96,48 @@ func TestProtectedComputeCandidateRejectsReleaseAndSelectorDrift(t *testing.T) {
 		name string
 		edit func(*Snapshot, *[]byte, *protectedComputeRelease, *protectedComputeSelector)
 	}{
-		{"wrong tenant", func(a *Snapshot, _ *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) { a.TenantID = "other" }},
-		{"wrong project", func(a *Snapshot, _ *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) { a.ProjectID = "other" }},
-		{"wrong subject", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.SubjectID = "other" }},
-		{"wrong release", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.ReleaseID = "other" }},
-		{"wrong policy", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.PolicyRevision = "other" }},
-		{"wrong owner", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.ResourceRef = "sandbox-provider/sandbox-claim/other" }},
-		{"wrong kind", func(_ *Snapshot, input *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) { *input = []byte(`{"objective":"protected_compute","operation_kind":"DELETE"}`) }},
-		{"wrong audience", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.Audience = "other" }},
-		{"wrong tuple", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) { q.ToolBindingDigest = sha256Hex([]byte("other")) }},
-		{"no approval", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) { r.ApprovalRequired = false }},
-		{"read only", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) { r.Capability.EffectClass = "read_only" }},
-		{"unsafe retry", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) { r.Capability.Idempotency = "safe" }},
-		{"expired", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) { r.ExpiresAt = now }},
-		{"overlong lifetime", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) { r.ExpiresAt = now.Add(time.Hour) }},
+		{"wrong tenant", func(a *Snapshot, _ *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) {
+			a.TenantID = "other"
+		}},
+		{"wrong project", func(a *Snapshot, _ *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) {
+			a.ProjectID = "other"
+		}},
+		{"wrong subject", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.SubjectID = "other"
+		}},
+		{"wrong release", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.ReleaseID = "other"
+		}},
+		{"wrong policy", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.PolicyRevision = "other"
+		}},
+		{"wrong owner", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.ResourceRef = "sandbox-provider/sandbox-claim/other"
+		}},
+		{"wrong kind", func(_ *Snapshot, input *[]byte, _ *protectedComputeRelease, _ *protectedComputeSelector) {
+			*input = []byte(`{"objective":"protected_compute","operation_kind":"DELETE"}`)
+		}},
+		{"wrong audience", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.Audience = "other"
+		}},
+		{"wrong tuple", func(_ *Snapshot, _ *[]byte, _ *protectedComputeRelease, q *protectedComputeSelector) {
+			q.ToolBindingDigest = sha256Hex([]byte("other"))
+		}},
+		{"no approval", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) {
+			r.ApprovalRequired = false
+		}},
+		{"read only", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) {
+			r.Capability.EffectClass = "read_only"
+		}},
+		{"unsafe retry", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) {
+			r.Capability.Idempotency = "safe"
+		}},
+		{"expired", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) {
+			r.ExpiresAt = now
+		}},
+		{"overlong lifetime", func(_ *Snapshot, _ *[]byte, r *protectedComputeRelease, _ *protectedComputeSelector) {
+			r.ExpiresAt = now.Add(time.Hour)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, input, release, q := computeReleaseFixture(t, "CREATE", now)
