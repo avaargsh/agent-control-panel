@@ -83,6 +83,30 @@ func testProtectedComputeObservationMTLS(t *testing.T, pool *pgxpool.Pool, p *Pu
 	} {
 		send(body, http.StatusBadRequest)
 	}
+	// A SandboxClaim is a different authority domain even if its ID is
+	// byte-identical to a Run ID. Neither a logical lease intent nor caller
+	// metadata proves the actual provider claim belongs to that Run.
+	for _, tc := range []struct {
+		name, resource string
+	}{
+		{"claim_equal_run_id", "sandbox-provider/sandbox-claim/" + q.Selector.RunID},
+		{"claim_other_id", "sandbox-provider/sandbox-claim/other"},
+		{"lease_intent_alias", "sandbox-provider/lease-intent/" + q.Selector.RunID},
+	} {
+		unproven := q
+		unproven.Selector.ResourceRef = tc.resource
+		body, err := json.Marshal(unproven)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := send(body, http.StatusBadRequest)
+		var denied map[string]string
+		if err := json.Unmarshal(wire, &denied); err != nil || len(denied) != 1 || denied["error"] != "INVALID_REQUEST" {
+			t.Fatalf("unproven owner %s returned an unexpected receipt: %v", tc.name, err)
+		}
+	}
+	send(raw, http.StatusOK)
+	t.Log("ACP_PROTECTED_COMPUTE_UNPROVEN_OWNER_DENIED cases=3 direct_run=observed production=false permit=false")
 	changed := q
 	changed.Selector.SubjectID = "other"
 	changedRaw, err := json.Marshal(changed)

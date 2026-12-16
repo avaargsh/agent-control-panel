@@ -493,6 +493,7 @@ jobs:
           go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee "$log"
           grep -Fq -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' "$log"
           grep -Fq 'ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS' "$log"
+          grep -Fq 'ACP_PROTECTED_COMPUTE_UNPROVEN_OWNER_DENIED cases=3 direct_run=observed production=false permit=false' "$log"
           grep -Fq 'ACP_GUARD_PROTECTED_COMPUTE_EXTERNAL_CANDIDATE_PASS phases=4 pg=real mtls=real production=false permit=false' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
           printf 'ACP_GUARD_COMPUTE_OBSERVATION_SOURCE_PASS acp=%s guard=%s production=false permit=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
