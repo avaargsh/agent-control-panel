@@ -243,6 +243,14 @@ jobs:
           VALUES ('sandbox_ci_reader','sandboxctl-smoke');
           SQL
           export SANDBOX_JOURNAL_READ_DSN='postgres://sandbox_ci_reader:sandbox-ci-reader-only@127.0.0.1:5432/sandbox_journal_ci?sslmode=disable'
+          # The full module suite runs before this SELECT-only fixture exists.
+          # Require a named PASS after the fixture has been created.
+          go test -p 1 -race -count=1 -v -run '^TestSandboxctlRealScopedReaderFixture$' ./cmd/sandboxctl | tee "$RUNNER_TEMP/sandboxctl-reader-fixture.log"
+          grep -F -- '--- PASS: TestSandboxctlRealScopedReaderFixture (' "$RUNNER_TEMP/sandboxctl-reader-fixture.log"
+          if grep -F -- '--- SKIP: TestSandboxctlRealScopedReaderFixture' "$RUNNER_TEMP/sandboxctl-reader-fixture.log"; then
+            echo 'Required scoped reader identity fixture skipped' >&2
+            exit 1
+          fi
           for unsafe_dsn in "$SANDBOX_JOURNAL_TEST_DSN" \
             'postgres://sandbox_ci_writer:sandbox-ci-writer-only@127.0.0.1:5432/sandbox_journal_ci?sslmode=disable' \
             'postgres://sandbox_ci_delegated:sandbox-ci-delegated@127.0.0.1:5432/sandbox_journal_ci?sslmode=disable'; do
