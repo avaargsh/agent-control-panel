@@ -13,7 +13,7 @@ Status: **PROPOSED / BLOCKED**. Service-owned protocol sources and cross-reposit
 
 The platform has two distinct candidate interfaces owned by `agent-decision`:
 
-- The Go Decision Core owns the DecisionRecord API and durable decision ledger. Its service-owned OpenAPI candidate is pinned at [agent-decision commit bbdf45e](https://github.com/avaargsh/agent-decision/blob/bbdf45e415b310b421932977ca415419772dcaaa/api/openapi.yaml).
+- The Go Decision Core owns the DecisionRecord API and durable decision ledger. Its service-owned OpenAPI candidate is pinned at [agent-decision commit 13f526e](https://github.com/avaargsh/agent-decision/blob/13f526eca976a39d6f0abad26d11962d59ad85fe/api/openapi.yaml), matching the governance registry candidate. This snapshot identifies a conflicting replay by tenant-scoped invocation_id and HTTP 409 INVOCATION_ID_REUSED; it does not ratify the wire contract.
 - Python/TypeScript framework adapters are a separate, bounded reasoning interface. They must not create a second DecisionRecord ledger or be treated as wire-compatible with the Go Core.
 
 The candidate protocols are currently incompatible. The ACP-local files under `contracts/agent-decision/v0.1/` are historical compatibility snapshots only. They must not be treated as the canonical Decision API, copied as a service-owned protocol, or used to freeze an endpoint, payload union, limits or error envelope. The legacy plugin source is explicitly blocked in the governance registry.
