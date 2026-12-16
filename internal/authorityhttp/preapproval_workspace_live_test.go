@@ -325,6 +325,9 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		if obs, err := resolveCurrentProtectedCompute(stopped, reader, p, a.TenantID, q); !errors.Is(err, ErrPublicationUnavailable) || obs != (protectedComputeObservation{}) {
 			t.Fatalf("cancelled compute read: %+v %v", obs, err)
 		}
+		testProtectedComputeObservationMTLS(t, reader, p, got, func(enabled bool) {
+			exec("UPDATE admission_releases SET enabled=$1 WHERE release_id='release-compute-1'", enabled)
+		})
 		t.Log("ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied role_drift=denied tampered=unavailable restored=true production=false permit=false mtls=false")
 	})
 }

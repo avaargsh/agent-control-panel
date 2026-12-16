@@ -32,8 +32,17 @@ type protectedComputeAdmissionIntent struct {
 }
 
 type protectedComputeSelector struct {
-	RunID, AgentID, ReleaseID, SessionID, SubjectID, PolicyRevision string
-	CapabilityID, Version, ResourceRef, ToolBindingDigest, Audience string
+	RunID             string `json:"run_id"`
+	AgentID           string `json:"agent_id"`
+	ReleaseID         string `json:"agent_release_id"`
+	SessionID         string `json:"session_id"`
+	SubjectID         string `json:"subject_id"`
+	PolicyRevision    string `json:"policy_revision"`
+	CapabilityID      string `json:"capability_id"`
+	Version           string `json:"capability_version"`
+	ResourceRef       string `json:"resource_ref"`
+	ToolBindingDigest string `json:"tool_binding_digest"`
+	Audience          string `json:"audience"`
 }
 
 // Internal catalog observation only; never an approval, Permit or grant.
