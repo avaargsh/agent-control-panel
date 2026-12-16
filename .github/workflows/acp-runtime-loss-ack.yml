@@ -90,6 +90,10 @@ jobs:
             runtime_sha: 'b656148d42d3631435f5571116226f99577d9780'
             migration_version: '24'
             workspace_checkpoint: 't'
+          - lane: integration-v24
+            runtime_sha: '18a6cad2792bd11ada7c0331494db2b0bb19a42f'
+            migration_version: '24'
+            workspace_checkpoint: 't'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
