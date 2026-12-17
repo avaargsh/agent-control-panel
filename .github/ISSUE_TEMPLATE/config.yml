@@ -3,6 +3,6 @@
 # private-reporting section of SECURITY.md, not a public issue.
 blank_issues_enabled: false
 contact_links:
-  - name: Report a vulnerability privately
+  - name: Security reporting instructions
     url: https://github.com/avaargsh/agent-control-panel/blob/main/SECURITY.md#reporting-a-vulnerability
-    about: Read SECURITY.md before reporting. It points at GitHub private vulnerability reporting and Security Advisories for this repository. Do not open a public issue.
+    about: Check SECURITY.md for private reporting availability. Do not disclose vulnerability details in a public issue.

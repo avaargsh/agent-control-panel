@@ -8,15 +8,13 @@ The [local Compose stack](deploy/dev/README.md) starts read-only Operations and 
 
 ## Reporting a vulnerability
 
-Report a suspected vulnerability privately through GitHub private vulnerability reporting for this repository. On the [Security tab](https://github.com/avaargsh/agent-control-panel/security), choose **Report a vulnerability**. That opens a private Security Advisory:
-
-https://github.com/avaargsh/agent-control-panel/security/advisories/new
+Check the repository’s [Security Advisories page](https://github.com/avaargsh/agent-control-panel/security/advisories). If GitHub shows **Report a vulnerability**, use that private form. The link to the Advisories page does not by itself mean private reporting is enabled.
 
 GitHub documents the flow in [Privately reporting a security vulnerability](https://docs.github.com/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
 
 Do not open a public issue, pull request, or discussion for a suspected vulnerability. Do not post exploit details, proof-of-concept steps, or crash inputs in any public place. Do not paste tokens, OAuth secrets, DSNs with passwords, private keys, or tenant data.
 
-If that private form is unavailable, do not switch to a public issue. This repository does not publish a security email address. A maintainer enables private vulnerability reporting in the repository code security settings.
+If that private form is unavailable, do not switch to a public issue. This repository does not publish a security email address. A repository administrator must enable private vulnerability reporting before the form can accept submissions.
 
 An install or run problem on a documented path is not a vulnerability report. Use `.github/ISSUE_TEMPLATE/bug_report.yml` for the Offline preview, the Goal install preview, the Native application install preview, the local Compose stack, and the source build.
 
