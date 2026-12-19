@@ -106,6 +106,16 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		t.Fatal("distinct historical revisions must not alias the same digest key")
 	}
 
+	// While revision 2 is current at the same logical path, a resumed task
+	// pinned to revision 1 must still obtain v1 bytes, not v2.
+	previous, err := New(pool).ReadVerifiedWorkspaceAssetAtRevision(ctx, lock, receipts[0], historical[0], split)
+	if err != nil || !bytes.Equal(previous, originals[0]) {
+		t.Fatalf("revision 1 drifted to the replacement asset: %v", err)
+	}
+	if _, err := New(pool).ReadVerifiedWorkspaceAssetAtRevision(ctx, lock, receipts[0], historical[1], split); !errors.Is(err, ErrWorkspaceEvidenceBinding) {
+		t.Fatalf("revision 1 accepted the replacement asset: %v", err)
+	}
+
 	// A third metadata-only revision removes the path from the current
 	// manifest. Historical v1/v2 refs and bytes must still survive.
 	empty := WorkspaceCommitInput{
@@ -126,7 +136,7 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		t.Fatalf("old path incorrectly exposed as current after empty revision: %v", err)
 	}
 	for idx, asset := range historical {
-		oldBytes, err := split.ReadAsset(ctx, lock.TenantID, lock.WorkspaceID, asset)
+		oldBytes, err := freshRepo.ReadVerifiedWorkspaceAssetAtRevision(ctx, lock, receipts[idx], asset, split)
 		if err != nil || !bytes.Equal(oldBytes, originals[idx]) {
 			t.Fatalf("historical revision %d is missing or corrupted: %v", idx+1, err)
 		}
@@ -174,4 +184,5 @@ func TestWorkspaceRealMinIOHistoricalRetainedBytesPG(t *testing.T) {
 		}
 	}
 	t.Log("REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS; immutable revisions and refs retained; both GC claims DENIED; no S3 DELETE")
+	t.Log("REAL MINIO PINNED REVISION PASS: v1 bytes under v2 replacement and both receipts under v3 empty manifest; wrong asset denied")
 }
