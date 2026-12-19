@@ -5,6 +5,7 @@ package sandboxreadmodel
 import (
 	"errors"
 	"unicode"
+	"unicode/utf8"
 )
 
 const CandidateSchema = "acp.sandbox-read-projection.candidate.v0"
@@ -76,7 +77,7 @@ type Assessment struct {
 // validOpaqueRef guards only this ACP-local projection boundary. Actual service
 // identifier formats and wire schema remain unratified and owned by Sandbox.
 func validOpaqueRef(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
+	if len(value) == 0 || len(value) > 128 || !utf8.ValidString(value) {
 		return false
 	}
 	for _, c := range value {

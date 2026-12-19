@@ -72,7 +72,7 @@
       "id": "agent-control-run-intent",
       "repo": "avaargsh/agent-control-panel",
       "path": "docs/architecture/ADR-003-IDENTITY-AND-RETRY-OWNERSHIP.md",
-      "commit": "a2ed17d68e95b6c4f1649bdc98c788015378a453",
+      "commit": "fc5269af4317230b00f69cb6d0055092b969a6fd",
       "version": "v0.2-draft",
       "state": "candidate",
       "issue": "https://github.com/avaargsh/agent-control-panel/issues/3"
@@ -81,7 +81,7 @@
       "id": "runtime-run-and-workflow",
       "repo": "avaargsh/agent-runtime",
       "path": "docs/architecture/DECISION-INTEGRATION-CONTRACT.md",
-      "commit": "e2089cfee9bc30478ed4ba1276723244869742a6",
+      "commit": "089120e725e62f70643267b4f4311ccbd46a892a",
       "version": "v0.1-draft",
       "state": "candidate",
       "issue": "https://github.com/avaargsh/agent-runtime/issues/5"
@@ -108,7 +108,7 @@
       "id": "guard-action-submission",
       "repo": "avaargsh/EngageGuard",
       "path": "docs/contracts/action-submission.v1.schema.json",
-      "commit": "15582a24b1bd22ab16cca9dbbf745696745d1ce6",
+      "commit": "75004a09633b575b12aa2349ff06ac3a9943e242",
       "version": "action-submission.v1-draft",
       "state": "blocked",
       "issue": "https://github.com/avaargsh/EngageGuard/issues/3"
@@ -117,7 +117,7 @@
       "id": "guard-internal-action-request",
       "repo": "avaargsh/EngageGuard",
       "path": "docs/contracts/action-request.v1.schema.json",
-      "commit": "15582a24b1bd22ab16cca9dbbf745696745d1ce6",
+      "commit": "75004a09633b575b12aa2349ff06ac3a9943e242",
       "version": "guard-internal.v1-draft",
       "state": "blocked",
       "issue": "https://github.com/avaargsh/EngageGuard/issues/3"
@@ -126,7 +126,7 @@
       "id": "compute-workload-http",
       "repo": "avaargsh/compute-control-panel",
       "path": "docs/contracts/COMPUTE-WORKLOAD-V1.md",
-      "commit": "cc2ab75dc95d1c1d5f243868a71659b9486ead2f",
+      "commit": "e079b65f25dbc1f304df8f250eec5ae61da63eb5",
       "version": "compute.v1-draft",
       "state": "candidate",
       "issue": "https://github.com/avaargsh/compute-control-panel/issues/3"

@@ -76,6 +76,107 @@ jobs:
           go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect
 
 
+  current-runtime-candidate:
+    name: ACP Runtime recovery (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: coding-v22
+            runtime_sha: '9228829203021da68ddf56f3872a191d214df978'
+            migration_version: '22'
+            workspace_checkpoint: 'f'
+          - lane: workspace-v24
+            runtime_sha: 'b656148d42d3631435f5571116226f99577d9780'
+            migration_version: '24'
+            workspace_checkpoint: 't'
+          - lane: integration-v24
+            runtime_sha: '089120e725e62f70643267b4f4311ccbd46a892a'
+            migration_version: '24'
+            workspace_checkpoint: 't'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out ACP PR integration head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          path: acp
+          persist-credentials: false
+      - name: Check out exact qualified Runtime candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/agent-runtime
+          ref: ${{ matrix.runtime_sha }}
+          path: runtime-source
+          persist-credentials: false
+      - name: Verify exact ACP and Runtime candidate sources
+        env:
+          EXPECTED_RUNTIME_SHA: ${{ matrix.runtime_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C acp rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C runtime-source rev-parse HEAD)" = "$EXPECTED_RUNTIME_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Assert patched Go toolchain
+        run: |
+          test "$(go env GOVERSION)" = "go1.27.4"
+          go version
+      - name: Create independent ACP and Runtime databases
+        env:
+          PGPASSWORD: agent-ci
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE acp_candidate'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime_candidate'
+      - name: Compile exact Runtime candidate mTLS API process
+        working-directory: runtime-source
+        run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
+      - name: Execute real ACP-to-Runtime lost-ACK recovery
+        working-directory: acp
+        env:
+          ACP_CROSS_SERVICE: '1'
+          ACP_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/acp_candidate?sslmode=disable
+          ACP_RUNTIME_DATABASE_URL: postgres://postgres:agent-ci@127.0.0.1:5432/runtime_candidate?sslmode=disable
+        run: |
+          set -euo pipefail
+          export ACP_RUNTIME_API_BIN="$RUNNER_TEMP/acp-runtime-api"
+          log="$RUNNER_TEMP/runtime-candidate-lost-ack.log"
+          go test -race -count=1 -v -run '^TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart$' ./internal/runtimeinspect | tee "$log"
+          grep -Fq -- '--- PASS: TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart (' "$log"
+          if grep -Fq -- '--- SKIP: TestCrossServiceLostACKRecoversOneRuntimeRunAfterProcessRestart' "$log"; then
+            exit 1
+          fi
+      - name: Verify actual Runtime migration ledger after lost-ACK recovery
+        env:
+          PGPASSWORD: agent-ci
+          EXPECTED_VERSION: ${{ matrix.migration_version }}
+          EXPECTED_WORKSPACE: ${{ matrix.workspace_checkpoint }}
+        run: |
+          set -euo pipefail
+          db=(psql -h 127.0.0.1 -U postgres -d runtime_candidate -v ON_ERROR_STOP=1 -At)
+          actual="$("${db[@]}" -c 'SELECT count(*)::text || chr(58) || min(version)::text || chr(58) || max(version)::text FROM public.runtime_schema_migrations')"
+          test "$actual" = "$EXPECTED_VERSION:1:$EXPECTED_VERSION"
+          workspace="$("${db[@]}" -c "SELECT to_regclass('public.runtime_workspace_checkpoints') IS NOT NULL")"
+          test "$workspace" = "$EXPECTED_WORKSPACE"
+          printf 'ACP_RUNTIME_MIGRATION_LEDGER_PASS: version=%s workspace_checkpoint=%s\n' "$EXPECTED_VERSION" "$EXPECTED_WORKSPACE"
+
   lifecycle-recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -221,6 +322,30 @@ jobs:
           grep -Fq -- '--- PASS: TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture ' "$RUNNER_TEMP/same-run-model.log"
           grep -Fq 'ACP_SAME_RUN_MODEL_RECOVERY_PASS:' "$RUNNER_TEMP/same-run-model.log"
           grep -Fq 'ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate' "$RUNNER_TEMP/same-run-model.log"
+
+  runtime-recovery-qualification:
+    name: ACP Runtime recovery qualification
+    if: ${{ always() }}
+    needs:
+      - two-service-recovery
+      - current-runtime-candidate
+      - lifecycle-recovery
+      - same-run-model-synthetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every recovery dependency to succeed
+        env:
+          TWO_SERVICE: ${{ needs.two-service-recovery.result }}
+          CURRENT_RUNTIME: ${{ needs.current-runtime-candidate.result }}
+          LIFECYCLE: ${{ needs.lifecycle-recovery.result }}
+          SAME_RUN: ${{ needs.same-run-model-synthetic.result }}
+        run: |
+          set -euo pipefail
+          for result in "$TWO_SERVICE" "$CURRENT_RUNTIME" "$LIFECYCLE" "$SAME_RUN"; do
+            test "$result" = success
+          done
+          echo ACP_RUNTIME_RECOVERY_QUALIFICATION_PASS
 
 # This gate proves two independent PG stores, real mTLS acceptance/Inspect,
 # process SIGKILL, lost 201/409 ACK and full-binding recovery against
