@@ -12,3 +12,12 @@
 ## Repository-specific invariants
 
 - ACP owns Tenant/Project, Agent/Release, SessionIdentity and RunIntent authority only. Runtime execution, EngageGuard approvals/protected effects, and external query execution retain separate authority.
+
+## Development baseline convergence
+
+- Use the current approved architecture, one owner per capability and one canonical contract. Verify exact main, candidate HEAD, integration dependencies and test evidence before editing. Reuse the existing candidate.
+- Replace obsolete internal interfaces in one change: inventory all callers, migrate producers and consumers together, then delete the old path and its tests. Keep required external protocol boundaries, fail-closed safety, and recovery; never reclassify them as compatibility debt.
+- Pin only supported toolchains, lockfiles and image digests. Remove a test-matrix entry only when it is outside the agreed support scope and no required gate relies on it.
+- Schema resets are limited to proven disposable fixtures. Before changing migration lineage or persistent state, identify deployed schemas, verify backup and rollback, and obtain required approval. Never infer disposability from a development label.
+- Validate a clean local build and fresh database, then run applicable real integration, cross-project, end-to-end and security gates, on exact revisions. Record commands, environment, outcomes and skipped checks. Report HOLD when necessary evidence is unavailable; no bypass or unverified publication.
+- Close superseded PRs only after checking preserved behavior, source coverage and downstream references. Preserve recovery refs. Keep existing repository-specific authority and release constraints in force.
