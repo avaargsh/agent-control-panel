@@ -13,6 +13,7 @@ import secrets
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "feec6703d23836e0123d78ccb14a43fb9ab40763"
+RUNTIME_SHA = "54ebfde3220bc7f1fbfe009e49dd592104bf6598"
 RUNTIME_SCHEMA_VERSION = 24
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"
@@ -173,6 +174,36 @@ def private_text(path, value):
         stream.write(value + "\n")
 
 
+def reference_authority_bytes(path):
+    # Operator-owned JSON contains only absolute credential paths and scope.
+    # The Runtime independently validates the config and TLS files at startup.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                or meta.st_mode & 0o077 or not 0 < meta.st_size <= 65536):
+            raise ValueError("authority config must be an owner-private regular file")
+        data = stream.read(65537)
+        if not data or len(data) > 65536:
+            raise ValueError("invalid authority config size")
+        return data
+
+
+def retain_reference_authority(state, data, *, fresh):
+    path = state / "reference-authority.json"
+    if fresh:
+        if data is not None:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+        return
+    if path.exists() or path.is_symlink():
+        if data is None or reference_authority_bytes(path) != data:
+            raise RuntimeError("reference authority config changed; use a new directory")
+    elif data is not None:
+        raise RuntimeError("reference authority opt-in changed; use a new directory")
+
+
 def current_poller(value, prefix):
     if isinstance(value, dict):
         return (isinstance(value.get("identity"), str) and value["identity"].startswith(prefix)
@@ -209,12 +240,13 @@ def loopback_client(context=None):
 
 
 class Preview:
-    def __init__(self, state, runtime, goal=None, *, installed=False, reference_sre_tenant=None, reference_client_ca=None):
+    def __init__(self, state, runtime, goal=None, *, installed=False, reference_sre_tenant=None, reference_client_ca=None, reference_authority=None):
         self.state, self.runtime, self.goal = state, runtime, goal
         self.bin_dir = ROOT / "bin" if installed else state / "bin"
         self.installed = installed
         self.reference_sre_tenant = reference_sre_tenant
         self.reference_client_ca = reference_client_ca
+        self.reference_authority = reference_authority
         self.env = clean_env()
         self.children = []
         (self.pg_port, self.temporal_port, self.runtime_port,
@@ -292,6 +324,7 @@ class Preview:
         if self.reference_client_ca is not None:
             with (state / "reference-client-ca.pem").open("xb") as stream:
                 stream.write(self.reference_client_ca)
+        retain_reference_authority(state, self.reference_authority, fresh=True)
         san = "IP:127.0.0.1"
         if self.reference_sre_tenant:
             san += ",URI:" + REFERENCE_SERVER_IDENTITY
@@ -444,9 +477,11 @@ class Preview:
                 return "CERTIFICATE_REQUIRED" in str(exc)
             raise RuntimeError("Runtime API accepted an unauthenticated request")
         self.wait("Runtime mTLS rejection", tls_denied)
+        authority_env = ({"RUNTIME_DEV_REFERENCE_AUTHORITY_CONFIG": str(s / "reference-authority.json")}
+                         if self.reference_authority is not None else {})
         worker = self.spawn("runtime-worker", [str(self.bin_dir / "runtime-worker")], {
-            **reference_env, "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
-            # No Decision provider is installed and Runtime's data protector is absent.
+            **reference_env, **authority_env, "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
+            # No model provider is installed and Runtime's data protector is absent.
             "DECISION_PLUGIN_URL": "http://127.0.0.1:0/"})
         def worker_polling():
             # Prior pollers can remain visible after a restart. Require this
@@ -483,7 +518,8 @@ class Preview:
               f"postgres=127.0.0.1:{self.pg_port} temporal={address} runtime=127.0.0.1:{self.runtime_port} "
               f"admission={'opt-in' if self.goal else 'false'} "
               f"reference_start={'opt-in' if self.reference_sre_tenant else 'false'} "
-              "model_egress=false protected_effects=false", flush=True)
+              "model_egress=false protected_effects=false "
+              f"reference_authority={'opt-in' if self.reference_authority is not None else 'false'}", flush=True)
 
 
 def interrupted(*_):
@@ -503,6 +539,8 @@ def main():
                         help="opt into isolated, reference-only SRE preparation for this tenant")
     parser.add_argument("--reference-client-ca", type=Path,
                         help="operator-provisioned PEM CA for the exact local ACP client identity")
+    parser.add_argument("--reference-authority-config", type=Path,
+                        help="owner-private isolated Decision/Guard mTLS configuration; admission only")
     args = parser.parse_args()
     tenant = args.reference_sre_tenant
     if tenant is not None and (not tenant or len(tenant.encode("utf-8")) > 255
@@ -510,6 +548,14 @@ def main():
         parser.error("invalid reference SRE tenant")
     if bool(tenant) != bool(args.reference_client_ca):
         parser.error("reference mode requires both tenant and operator client CA")
+    authority = None
+    if args.reference_authority_config is not None:
+        if not tenant:
+            parser.error("reference authority requires reference SRE tenant and client CA")
+        try:
+            authority = reference_authority_bytes(args.reference_authority_config)
+        except (OSError, ValueError):
+            parser.error("invalid private reference authority configuration")
     client_ca = None
     if args.reference_client_ca:
         try:
@@ -555,8 +601,11 @@ def main():
             if not fresh and client_ca is not None and (not (state / "reference-client-ca.pem").is_file()
                     or (state / "reference-client-ca.pem").read_bytes() != client_ca):
                 raise RuntimeError("reference client CA changed; use a new directory")
+            if not fresh:
+                retain_reference_authority(state, authority, fresh=False)
             preview = Preview(state, args.runtime_source.resolve() if args.runtime_source else None,
-                              goal, installed=args.installed, reference_sre_tenant=tenant, reference_client_ca=client_ca)
+                              goal, installed=args.installed, reference_sre_tenant=tenant, reference_client_ca=client_ca,
+                              reference_authority=authority)
             signal.signal(signal.SIGTERM, interrupted)
             ready = False
             try:

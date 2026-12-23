@@ -256,9 +256,79 @@ If the start acknowledgement is lost, repeat the same explicit start with
 the unchanged manifest and current authorization; exact Runtime outbox and
 Temporal history are verified instead of creating a second Workflow.
 
-This demonstrates a real persisted SRE Run and reference-only Temporal
-preparation. The Run remains waiting for authority, not a completed diagnosis.
-No model, MCP, external tool, production permit or protected effect is enabled.
+By default this demonstrates a real persisted SRE Run and reference-only
+Temporal preparation. The Run remains waiting for authority, not a completed
+diagnosis. For a separately provisioned, isolated Decision and Guard deployment,
+the literal installed Worker additionally accepts an owner-private JSON
+configuration. It is not inherited from environment or task payloads:
+
+```json
+{
+  "schema": "runtime.reference-authority.v1",
+  "decision": {
+    "origin": "https://127.0.0.1:18443",
+    "peer": "spiffe://local.example/decision",
+    "ca_file": "/private/dev/decision-ca.pem",
+    "cert_file": "/private/dev/runtime-decision.pem",
+    "key_file": "/private/dev/runtime-decision.key"
+  },
+  "guard": {
+    "origin": "https://127.0.0.1:18444",
+    "peer": "spiffe://local.example/guard",
+    "ca_file": "/private/dev/guard-ca.pem",
+    "cert_file": "/private/dev/runtime-guard.pem",
+    "key_file": "/private/dev/runtime-guard.key"
+  },
+  "metrics": {
+    "agent_release_id": "release-dev",
+    "config_digest": "<actual sha256: release config digest>",
+    "policy_revision": "policy-dev",
+    "resource_ref": "example-api",
+    "policy_digest": "<actual sha256: trusted policy digest>",
+    "approval_policy_ref": "local-metrics-review"
+  }
+}
+```
+
+This is a template for actual independently provisioned endpoints and
+credentials, not a ready policy. Both endpoints must be numeric loopback HTTPS,
+with distinct client certificates and pinned server SPIFFE identities. Set
+actual digest values, exact release, policy revision, and service scope.
+Store the JSON and keys mode 0600. The Guard and metrics fields may both be
+omitted to enable Decision continuation alone. On a new private state use:
+
+```sh
+python3 -I -B deploy/dev/execution-preview.py --installed \
+  --state "$HOME/acp-reference-authority-state" \
+  --reference-sre-tenant tenant-dev --reference-client-ca /private/dev/acp-ca.pem \
+  --reference-authority-config /private/dev/reference-authority.json
+```
+
+The launcher snapshots the private config and refuses changed opt-in or bytes on
+restart. Existing identity, role and credential providers remain independently
+provisioned. Start the Run as above. From the isolated Temporal CLI, after the
+independent Decision has committed that exact invocation, signal its Workflow
+ID `agent-run/v1/<run-id>` (no payload is required):
+
+```sh
+temporal --address 127.0.0.1:<temporal-port> workflow signal \
+  --workflow-id 'agent-run/v1/<run-id>' --name decision-continuation-ready-v1
+temporal --address 127.0.0.1:<temporal-port> workflow query \
+  --workflow-id 'agent-run/v1/<run-id>' --type decision-checkpoint
+temporal --address 127.0.0.1:<temporal-port> workflow signal \
+  --workflow-id 'agent-run/v1/<run-id>' --name guard-admission-ready-v1
+temporal --address 127.0.0.1:<temporal-port> workflow query \
+  --workflow-id 'agent-run/v1/<run-id>' --type guard-admission-checkpoint
+```
+
+These signals are wake hints, not permissions. The Worker verifies current
+Decision and the exact immutable record digest, selects the unique metrics
+read-only Step, and submits through the existing durable Runtime Proposal and
+Guard admission boundary. A linked operation is historical admission evidence,
+not a business result. An unavailable or denied authority leaves the stage
+blocked; re-wake the same Workflow only after restoring the authoritative
+dependency. No model, MCP, external tool, production permit or protected effect
+is enabled by this configuration.
 Use synthetic service identifiers only. The process acceptance test
 `scripts/test-real-oidc-admission.sh local-reference-sre` additionally needs
 `ACP_LOCAL_RUNTIME_WORKER` and `ACP_LOCAL_TEMPORAL_BIN` pointing at the actual

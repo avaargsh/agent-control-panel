@@ -15,6 +15,32 @@ spec.loader.exec_module(preview)
 
 
 class PreviewContracts(unittest.TestCase):
+    def test_reference_authority_config_private_and_pinned_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "operator.json"
+            path.write_bytes(b'{"schema":"runtime.reference-authority.v1"}')
+            path.chmod(0o600)
+            data = preview.reference_authority_bytes(path)
+            preview.retain_reference_authority(root, data, fresh=True)
+            self.assertEqual((root / "reference-authority.json").stat().st_mode & 0o777, 0o600)
+            preview.retain_reference_authority(root, data, fresh=False)
+            for changed in (None, b"changed"):
+                with self.assertRaisesRegex(RuntimeError, "config changed"):
+                    preview.retain_reference_authority(root, changed, fresh=False)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                preview.reference_authority_bytes(path)
+            alias = root / "alias"
+            alias.symlink_to(path)
+            with self.assertRaises(OSError):
+                preview.reference_authority_bytes(alias)
+            old = root / "old"
+            old.mkdir()
+            preview.retain_reference_authority(old, None, fresh=False)
+            with self.assertRaisesRegex(RuntimeError, "opt-in changed"):
+                preview.retain_reference_authority(old, data, fresh=False)
+
     def test_preview_allocates_distinct_ports_while_all_sockets_are_held(self):
         real_socket = preview.socket.socket
         allocated = []
