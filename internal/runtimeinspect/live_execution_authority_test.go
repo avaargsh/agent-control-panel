@@ -531,6 +531,10 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 	// its own mTLS client certificate against ACP's dedicated read-only
 	// capability listener. Nothing here issues a Permit.
 	if os.Getenv("ACP_LIVE_GUARD_COMPOSED") == "1" {
+		trustedBinary := os.Getenv("ACP_DECISION_TRUSTED_TURN_BIN")
+		if trustedBinary != "" {
+			liveEnv = append(liveEnv, "DECISION_TRUSTED_TURN_BIN="+trustedBinary)
+		}
 		if !liveGuard || guardOrigin == "" || guardRootsFile == "" {
 			t.Fatal("three-authority mode requires dedicated ACP Guard listener")
 		}
