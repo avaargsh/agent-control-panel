@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: b5e2a7473189c7be5f27ccd6a17642c5b75e2459
+          ref: 1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789
           path: runtime-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
@@ -168,7 +168,7 @@ jobs:
             log="$RUNNER_TEMP/acp-native-preview-$attempt.log"
             python3 -B deploy/dev/execution-preview.py --runtime-source "$PWD/../runtime-source" --state "$state" --check | tee "$log"
             grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
-            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=22' "$log"
+            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=24' "$log"
             grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
           done
           cmp "$RUNNER_TEMP/acp-native-preview-1.log.ledger" "$RUNNER_TEMP/acp-native-preview-2.log.ledger"
@@ -333,7 +333,7 @@ jobs:
             env -i PATH="$tools" HOME="$HOME" /usr/bin/python3 -I -B "$launcher" --installed --state "$work/state" --check | tee "$log"
             grep -Fq "ACP_EXECUTION_INSTALL_VERIFIED acp_commit=$MERGE_SHA " "$log"
             grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
-            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=22' "$log"
+            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=24' "$log"
             grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
             test ! -e "$work/state/bin"
           done
