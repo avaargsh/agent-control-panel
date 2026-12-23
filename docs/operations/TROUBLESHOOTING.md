@@ -688,7 +688,7 @@ Read the printed URL. Do not assume `18080` or `8080`.
 - **Quoted source:** `hashlib.file_digest` in `deploy/dev/execution-preview.py`
 - **Quoted source:** `521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890` in `deploy/dev/README.md`
 - **Quoted source:** `add_mutually_exclusive_group(required=True)` in `deploy/dev/execution-preview.py`
-- **Quoted source:** `RUNTIME_SHA = "b5e2a7473189c7be5f27ccd6a17642c5b75e2459"` in `deploy/dev/execution-preview.py`
+- **Quoted source:** `RUNTIME_SHA = "1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789"` in `deploy/dev/execution-preview.py`
 
 ### The preview refuses the state directory, checkout, or install tree
 
@@ -714,7 +714,7 @@ not group- or world-accessible. A partial directory, a different Runtime SHA
 in its `initialized` marker, or a missing `temporal.db` produces
 `state not initialized by this preview; use a new directory`. Source mode
 requires a clean Runtime checkout at
-`b5e2a7473189c7be5f27ccd6a17642c5b75e2459`. Installed mode checks Linux
+`1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789`. Installed mode checks Linux
 `x86_64`, the archive layout, checksums, metadata, and the executable bit on
 installed binaries. The state directory must sit outside that install tree.
 Development certificates are created with `-days` `30`. The launcher does

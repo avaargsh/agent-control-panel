@@ -51,16 +51,18 @@ class PreviewContracts(unittest.TestCase):
         self.assertEqual(len(allocated), 2)
         self.assertTrue(all(sock.fileno() == -1 for sock in allocated))
 
-    def test_runtime_ledger_requires_exact_v22(self):
+    def test_runtime_ledger_requires_exact_v24(self):
         def ledger(versions):
             return "\n".join(json.dumps({"version": version}) for version in versions)
-        preview.verify_runtime_ledger(ledger(range(1, 23)))
-        for versions in (range(1, 22), range(1, 24), [*range(1, 21), 22],
-                         [*range(1, 22), 22, 22], [True, *range(2, 23)]):
+        preview.verify_runtime_ledger(ledger(range(1, 25)))
+        # The previous preview and intervening v23 are not this install.
+        for versions in (range(1, 23), range(1, 24), range(1, 26),
+                         [*range(1, 23), 24], [*range(1, 24), 23, 24],
+                         [True, *range(2, 25)]):
             with self.subTest(versions=versions), self.assertRaises(RuntimeError):
                 preview.verify_runtime_ledger(ledger(versions))
         with self.assertRaises(RuntimeError):
-            preview.verify_runtime_ledger('{"unexpected": 22}')
+            preview.verify_runtime_ledger('{"unexpected": 24}')
 
     def test_stale_poller_is_not_ready(self):
         response = {"pollers": [{"identity": "42@old@"}, {"identity": "1234@host@"}]}
