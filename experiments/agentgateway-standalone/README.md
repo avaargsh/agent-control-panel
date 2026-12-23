@@ -26,11 +26,13 @@ Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agen
 ### Optional real Worker model receipt recovery
 
 On a disposable local development host only, prepare the documented pinned GGUF,
-trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
-`7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3`, and the isolated test database
+trusted Gateway/llama.cpp binaries, Go 1.27.5, the clean Runtime checkout
+`1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789`, and the isolated test database
 `agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
 The Temporal development server is started by the existing Runtime test;
-its existing pinned CLI download and Go dependency prerequisites must be available.
+prepare the verified CLI with the native asset helper --with-temporal and
+set RUNTIME_ISSUE_TEMPORAL_CLI to its absolute path. Go module dependencies
+must be available.
 Do not use a shared or production database.
 
 ```sh
@@ -58,6 +60,43 @@ output tokens; Docker startup and offline tests remain separate. Release asset
 hashes are not signatures, and the Python transitive dependencies and PostgreSQL
 image tag are not fully digest-locked. No production dispatch, terminal
 business status, general retry authorization or billing is established.
+
+
+### Same ACP Run with a real local CPU model and synthetic admitted input
+
+The native-worker-recovery job uses the same verified assets with the current
+Runtime main pin and runs an additional bounded same-Run fixture. It creates
+fresh, dedicated loopback PostgreSQL databases `acp72_disposable` and
+`runtime72_disposable`, compiles actual ACP/Runtime test binaries and the
+Runtime API from the exact source checkouts, and exercises real mTLS,
+PostgreSQL, Temporal, Worker process loss and a real model via the Gateway.
+The fixture persists explicitly synthetic ACP input, not public-source
+authorization or a successful real business Run. The separate live-Issue
+test below remains pinned and unchanged.
+
+The local launcher uses the existing verified assets (prepare with
+`--with-temporal`) and the same named disposable databases, and requires
+absolute fixture binary paths:
+
+```sh
+export ACP_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/acp72_disposable?sslmode=disable'
+export ACP_RUNTIME_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/runtime72_disposable?sslmode=disable'
+export ACP_RUNTIME_API_BIN=/absolute/path/to/runtime-api
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN=/absolute/path/to/runtime.test
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI=/absolute/path/to/verified/temporal
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --acp-cpu-fixture-test-bin /absolute/path/to/acp-runtimeinspect.test
+```
+
+Build the binaries at ACP's current checkout and the explicitly pinned
+Runtime main revision using the native-worker-recovery job commands.
+The test verifies a single matching Run identity, persisted receipt and
+independent Gateway count and output-token count. It makes no Runtime MCP
+call; the subsequent separate diagnostic MCP call is read-only and synthetic.
+No public Issue is fetched, no original caller grant is attested, no
+protected effect or terminal business outcome is claimed.
+
 
 ### Optional same-ACP-Run model recovery
 

@@ -13,7 +13,7 @@ class WorkerRecoveryTest(unittest.TestCase):
     def test_exact_checkout_and_named_passes(self):
         output = '\n'.join(f'    --- PASS: {stage.TEST}/{name} (1.00s)' for name in ('committed', 'unknown'))
         output += '\nReplacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
-        with patch.object(stage.subprocess, 'run', side_effect=[self.completed(stage.RUNTIME_SHA+'\n'), self.completed(), self.completed('go1.26.11\n'), self.completed(output)]) as run:
+        with patch.object(stage.subprocess, 'run', side_effect=[self.completed(stage.RUNTIME_SHA+'\n'), self.completed(), self.completed('go1.27.5\n'), self.completed(output)]) as run:
             tokens = stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
         self.assertEqual(tokens, 19)
         self.assertEqual(run.call_count, 4)
@@ -27,8 +27,8 @@ class WorkerRecoveryTest(unittest.TestCase):
                     stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
                 self.assertEqual(run.call_count, len(responses))
 
-    def test_v21_pin_rejects_previous_checkout(self):
-        self.assertEqual(stage.RUNTIME_SHA, '7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3')
+    def test_v24_pin_rejects_previous_checkout(self):
+        self.assertEqual(stage.RUNTIME_SHA, '1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789')
         with patch.object(stage.subprocess, 'run', return_value=self.completed('1695f349454336699b6c5a1de2ffbc775ac4afae')) as run:
             with self.assertRaisesRegex(RuntimeError, 'verified source pin'):
                 stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
@@ -36,7 +36,7 @@ class WorkerRecoveryTest(unittest.TestCase):
 
     def test_skipped_and_failed_test_rejected(self):
         for response in (self.completed('--- SKIP: '+stage.TEST), self.completed('failed', 1)):
-            with self.subTest(response=response), patch.object(stage.subprocess, 'run', side_effect=[self.completed(stage.RUNTIME_SHA), self.completed(), self.completed('go1.26.11'), response]):
+            with self.subTest(response=response), patch.object(stage.subprocess, 'run', side_effect=[self.completed(stage.RUNTIME_SHA), self.completed(), self.completed('go1.27.5'), response]):
                 with self.assertRaises(RuntimeError):
                     stage.run_worker(pathlib.Path('/tmp/runtime'), 'http://127.0.0.1:12345/v1/chat/completions')
 

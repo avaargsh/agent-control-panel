@@ -64,19 +64,33 @@ func TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture(t *testing.T) {
 	}))
 	defer model.Close()
 	t.Setenv("ACP_DISPOSABLE_ISSUE_MODEL_URL", model.URL+"/v1/chat/completions")
-	testCrossServiceLostACKMode(t, true, true)
+	testCrossServiceLostACKMode(t, true, true, true)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("expected one independent model HTTP request, got %d", n)
 	}
 	t.Log("ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate")
 }
 
-func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
-	t.Helper()
-	testCrossServiceLostACKMode(t, issueGoal, false)
+// This is a local test with synthetic admission source and genuine CPU model.
+// It proves same-Run observation and recovery, not user authentication, live
+// public source admission, model-tool selection or business execution.
+func TestCrossServiceSameRunCPUModelRecoveryWithLocalGateway(t *testing.T) {
+	if os.Getenv("ACP_SAME_RUN_CPU_MODEL_FIXTURE") != "1" {
+		t.Skip("requires disposable databases, exact Runtime binary and local CPU Gateway")
+	}
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL") == "" || os.Getenv("ACP_GOLDEN_PATH") == "1" ||
+		os.Getenv("ACP_DISPOSABLE_ISSUE_MCP_URL") != "" {
+		t.Fatal("CPU model lane requires isolated local Gateway and no MCP dispatch")
+	}
+	testCrossServiceLostACKMode(t, true, true, false)
 }
 
-func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
+func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
+	t.Helper()
+	testCrossServiceLostACKMode(t, issueGoal, false, false)
+}
+
+func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixedHTTPModel bool) {
 	t.Helper()
 	if os.Getenv("ACP_CROSS_SERVICE") != "1" {
 		if issueGoal {
@@ -106,7 +120,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		if golden {
 			t.Fatal("public Issue recovery must not enable workflow execution")
 		}
-		if syntheticModel {
+		if syntheticSource {
 			requireDisposableIssueDatabases(t, acpDSN, runtimeDSN)
 			if modelEndpoint == "" {
 				t.Fatal("synthetic model lane requires its local fixture")
@@ -191,7 +205,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		}
 	}
 	input := []byte(`{ "message": "replay", "number": 9007199254740993 }`)
-	if syntheticModel {
+	if syntheticSource {
 		// Exact Runtime disposable input shape, no source read or source
 		// authorization assertion. The fixture uses only the fixed greeting.
 		input = []byte(`{"kind":"github.issue.fix.v1","issue_url":"https://github.com/avaargsh/tmp/issues/1","issue_snapshot_digest":"sha256:1dbe66a090f87fe6e19af59c00956346b6bfeed8907c31cfe58eb6196addfaad","target_branch":"main","experiment_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","integration_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","acceptance_rules_digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333","budget":{"max_tokens":1000,"max_runtime_seconds":600,"max_sandbox_seconds":300}}`)
@@ -206,7 +220,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		t.Fatal(err)
 	}
 	var goalProcess *disposableGoalProcess
-	if issueGoal && !syntheticModel {
+	if issueGoal && !syntheticSource {
 		intent, input, goalProcess = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
 	} else if golden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
@@ -686,7 +700,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 			// A durable model observation is not permission to execute a
 			// subsequent business tool. Verify current catalog binding on
 			// the live-issuer lane only, never on synthetic admission.
-			liveModel := modelEndpoint != "" && !syntheticModel
+			liveModel := modelEndpoint != "" && !syntheticSource
 			ref := runpg.ExecutionAuthorityRef{TenantID: intent.TenantID, RunIntentID: intent.ID,
 				RequestDigest: intent.RequestDigest, RunID: runID}
 			if liveModel {
@@ -741,7 +755,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 					runID, intent.TenantID, intent.ID, intent.RequestDigest).Scan(&digest, &tokens); err != nil {
 					t.Fatal("independent same-Run receipt read failed")
 				}
-				if err := verifySameRunReceiptEvidence(output, runID, digest, tokens, syntheticModel); err != nil {
+				if err := verifySameRunReceiptEvidence(output, runID, digest, tokens, fixedHTTPModel); err != nil {
 					t.Fatal(err)
 				}
 				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
