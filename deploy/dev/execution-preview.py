@@ -23,6 +23,10 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_SHA = "348c80fc809af63bdf2cfdfff60467eb9f5c7cdf"
+# Local Guard is packaged but never started by this launcher. The exact
+# source pin must be updated to the accepted main before building.
+GUARD_SHA = "b8c5772e4c9d21308e15fdea90818deea0839b7a"
+GUARD_TREE = "89957c1b7085726d384ce77bec4f736c49ab0297"
 RUNTIME_SCHEMA_VERSION = 25
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"
@@ -47,8 +51,13 @@ INSTALL_SOURCE_FILES = (
     "migrations/head-acceptance/0002_signed_envelope.sql",
     "migrations/head-acceptance/0003_operation_identity.sql",
 )
+GUARD_BUILD_TARGETS = (("local-reference", "guard-local-reference"),
+                       ("risk-authority", "guard-risk-authority"))
+GUARD_INSTALL_DOC = "docs/guard/local-reference-install.md"
 INSTALL_FILES = tuple(sorted(("BUILD-INFO.txt", "README.md",
-    *INSTALL_SOURCE_FILES, *("bin/" + name for _, _, name in BUILD_TARGETS))))
+    *INSTALL_SOURCE_FILES, GUARD_INSTALL_DOC,
+    *("bin/" + name for _, _, name in BUILD_TARGETS),
+    *("bin/" + name for _, name in GUARD_BUILD_TARGETS))))
 INSTALL_ENTRIES = tuple(sorted((*INSTALL_FILES, "SHA256SUMS")))
 
 
@@ -70,6 +79,7 @@ def install_info(commit, tree):
     if not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (commit, tree)):
         raise RuntimeError("invalid execution preview source identity")
     return (f"acp_commit={commit}\nacp_tree={tree}\nruntime_commit={RUNTIME_SHA}\n"
+            f"guard_commit={GUARD_SHA}\nguard_tree={GUARD_TREE}\n"
             f"go_version={GO_VERSION}\ngoos=linux\ngoarch=amd64\n"
             "production=false\ndispatch=false\n")
 
@@ -99,7 +109,7 @@ def verify_install(root):
         raise RuntimeError("execution preview installation checksum mismatch")
     info = (root / "BUILD-INFO.txt").read_text()
     lines = info.splitlines()
-    if len(lines) != 8 or not lines[0].startswith("acp_commit=") or not lines[1].startswith("acp_tree="):
+    if len(lines) != 10 or not lines[0].startswith("acp_commit=") or not lines[1].startswith("acp_tree="):
         raise RuntimeError("invalid execution preview build metadata")
     commit, tree = lines[0].split("=", 1)[1], lines[1].split("=", 1)[1]
     if info != install_info(commit, tree):
@@ -581,7 +591,7 @@ def main():
             if state.resolve().is_relative_to(ROOT):
                 raise RuntimeError("installed preview state must be outside the installation")
             commit, tree = verify_install(ROOT)
-            print(f"ACP_EXECUTION_INSTALL_VERIFIED acp_commit={commit} acp_tree={tree} runtime_commit={RUNTIME_SHA}", flush=True)
+            print(f"ACP_EXECUTION_INSTALL_VERIFIED acp_commit={commit} acp_tree={tree} runtime_commit={RUNTIME_SHA} guard_commit={GUARD_SHA}", flush=True)
         except (OSError, RuntimeError, ValueError) as exc:
             parser.error(str(exc))
     fresh = not state.exists()

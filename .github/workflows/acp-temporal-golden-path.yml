@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: 1a676d70ac0542c0f5fdea7e9ee50b9c38b13a85
+          ref: b8c5772e4c9d21308e15fdea90818deea0839b7a
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -81,7 +81,7 @@ jobs:
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C runtime-api rev-parse HEAD)" = '348c80fc809af63bdf2cfdfff60467eb9f5c7cdf'
           test "$(git -C decision rev-parse HEAD)" = 'ad1bf24994bcf086e450c73d205a9c695bec0734'
-          test "$(git -C guard rev-parse HEAD)" = '1a676d70ac0542c0f5fdea7e9ee50b9c38b13a85'
+          test "$(git -C guard rev-parse HEAD)" = 'b8c5772e4c9d21308e15fdea90818deea0839b7a'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
