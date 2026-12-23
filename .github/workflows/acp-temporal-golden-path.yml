@@ -1,4 +1,4 @@
-name: Same ACP Run real SRE evidence and bound Guard admission (non-production)
+name: Same ACP Run real SRE evidence and Runtime Guard submission (non-production)
 
 on:
   pull_request:
@@ -55,19 +55,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: e63e2a58dad6c1fad461dbfb972e9dd5d3817010
+          ref: 6179077b446eba6d9a36746c3ded7ef19761b35c
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: 14e7bd55f056b6521e5266e5bb6678b2b44dd5d4
+          ref: 3469a4967c7f194a897b79947942ba5996133b0c
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: b474256a66b150befe9002b1c862b93619c0e5f9
+          ref: 7d3c2ecde198d29ed737b1805c40ddb4ea164928
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -82,9 +82,9 @@ jobs:
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
-          test "$(git -C runtime-api rev-parse HEAD)" = 'e63e2a58dad6c1fad461dbfb972e9dd5d3817010'
-          test "$(git -C decision rev-parse HEAD)" = '14e7bd55f056b6521e5266e5bb6678b2b44dd5d4'
-          test "$(git -C guard rev-parse HEAD)" = 'b474256a66b150befe9002b1c862b93619c0e5f9'
+          test "$(git -C runtime-api rev-parse HEAD)" = '6179077b446eba6d9a36746c3ded7ef19761b35c'
+          test "$(git -C decision rev-parse HEAD)" = '3469a4967c7f194a897b79947942ba5996133b0c'
+          test "$(git -C guard rev-parse HEAD)" = '7d3c2ecde198d29ed737b1805c40ddb4ea164928'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -169,6 +169,7 @@ jobs:
           ACP_LIVE_GUARD_CAPABILITY: '1'
           ACP_LIVE_GUARD_REVIEWER: '1'
           ACP_LIVE_GUARD_COMPOSED: '1'
+          ACP_GUARD_RUNTIME_SUBMISSION: '1'
           ACP_GUARD_TEST_BIN: ${{ runner.temp }}/live-guard-client
           ACP_LIVE_CONTINUATION: '1'
           ACP_RUNTIME_DECISION_AUTHORITY_BIN: ${{ runner.temp }}/runtime-decision-authority
@@ -193,6 +194,9 @@ jobs:
             -test.run '^TestExternalLiveBoundAdmissionController$' | tee "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq -- '--- PASS: TestExternalLiveBoundAdmissionController ' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_LIVE_BOUND_AUTHORITY_CONTROLLER_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'RUNTIME_GUARD_SUBMISSION_LINK_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'RUNTIME_GUARD_SUBMISSION_REVOKED_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_RUNTIME_SUBMISSION_LINK_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
       - name: Real Linux process SIGKILL and physical workspace re-read (local-only precursor)
         working-directory: acp
         run: |
@@ -278,6 +282,8 @@ jobs:
 # SIGKILL recovery. New Guard-only mTLS test shares committed live
 # DecisionRecord and denies source revocation. The isolated Guard controller
 # additionally persists one original Runtime identity and operation in its
-# disposable candidate ledger; no Permit or effect.
+# disposable candidate ledger. Runtime owns the real submit/replay and
+# durable proposal-link audit after a committed HTTP ACK is dropped; no
+# Permit or effect.
 # Full same-Run signed Sandbox/AgentD/Guard/Compute evidence is NOT_RUN in
 # development PR CI; the separate full-evidence dispatch stays fail-closed.

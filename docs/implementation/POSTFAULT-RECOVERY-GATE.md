@@ -4,6 +4,8 @@
 
 The existing Golden Path proves same-Run OAuth, Runtime/Temporal Worker SIGKILL/Decision continuation and source-pinned Guard mTLS read-only behavior. It does **not** yet prove real Sandbox directory persistence, protected external command resolution, Guard Permit issuance or postfault authorization epochs. This page specifies the extra mandatory gate; historical Workflow GREEN is not full Agent recovery GREEN.
 
+The source-pinned development Golden Path also exercises the Runtime-owned metrics-step admission adapter: the same accepted Run/Attempt/Turn and Decision Plan are bound to one Runtime Proposal, the actual Guard POST loses its HTTP response after durable commit, and a fresh Runtime invocation reconciles the original operation by the same immutable bytes and key. Independent Guard and Runtime ledger reads confirm one operation and one linked proposal. Current-source revocation denies a new admission while preserving the historical link. This remains an admission-only candidate (zero Permits and no protected effect or MCP result), not the extended release gate below.
+
 ## Single-Run scenario
 
 1. ACP accepts an immutable tenant-bound RunIntent. Runtime assigns the canonical Run/Workflow identity. Each independently trusted service owns its own authoritative records.
