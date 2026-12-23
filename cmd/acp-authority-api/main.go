@@ -71,7 +71,7 @@ func readConfig(getenv func(string) string) (config, error) {
 		// disposable Golden Path, not the default/deployed listener.
 		c.localBoundReview = true
 		if !localBoundReviewConfig(c) {
-			return config{}, errors.New("bound review candidate requires isolated numeric-loopback Golden Path reader and distinct Guard listener")
+			return config{}, errors.New("bound review candidate requires isolated numeric-loopback development reader and distinct Guard listener")
 		}
 	default:
 		return config{}, errors.New("invalid local bound review candidate setting")
@@ -98,7 +98,7 @@ func localBoundReviewConfig(c config) bool {
 	}
 	db, err := pgxpool.ParseConfig(c.dsn)
 	return err == nil && db.ConnConfig.Host == "127.0.0.1" && db.ConnConfig.TLSConfig == nil &&
-		len(db.ConnConfig.Fallbacks) == 0 && strings.HasPrefix(db.ConnConfig.Database, "acp_golden_bound") &&
+		len(db.ConnConfig.Fallbacks) == 0 && (db.ConnConfig.Database == "acp_dev" || strings.HasPrefix(db.ConnConfig.Database, "acp_golden_bound")) &&
 		strings.HasPrefix(db.ConnConfig.User, "acp_authority_")
 }
 

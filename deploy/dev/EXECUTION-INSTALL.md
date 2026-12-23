@@ -2,7 +2,7 @@
 
 This archive contains the prebuilt Operations, migration tool, Runtime API,
 Runtime Worker and Goal API/CLI, read-only Postfault CLI, the native launcher,
-the development Goal database ACL, an example manifest, the independent Guard local reference and Risk Authority binaries plus their configuration guide, and the separate
+the development Goal database ACL, an example manifest, the independent ACP authority, Runtime authority, Decision, Guard local reference and Risk Authority binaries plus their configuration guides, and the separate
 Head Acceptance database migrations and configuration guide. No Git checkout or Go SDK is needed
 to run the installed applications. It is **not** a self-contained OS image,
 production deployment, signed release, or business execution/dispatch stack.
@@ -33,7 +33,7 @@ sha256sum --check --strict SHA256SUMS
 cat BUILD-INFO.txt
 ```
 
-Check the ACP commit/tree and pinned Runtime commit in BUILD-INFO against
+Check the ACP commit/tree and pinned Runtime, Decision and Guard commits in BUILD-INFO against
 the accepted CI checkout. Keep this directory unchanged; the launcher
 checks the exact file layout, inner digests, platform and metadata before
 starting anything. Neither checksum is an independent signature.
@@ -56,7 +56,15 @@ the exact Runtime v25 migration ledger. It does not issue Runtime client credent
 RunIntents, call models/tools, provision an OIDC provider or enable
 protected writes. Ctrl-C stops its processes while preserving the state.
 Use `--check` to verify startup and stop; two consecutive successful checks
-of the same state must produce the same ledger fingerprint.
+of the same state must produce the same ledger fingerprint. The preview
+persists its five numeric loopback ports so independently provisioned peers
+keep their endpoint identities after restart. If a port is occupied, stop
+the conflicting local process rather than silently rebinding a peer.
+The bootstrap database administrator has a separate private credential.
+The `acp_dev` and `runtime_dev` owners are separate logins without elevated
+cluster privileges. State from earlier previews where ACP was the bootstrap
+superuser is not silently upgraded; keep that directory and use a new
+private development state.
 
 The Goal API is disabled by default. To enable its non-dispatch loopback
 endpoint, supply the existing OAuth, source and scope environment variables
@@ -367,3 +375,36 @@ provider read, and result inspection. Only after those endpoints and credentials
 are actually configured should the installed Runtime Worker be opted into
 the matching Decision/Guard authority configuration. No production issuer,
 model, arbitrary tool, or production deployment is enabled.
+
+## Independent reviewer and source authority services
+
+The archive includes `bin/acp-authority-api`,
+`bin/runtime-decision-authority-api`, `bin/runtime-guard-authority-api`,
+`bin/agent-decision`, `bin/guard-local-reference`, and
+`bin/guard-risk-authority`. They require independently provisioned trust,
+role credentials, signed records and bounded local policy. The launcher
+does not create them, approve actions, or start these authority services.
+The Decision PostgreSQL runbook is under `docs/decision/postgres-runbook.md`;
+the Guard command guide is under `docs/guard/local-reference-install.md`.
+Use each program's existing explicit configuration interface, not credentials
+from a running Agent task.
+
+For a dedicated SRE reference state (not the optional Issue Goal state),
+first start the preview normally. The private state supplies `acp-owner-dsn`
+for the exact local non-superuser owner and `bootstrap-password` solely for
+local role provisioning by the trusted operator. The owner DSN is not the
+authority reader or reviewer-writer DSN. Provision separate
+`acp_authority_…` reader, reviewer reader and
+`acp_reviewer_writer_…` logins with the exact restricted bindings required
+by the ACP reviewer owner profile. The operator prepares the existing
+`acp.local-reviewer-profile.v1` JSON envelope (mode 0600), using
+`database_url_file` set to the absolute state `acp-owner-dsn`, schema
+`public`, and actual role OIDs. Stop the preview, then restart with its
+same reference flags and `--reviewer-profile-config /private/dev/profile.json`.
+The owner profile verifies or explicitly advances v16 through v20, preserving
+the actual catalog and ACL checks; it does not issue a reviewer grant.
+Subsequent launches must provide the unchanged profile envelope and the
+same state. The default v16 migration command must not be used to bypass
+the v20 attestation. A partially initialized or drifted profile fails closed.
+Use a distinct state for the optional Goal API, whose legacy catalog policy
+is not the reviewer profile.

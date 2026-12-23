@@ -79,3 +79,26 @@ func TestLocalReviewerPrivateFileChecks(t *testing.T) {
 		t.Fatal("oversized credential accepted")
 	}
 }
+
+func TestInstalledReviewerDatabaseRoleSeparation(t *testing.T) {
+	for _, c := range []struct {
+		db, user    string
+		owner, want bool
+	}{
+		{"acp_dev", "acp_dev", true, true},
+		{"acp_dev", "postgres", true, false},
+		{"acp_dev", "acp_reviewer_writer_123", true, false},
+		{"acp_dev", "acp_dev", false, false},
+		{"acp_dev", "postgres", false, false},
+		{"acp_dev", "acp_reviewer_writer_", false, false},
+		{"acp_dev", "acp_reviewer_writer_123", false, true},
+		{"acp_dev_other", "acp_dev", true, false},
+		{"acp_prod", "acp_reviewer_writer_123", false, false},
+		{"acp_golden_bound", "postgres", true, true},
+		{"acp_reviewer_ci_123", "fixture_writer", false, true},
+	} {
+		if got := localReviewerDatabaseAllowed(c.db, c.user, c.owner); got != c.want {
+			t.Errorf("db=%s role=%s owner=%t got=%t want=%t", c.db, c.user, c.owner, got, c.want)
+		}
+	}
+}

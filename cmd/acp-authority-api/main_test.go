@@ -129,8 +129,18 @@ func TestLocalBoundReviewCandidateRequiresDisposableReader(t *testing.T) {
 	if c, err := readConfig(get); err != nil || !c.localBoundReview {
 		t.Fatal("explicit isolated candidate rejected")
 	}
+	// The installed preview uses exactly acp_dev. The separate restricted
+	// reader is still required; never accept the owner or lookalike names.
+	original := env["ACP_AUTHORITY_DATABASE_URL"]
+	env["ACP_AUTHORITY_DATABASE_URL"] = "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_dev?sslmode=disable"
+	if c, err := readConfig(get); err != nil || !c.localBoundReview {
+		t.Fatal("installed development database rejected")
+	}
+	env["ACP_AUTHORITY_DATABASE_URL"] = original
 	for _, tc := range []struct{ key, value string }{
 		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_production?sslmode=disable"},
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_dev_other?sslmode=disable"},
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_dev:local@127.0.0.1:5432/acp_dev?sslmode=disable"},
 		{"ACP_AUTHORITY_DATABASE_URL", "postgres://postgres:local@127.0.0.1:5432/acp_golden_bound?sslmode=disable"},
 		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@localhost:5432/acp_golden_bound?sslmode=disable"},
 		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_golden_bound?sslmode=prefer"},

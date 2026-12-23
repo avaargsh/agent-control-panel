@@ -215,6 +215,20 @@ func parseLocalReviewerConfig(raw []byte) (localReviewerGrantConfig, error) {
 	return c, nil
 }
 
+// The installed developer database is a single exact name. Its installer
+// owner is never interchangeable with the independently attested writer.
+// The existing isolated reviewer/Golden Path profiles remain supported.
+func localReviewerDatabaseAllowed(database, user string, owner bool) bool {
+	if database == "acp_dev" {
+		if owner {
+			return user == "acp_dev"
+		}
+		return strings.HasPrefix(user, "acp_reviewer_writer_") && len(user) > len("acp_reviewer_writer_")
+	}
+	return database == "acp_reviewer_dev" || database == "acp_golden_bound" ||
+		strings.HasPrefix(database, "acp_reviewer_ci_") || strings.HasPrefix(database, "acp_authority_isolated_")
+}
+
 // The explicit local envelope is not a production credential provider.
 // Close the pool on every invocation; no listener, automatic retry or
 // migration runs with writer credentials.
@@ -237,7 +251,7 @@ func runLocalReviewerGrant(ctx context.Context, path string, out io.Writer) erro
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil || cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Port == 0 || cfg.ConnConfig.TLSConfig != nil ||
 		len(cfg.ConnConfig.Fallbacks) != 0 || cfg.ConnConfig.User != c.WriterLogin || cfg.ConnConfig.Password == "" ||
-		!(cfg.ConnConfig.Database == "acp_reviewer_dev" || cfg.ConnConfig.Database == "acp_golden_bound" || strings.HasPrefix(cfg.ConnConfig.Database, "acp_reviewer_ci_") || strings.HasPrefix(cfg.ConnConfig.Database, "acp_authority_isolated_")) {
+		!localReviewerDatabaseAllowed(cfg.ConnConfig.Database, cfg.ConnConfig.User, false) {
 		return errLocalReviewerConfig
 	}
 	// Do not accept startup session overrides from a configuration DSN.

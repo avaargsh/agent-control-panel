@@ -59,7 +59,7 @@ func runLocalReviewerProfile(ctx context.Context, path string, out io.Writer) er
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil || cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Port == 0 || cfg.ConnConfig.TLSConfig != nil ||
 		len(cfg.ConnConfig.Fallbacks) != 0 || cfg.ConnConfig.User == "" || cfg.ConnConfig.User == c.WriterLogin ||
-		!(cfg.ConnConfig.Database == "acp_reviewer_dev" || cfg.ConnConfig.Database == "acp_golden_bound" || strings.HasPrefix(cfg.ConnConfig.Database, "acp_reviewer_ci_") || strings.HasPrefix(cfg.ConnConfig.Database, "acp_authority_isolated_")) {
+		!localReviewerDatabaseAllowed(cfg.ConnConfig.Database, cfg.ConnConfig.User, true) {
 		return errLocalReviewerConfig
 	}
 	cfg.ConnConfig.RuntimeParams = map[string]string{"search_path": c.Schema, "default_transaction_read_only": "off"}
@@ -71,6 +71,12 @@ func runLocalReviewerProfile(ctx context.Context, path string, out io.Writer) er
 		return errLocalReviewerDenied
 	}
 	defer pool.Close()
+	if cfg.ConnConfig.Database == "acp_dev" {
+		var restricted bool
+		if e := pool.QueryRow(ctx, `SELECT NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls) FROM pg_roles WHERE rolname=session_user`).Scan(&restricted); e != nil || !restricted {
+			return errLocalReviewerDenied
+		}
+	}
 	// The schema and base ledger must already belong to the configured local
 	// owner. Do not create a blank database or self-attest a writer.
 	var owner bool
