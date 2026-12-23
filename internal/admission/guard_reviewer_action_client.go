@@ -101,7 +101,7 @@ func NewGuardReviewerActionEvidenceClient(
 	transport := &http.Transport{
 		DisableKeepAlives:      true,
 		TLSHandshakeTimeout:    3 * time.Second,
-		ResponseHeaderTimeout:  5 * time.Second,
+		ResponseHeaderTimeout:  10 * time.Second,
 		MaxResponseHeaderBytes: maxGuardReviewerActionReceipt,
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
@@ -127,7 +127,7 @@ func NewGuardReviewerActionEvidenceClient(
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   8 * time.Second,
+		Timeout:   12 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

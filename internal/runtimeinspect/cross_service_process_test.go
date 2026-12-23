@@ -919,54 +919,56 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 					formalReviewerDone <- err
 				}()
 			}
-			postflightDone = make(chan error, 1)
-			go func() {
-				waitFile := func(filename string) error {
-					deadline := time.Now().Add(3 * time.Minute)
-					for time.Now().Before(deadline) {
-						raw, err := os.ReadFile(filepath.Join(syncDir, filename))
-						if err == nil && string(raw) == runID {
-							return nil
+			if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" {
+				postflightDone = make(chan error, 1)
+				go func() {
+					waitFile := func(filename string) error {
+						deadline := time.Now().Add(3 * time.Minute)
+						for time.Now().Before(deadline) {
+							raw, err := os.ReadFile(filepath.Join(syncDir, filename))
+							if err == nil && string(raw) == runID {
+								return nil
+							}
+							if err != nil && !os.IsNotExist(err) {
+								return err
+							}
+							select {
+							case <-ctx.Done():
+								return ctx.Err()
+							case <-time.After(40 * time.Millisecond):
+							}
 						}
-						if err != nil && !os.IsNotExist(err) {
-							return err
-						}
-						select {
-						case <-ctx.Done():
-							return ctx.Err()
-						case <-time.After(40 * time.Millisecond):
-						}
+						return fmt.Errorf("missing independent Guard marker %s", filename)
 					}
-					return fmt.Errorf("missing independent Guard marker %s", filename)
-				}
-				if err := waitFile("postflight-capability-verified"); err != nil {
-					postflightDone <- err
-					return
-				}
-				if _, err := runtimePool.Exec(ctx, "REVOKE SELECT ON runtime_current_attempts FROM "+guardExecutionRole); err != nil {
-					postflightDone <- fmt.Errorf("isolated execution reader revoke: %w", err)
-					return
-				}
-				restore := func() error {
-					_, err := runtimePool.Exec(context.Background(), "GRANT SELECT ON runtime_current_attempts TO "+guardExecutionRole)
-					return err
-				}
-				if err := os.WriteFile(filepath.Join(syncDir, "postflight-execution-acl-revoked"), []byte(runID), 0600); err != nil {
-					_ = restore()
-					postflightDone <- err
-					return
-				}
-				deniedErr := waitFile("postflight-denied")
-				if err := restore(); err != nil {
-					postflightDone <- fmt.Errorf("restore isolated execution ACL: %w", err)
-					return
-				}
-				if deniedErr != nil {
-					postflightDone <- deniedErr
-					return
-				}
-				postflightDone <- os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600)
-			}()
+					if err := waitFile("postflight-capability-verified"); err != nil {
+						postflightDone <- err
+						return
+					}
+					if _, err := runtimePool.Exec(ctx, "REVOKE SELECT ON runtime_current_attempts FROM "+guardExecutionRole); err != nil {
+						postflightDone <- fmt.Errorf("isolated execution reader revoke: %w", err)
+						return
+					}
+					restore := func() error {
+						_, err := runtimePool.Exec(context.Background(), "GRANT SELECT ON runtime_current_attempts TO "+guardExecutionRole)
+						return err
+					}
+					if err := os.WriteFile(filepath.Join(syncDir, "postflight-execution-acl-revoked"), []byte(runID), 0600); err != nil {
+						_ = restore()
+						postflightDone <- err
+						return
+					}
+					deniedErr := waitFile("postflight-denied")
+					if err := restore(); err != nil {
+						postflightDone <- fmt.Errorf("restore isolated execution ACL: %w", err)
+						return
+					}
+					if deniedErr != nil {
+						postflightDone <- deniedErr
+						return
+					}
+					postflightDone <- os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600)
+				}()
+			}
 		}
 		out, runErr := temporal.CombinedOutput()
 		if formalReviewerDone != nil {
@@ -980,7 +982,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			}
 			t.Log("ACP_FORMAL_REVIEWER_SAME_OPERATION_PASS real_oidc=true exact_action_mtls=true issue=1 audit=2 revoked=true")
 		}
-		if composed {
+		if postflightDone != nil {
 			select {
 			case err := <-postflightDone:
 				if err != nil {
@@ -1003,9 +1005,13 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 				!bytes.Contains(out, []byte("TRUSTED_DECISION_ATTESTOR_ACL_DRIFT_DENIED"))) {
 			t.Fatal("missing real trusted Decision process restart and attestor drift evidence")
 		}
+		continuationPhase := "DECISION_ACCEPTED"
+		if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") == "1" {
+			continuationPhase = "KNOWN_READ_COMMITTED"
+		}
 		if os.Getenv("ACP_LIVE_CONTINUATION") == "1" &&
 			(!bytes.Contains(out, []byte("actual Runtime continuation SIGKILL recovered Run "+runID)) ||
-				!bytes.Contains(out, []byte("DECISION_ACCEPTED; live source revocation denied"))) {
+				!bytes.Contains(out, []byte(continuationPhase+"; live source revocation denied"))) {
 			t.Fatal("missing actual post-acceptance Worker SIGKILL and source revocation evidence")
 		}
 		if os.Getenv("ACP_LIVE_GUARD_STEP") == "1" &&
@@ -1019,9 +1025,12 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		}
 		if composed &&
 			(!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=verified run="+runID)) ||
-				!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=postflight run="+runID)) ||
+				(os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" && !bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=postflight run="+runID))) ||
 				!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=revoked run="+runID))) {
 			t.Fatal("missing independently authenticated four-authority and postflight ACL-denial evidence")
+		}
+		if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") == "1" && (!bytes.Contains(out, []byte("RUNTIME_KNOWN_READ_WORKFLOW_PASS run="+runID)) || !bytes.Contains(out, []byte("GUARD_KNOWN_READ_RESULT_PASS run="+runID))) {
+			t.Fatal("missing actual known read terminal evidence")
 		}
 		t.Logf("same-Run Temporal evidence:\n%s", out)
 		if id := assertOne(); id != runID {

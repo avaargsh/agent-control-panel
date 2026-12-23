@@ -77,14 +77,14 @@ class PreviewContracts(unittest.TestCase):
         self.assertEqual(len(allocated), 2)
         self.assertTrue(all(sock.fileno() == -1 for sock in allocated))
 
-    def test_runtime_ledger_requires_exact_v24(self):
+    def test_runtime_ledger_requires_exact_v25(self):
         def ledger(versions):
             return "\n".join(json.dumps({"version": version}) for version in versions)
-        preview.verify_runtime_ledger(ledger(range(1, 25)))
+        preview.verify_runtime_ledger(ledger(range(1, 26)))
         # The previous preview and intervening v23 are not this install.
-        for versions in (range(1, 23), range(1, 24), range(1, 26),
+        for versions in (range(1, 23), range(1, 24), range(1, 25), range(1, 27),
                          [*range(1, 23), 24], [*range(1, 24), 23, 24],
-                         [True, *range(2, 25)]):
+                         [True, *range(2, 26)]):
             with self.subTest(versions=versions), self.assertRaises(RuntimeError):
                 preview.verify_runtime_ledger(ledger(versions))
         with self.assertRaises(RuntimeError):

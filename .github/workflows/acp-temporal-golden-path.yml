@@ -1,4 +1,4 @@
-name: Same ACP Run authenticated reviewer grant and guarded SRE observation (non-production)
+name: Same ACP Run guarded SRE known result and ACK-loss recovery (non-production)
 
 on:
   pull_request:
@@ -26,6 +26,10 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        known_read: ["0", "1"]
     services:
       postgres:
         image: postgres:16-alpine
@@ -49,19 +53,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: 94943566d0eb837c6ff18b21d80d7b719afd8a07
+          ref: 348c80fc809af63bdf2cfdfff60467eb9f5c7cdf
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: d1a95b4aaf60ee964f11effbaf18d3701478a48b
+          ref: ad1bf24994bcf086e450c73d205a9c695bec0734
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: 8596aa5d10aea1f2af69b811e059c0c1de665da6
+          ref: 1a676d70ac0542c0f5fdea7e9ee50b9c38b13a85
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -75,9 +79,9 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C runtime-api rev-parse HEAD)" = '94943566d0eb837c6ff18b21d80d7b719afd8a07'
-          test "$(git -C decision rev-parse HEAD)" = 'd1a95b4aaf60ee964f11effbaf18d3701478a48b'
-          test "$(git -C guard rev-parse HEAD)" = '8596aa5d10aea1f2af69b811e059c0c1de665da6'
+          test "$(git -C runtime-api rev-parse HEAD)" = '348c80fc809af63bdf2cfdfff60467eb9f5c7cdf'
+          test "$(git -C decision rev-parse HEAD)" = 'ad1bf24994bcf086e450c73d205a9c695bec0734'
+          test "$(git -C guard rev-parse HEAD)" = '1a676d70ac0542c0f5fdea7e9ee50b9c38b13a85'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -153,6 +157,7 @@ jobs:
         env:
           GUARD_EXTERNAL_BOUND_CONTROLLER: '1'
           GUARD_EXTERNAL_METRICS_EFFECT: '1'
+          GUARD_EXTERNAL_KNOWN_READ: ${{ matrix.known_read }}
           ACP_LIVE_FORMAL_REVIEWER_GRANT: '1'
           GUARD_BOUND_ORCHESTRATION_WORKDIR: ${{ github.workspace }}/acp
           GUARD_BOUND_ORCHESTRATION_SCRIPT: ${{ github.workspace }}/acp/scripts/test-real-oidc-admission.sh
@@ -194,9 +199,15 @@ jobs:
           grep -Fq 'RUNTIME_GUARD_SUBMISSION_REVOKED_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_RUNTIME_SUBMISSION_LINK_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_SAME_RUN_METRICS_PERMIT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
-          grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'SAME_RUN_ACTUAL_POST_PERMIT_QUERY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
-          grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          if [[ "$GUARD_EXTERNAL_KNOWN_READ" == 1 ]]; then
+            grep -Fq 'GUARD_KNOWN_READ_RESULT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'RUNTIME_KNOWN_READ_WORKFLOW_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_KNOWN_READ_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          else
+            grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          fi
           grep -Fq 'ACP_LOCAL_REVIEWER_PROFILE_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_ACTUAL_FORMAL_REVIEWER_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_REAL_LOCAL_EXECUTOR_REGISTRY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
@@ -223,7 +234,7 @@ jobs:
         run: |
           echo "::notice::EXTENDED_POSTFAULT_GATE=NOT_RUN; signed real Sandbox/AgentD/Guard proof still REQUIRED for release; contract/precursor CI is NOT production acceptance"
       - name: Require same-Run Sandbox workspace, Command UNKNOWN and Guard Epoch proof
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && matrix.known_read == '0'
         # Intentionally not continue-on-error. This is the extended recovery
         # gate, not a static fixture or a synthetic replacement for providers.
         env:
@@ -263,7 +274,7 @@ jobs:
             --agentd-server-ca "$server_ca" \
             --agentd-server-name "$AGENTD_EVIDENCE_SERVER_NAME"
       - name: Require original signed G01-G05 lifecycle Evidence Package
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && matrix.known_read == '0'
         # This is a second independent gate, NOT a fixture-to-green adapter.
         run: |
           set -euo pipefail

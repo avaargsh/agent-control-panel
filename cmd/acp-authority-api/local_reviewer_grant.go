@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -319,7 +320,18 @@ func runLocalReviewerGrant(ctx context.Context, path string, out io.Writer) erro
 	}()
 	receipt, err := applyReviewerFormalGrantTransaction(ctx, tx, c.Schema, c.WriterLogin, c.WriterOID, c.CatalogFingerprint, policy, bearer, c.RequestID, c.Intent, client.ResolveReviewerActionEvidence)
 	if err != nil {
-		return errLocalReviewerDenied
+		// Bounded development operator diagnostics contain only a static
+		// category; never return the underlying DB, token, or HTTP details.
+		switch {
+		case errors.Is(err, admission.ErrUnauthenticated):
+			return fmt.Errorf("%w: issuer authentication", errLocalReviewerDenied)
+		case errors.Is(err, admission.ErrPolicyDenied):
+			return fmt.Errorf("%w: policy or action evidence denied", errLocalReviewerDenied)
+		case errors.Is(err, admission.ErrPolicyUnavailable):
+			return fmt.Errorf("%w: current authority unavailable", errLocalReviewerDenied)
+		default:
+			return fmt.Errorf("%w: ledger or catalog preflight", errLocalReviewerDenied)
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return errLocalReviewerCommitUnknown

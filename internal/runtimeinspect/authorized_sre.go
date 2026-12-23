@@ -33,9 +33,10 @@ const (
 )
 
 type SREObservation struct {
-	Intent      runintent.Intent
-	ExecutionID string
-	RunStatus   RunStatus
+	Intent          runintent.Intent
+	ExecutionID     string
+	RunStatus       RunStatus
+	KnownReadResult *KnownReadResult
 }
 
 var sreServiceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
@@ -181,6 +182,7 @@ func WithAuthorizedSRE(ctx context.Context, repo *runpg.Repository, client *Clie
 			var observed LifecycleInspection
 			observed, err = reader.Read(ctx, InspectRequest{TenantID: current.TenantID, RunIntentID: current.ID, RequestDigest: current.RequestDigest})
 			result.RunStatus = observed.RunStatus
+			result.KnownReadResult = observed.KnownReadResult
 		}
 		// Actual Runtime facts remain durable, but reauthorization after
 		// the operation independently gates their disclosure.
