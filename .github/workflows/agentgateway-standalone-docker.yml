@@ -77,6 +77,10 @@ jobs:
           cache: false
       - name: Prepare disposable model assets with verified public archives
         run: python3 -B experiments/agentgateway-standalone/prepare_native_assets.py "$RUNNER_TEMP/acp-native-worker" --with-temporal
+      - name: Verify local SRE MCP adapter boundaries
+        run: |
+          "$RUNNER_TEMP/acp-native-worker/venv/bin/python" -B -m unittest discover \
+            -s experiments/agentgateway-standalone -p test_sre_observation_mcp.py -v
       - name: Prepare pinned Runtime test build
         working-directory: runtime-fixture
         env:
