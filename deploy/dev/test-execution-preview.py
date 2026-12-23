@@ -188,6 +188,35 @@ class PreviewContracts(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing permission"):
                 preview.verify_install(root)
 
+    def test_installed_guard_delivery_is_explicit_and_required(self):
+        required = ("bin/guard-local-reference", "bin/guard-risk-authority",
+                    "docs/guard/local-reference-install.md")
+        self.assertTrue(set(required).issubset(preview.INSTALL_FILES))
+        # Source-mode preview still builds only existing ACP/Runtime programs;
+        # ordinary launcher startup does not auto-run Guard.
+        self.assertNotIn(("guard", "local-reference", "guard-local-reference"),
+                         preview.BUILD_TARGETS)
+        for name in required:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.fixture_install(root)
+                path = root / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, "layout"):
+                    preview.verify_install(root)
+                path.write_bytes(original + b"tampered")
+                with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                    preview.verify_install(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            info = root / "BUILD-INFO.txt"
+            info.write_text(info.read_text().replace(preview.GUARD_SHA, "0" * 40))
+            self.rehash(root)
+            with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+                preview.verify_install(root)
+
     def test_installed_manifest_validates_exact_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

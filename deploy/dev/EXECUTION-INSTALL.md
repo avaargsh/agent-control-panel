@@ -2,7 +2,7 @@
 
 This archive contains the prebuilt Operations, migration tool, Runtime API,
 Runtime Worker and Goal API/CLI, read-only Postfault CLI, the native launcher,
-the development Goal database ACL, an example manifest, and the separate
+the development Goal database ACL, an example manifest, the independent Guard local reference and Risk Authority binaries plus their configuration guide, and the separate
 Head Acceptance database migrations and configuration guide. No Git checkout or Go SDK is needed
 to run the installed applications. It is **not** a self-contained OS image,
 production deployment, signed release, or business execution/dispatch stack.
@@ -352,3 +352,18 @@ metric datum, observed time, Guard attempt and evidence digest. It does not
 contain raw provider receipt bytes, production credentials or a permission to
 execute another tool. Deployment and physical production validation remain
 separate from the isolated development acceptance.
+
+## Explicit independent Guard service assembly
+
+The archive contains `bin/guard-local-reference`, `bin/guard-risk-authority`
+and `docs/guard/local-reference-install.md`. Their exact source commit and
+tree are listed in BUILD-INFO and checked with the installation allowlist.
+They are **not** started by the native launcher and do not acquire operator
+credentials or automatically issue a Permit. The local-reference command
+requires an explicitly initialized fresh Guard v21 owner profile and distinct
+service roles and mTLS identities. Follow the included Guard guide for the
+fixed local read, independent current review/risk, one-time claim, protected
+provider read, and result inspection. Only after those endpoints and credentials
+are actually configured should the installed Runtime Worker be opted into
+the matching Decision/Guard authority configuration. No production issuer,
+model, arbitrary tool, or production deployment is enabled.
