@@ -834,7 +834,12 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			t.Fatalf("live OAuth accepted Run lost catalog authority: %+v %v", authority, err)
 		}
 		readAuthority, liveEnv := newLiveExecutionAuthorityReader(t, pool, acpDSN, runtimeDSN, runpg.New(pool), ref, intent, releaseArtifact)
+		var guardExecutionRole string
 		if composed {
+			executionEnv, quotedRole := startLiveRuntimeGuardExecutionAuthority(t, runtimeDSN, dir, intent.TenantID)
+			guardExecutionRole = quotedRole
+			liveEnv = append(liveEnv, executionEnv...)
+			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_COMPOSED_SUBJECT="+intent.PrincipalSnapshot.SubjectID, "DECISION_LIVE_GUARD_COMPOSED_ACTOR="+intent.PrincipalSnapshot.ActorID, "DECISION_LIVE_GUARD_COMPOSED_WORKLOAD=runtime-worker")
 			liveEnv = append(liveEnv,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_ORIGIN="+safetyOrigin,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_PEER=spiffe://example.org/ns/runtime/sa/agent-runtime",
@@ -885,12 +890,9 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		if os.Getenv("ACP_LIVE_CONTINUATION") == "1" {
 			temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_LIVE_CONTINUATION=1")
 		}
-		// A disposable ACP test controller, not Guard or Decision, changes the
-		// *actual Runtime PostgreSQL breaker generation* only after both
-		// Decision and ACP have positively verified the same Run. The Guard
-		// subprocess then makes its final real Runtime safety mTLS read.
-		// Restore the synthetic fault before the later source revocation
-		// assertions. This is never a production breaker transition API.
+		// Test-only controller withdraws SELECT from the separate Runtime
+		// execution reader after the actual ACP capability read; restore only
+		// that specific ACL. No Run/breaker state or production grant changes.
 		var postflightDone chan error
 		if composed {
 			syncDir := t.TempDir()
@@ -905,7 +907,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 							return nil
 						}
 						if err != nil && !os.IsNotExist(err) {
-							return fmt.Errorf("%s: %w", filename, err)
+							return err
 						}
 						select {
 						case <-ctx.Done():
@@ -913,56 +915,35 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 						case <-time.After(40 * time.Millisecond):
 						}
 					}
-					return fmt.Errorf("missing independent Guard postflight marker %s", filename)
+					return fmt.Errorf("missing independent Guard marker %s", filename)
 				}
 				if err := waitFile("postflight-capability-verified"); err != nil {
 					postflightDone <- err
 					return
 				}
-				var original int64
-				err := runtimePool.QueryRow(ctx, `
-					SELECT version FROM runtime_circuit_breakers
-					WHERE scope_kind='RUN' AND scope_id=$1
-				`, runID).Scan(&original)
-				if err != nil || original < 1 {
-					postflightDone <- fmt.Errorf("original Runtime breaker unavailable: %w", err)
+				if _, err := runtimePool.Exec(ctx, "REVOKE SELECT ON runtime_current_attempts FROM "+guardExecutionRole); err != nil {
+					postflightDone <- fmt.Errorf("isolated execution reader revoke: %w", err)
 					return
 				}
-				change, err := runtimePool.Exec(ctx, `
-					UPDATE runtime_circuit_breakers
-					SET version=version+1, updated_at=clock_timestamp()
-					WHERE scope_kind='RUN' AND scope_id=$1 AND version=$2
-				`, runID, original)
-				if err != nil || change.RowsAffected() != 1 {
-					postflightDone <- fmt.Errorf("failed isolated breaker CAS: %v", err)
-					return
+				restore := func() error {
+					_, err := runtimePool.Exec(context.Background(), "GRANT SELECT ON runtime_current_attempts TO "+guardExecutionRole)
+					return err
 				}
-				if err := os.WriteFile(filepath.Join(syncDir, "postflight-breaker-changed"), []byte(runID), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(syncDir, "postflight-execution-acl-revoked"), []byte(runID), 0600); err != nil {
+					_ = restore()
 					postflightDone <- err
 					return
 				}
 				deniedErr := waitFile("postflight-denied")
-				// Even after a test failure, restore only the exact fixture
-				// value that this controller changed and never overwrite a
-				// concurrent unrelated breaker generation.
-				restore, restoreErr := runtimePool.Exec(ctx, `
-					UPDATE runtime_circuit_breakers
-					SET version=$2,updated_at=clock_timestamp()
-					WHERE scope_kind='RUN' AND scope_id=$1 AND version=$3
-				`, runID, original, original+1)
-				if restoreErr != nil || restore.RowsAffected() != 1 {
-					postflightDone <- fmt.Errorf("failed isolated breaker cleanup: %v; postflight: %v", restoreErr, deniedErr)
+				if err := restore(); err != nil {
+					postflightDone <- fmt.Errorf("restore isolated execution ACL: %w", err)
 					return
 				}
 				if deniedErr != nil {
 					postflightDone <- deniedErr
 					return
 				}
-				if err := os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600); err != nil {
-					postflightDone <- err
-					return
-				}
-				postflightDone <- nil
+				postflightDone <- os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600)
 			}()
 		}
 		out, runErr := temporal.CombinedOutput()
@@ -984,6 +965,11 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 				!bytes.Contains(out, []byte("actual same-Run DecisionRecord "))) {
 			t.Fatal("missing actual independently verified DecisionRecord PASS evidence")
 		}
+		if os.Getenv("ACP_DECISION_TRUSTED_TURN_BIN") != "" &&
+			(!bytes.Contains(out, []byte("TRUSTED_DECISION_PROCESS_RESTART_PASS")) ||
+				!bytes.Contains(out, []byte("TRUSTED_DECISION_ATTESTOR_ACL_DRIFT_DENIED"))) {
+			t.Fatal("missing real trusted Decision process restart and attestor drift evidence")
+		}
 		if os.Getenv("ACP_LIVE_CONTINUATION") == "1" &&
 			(!bytes.Contains(out, []byte("actual Runtime continuation SIGKILL recovered Run "+runID)) ||
 				!bytes.Contains(out, []byte("DECISION_ACCEPTED; live source revocation denied"))) {
@@ -999,10 +985,10 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			t.Fatal("missing independently compiled EngageGuard client positive and revoked negative evidence")
 		}
 		if composed &&
-			(!bytes.Contains(out, []byte("real ComposedRunVerifier verified three authorities on same-Run "+runID)) ||
-				!bytes.Contains(out, []byte("real ComposedRunVerifier denied live postflight breaker drift same-Run "+runID)) ||
-				!bytes.Contains(out, []byte("real ComposedRunVerifier denied revoked source same-Run "+runID))) {
-			t.Fatal("missing independently authenticated triple-authority and postflight breaker-denial evidence")
+			(!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=verified run="+runID)) ||
+				!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=postflight run="+runID)) ||
+				!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=revoked run="+runID))) {
+			t.Fatal("missing independently authenticated four-authority and postflight ACL-denial evidence")
 		}
 		t.Logf("same-Run Temporal evidence:\n%s", out)
 		if id := assertOne(); id != runID {
