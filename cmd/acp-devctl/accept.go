@@ -140,8 +140,8 @@ func acceptRoots(path string) (*x509.CertPool, error) {
 }
 
 func runAcceptance(args []string, getenv func(string) string, out io.Writer) error {
-	if len(args) != 3 || (args[0] != "accept" && args[0] != "reconcile") {
-		return errors.New("usage: acp-devctl accept | reconcile PREPARED_GOAL BEARER_FILE")
+	if len(args) != 3 || !isAcceptanceCommand(args[0]) {
+		return errors.New("usage: acp-devctl accept|reconcile PREPARED_GOAL BEARER_FILE or admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE")
 	}
 	if os.Geteuid() == 0 {
 		return errors.New("local acceptance requires a non-root development operator")
@@ -150,11 +150,20 @@ func runAcceptance(args []string, getenv func(string) string, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	prepared, err := readAcceptFile(args[1], false, issuegoal.MaxPreparedBytes)
+	sre := strings.HasSuffix(args[0], "-sre")
+	limit := int64(issuegoal.MaxPreparedBytes)
+	if sre {
+		limit = runtimeinspect.MaxSREManifestBytes
+	}
+	prepared, err := readAcceptFile(args[1], false, limit)
 	if err != nil {
 		return err
 	}
-	if _, _, _, err := issuegoal.DecodePrepared(prepared); err != nil {
+	if sre {
+		if runtimeinspect.ValidateSREManifest(prepared) != nil {
+			return errors.New("invalid typed SRE manifest")
+		}
+	} else if _, _, _, err := issuegoal.DecodePrepared(prepared); err != nil {
 		return errors.New("invalid prepared Goal")
 	}
 	bearer, err := acceptSecret(args[2])
@@ -225,6 +234,30 @@ func runAcceptance(args []string, getenv func(string) string, out io.Writer) err
 	if _, err := io.ReadFull(rand.Reader, owner[:]); err != nil {
 		return errors.New("could not create local lease owner")
 	}
+	if sre {
+		result, err := runtimeinspect.WithAuthorizedSRE(ctx, runpg.New(pool), client, auth, bearer, prepared,
+			runtimeinspect.SREOperation(args[0]), fmt.Sprintf("acp-devctl-%x", owner[:]), 45*time.Second)
+		if result.Intent.ID != "" {
+			response := struct {
+				Schema        string                   `json:"schema"`
+				RunIntentID   string                   `json:"run_intent_id"`
+				RequestDigest string                   `json:"request_digest"`
+				Status        string                   `json:"status"`
+				RunID         string                   `json:"run_id,omitempty"`
+				WorkflowID    string                   `json:"workflow_id,omitempty"`
+				ExecutionID   string                   `json:"execution_id,omitempty"`
+				RunStatus     runtimeinspect.RunStatus `json:"run_status,omitempty"`
+			}{"acp.dev.sre-reference/v1", result.Intent.ID, result.Intent.RequestDigest, string(result.Intent.Status),
+				result.Intent.RunID, result.Intent.WorkflowID, result.ExecutionID, result.RunStatus}
+			if json.NewEncoder(out).Encode(response) != nil {
+				return errors.New("could not write authorized SRE receipt")
+			}
+		}
+		if err != nil {
+			return errors.New("local SRE operation unconfirmed or denied; inspect authorized state")
+		}
+		return nil
+	}
 	operation := runtimeinspect.AcceptGoal
 	if args[0] == "reconcile" {
 		operation = runtimeinspect.ReconcileGoal
@@ -252,4 +285,13 @@ func runAcceptance(args []string, getenv func(string) string, out io.Writer) err
 		return errors.New("acceptance or reconciliation not confirmed; inspect current authorized state")
 	}
 	return nil
+}
+
+func isAcceptanceCommand(op string) bool {
+	switch op {
+	case "accept", "reconcile", "admit-sre", "accept-sre", "reconcile-sre", "start-sre", "status-sre":
+		return true
+	default:
+		return false
+	}
 }

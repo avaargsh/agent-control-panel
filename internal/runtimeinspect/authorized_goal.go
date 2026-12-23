@@ -40,11 +40,12 @@ type catalogGoalStore interface {
 // operator and the trusted issuer; it is never sent to Runtime, stored in the
 // journal, or included in a diagnostic.
 type goalAuthorization struct {
-	repo   catalogGoalStore
-	auth   goalAuthenticator
-	bearer string
-	intent runintent.Intent
-	owned  bool
+	repo         catalogGoalStore
+	auth         goalAuthenticator
+	bearer       string
+	intent       runintent.Intent
+	owned        bool
+	requireStart bool
 }
 
 func (g *goalAuthorization) claims(ctx context.Context) (runpg.CatalogClaims, error) {
@@ -55,12 +56,13 @@ func (g *goalAuthorization) claims(ctx context.Context) (runpg.CatalogClaims, er
 	if !id.ExpiresAt.After(time.Now()) {
 		return runpg.CatalogClaims{}, admission.ErrUnauthenticated
 	}
-	create, dispatch := false, false
+	create, dispatch, start := false, false, false
 	for _, scope := range strings.Split(id.Scope, " ") {
 		create = create || scope == admission.RunIntentCreateScope
 		dispatch = dispatch || scope == GoalDispatchScope
+		start = start || scope == SREStartScope
 	}
-	if !create || !dispatch || id.ClientID == "" {
+	if !create || !dispatch || (g.requireStart && !start) || id.ClientID == "" {
 		return runpg.CatalogClaims{}, admission.ErrPolicyDenied
 	}
 	return runpg.CatalogClaims{
@@ -208,14 +210,18 @@ func WithAuthorizedGoal(ctx context.Context, repo *runpg.Repository, client *Cli
 		SessionID: proposal.Target.SessionID, IdempotencyKey: proposal.IdempotencyKey,
 		RequestDigest: proposal.RequestDigest, Status: runintent.Pending, Version: 1,
 	}
-	intent, err := repo.LookupCatalogGoal(ctx, selector, claims)
+	return authorizeAndAccept(ctx, g, client, selector, claims, operation, owner, ttl)
+}
+
+func authorizeAndAccept(ctx context.Context, g *goalAuthorization, client *Client, selector runintent.Intent, claims runpg.CatalogClaims, operation goalOperation, owner string, ttl time.Duration) (runintent.Intent, error) {
+	intent, err := g.repo.LookupCatalogGoal(ctx, selector, claims)
 	if err != nil {
 		return runintent.Intent{}, err
 	}
 	g.intent = intent
 	switch operation {
 	case AcceptGoal:
-		acceptor, initErr := NewDevelopmentAcceptor(client, repo)
+		acceptor, initErr := NewDevelopmentAcceptor(client, g.repo)
 		if initErr != nil {
 			return runintent.Intent{}, initErr
 		}

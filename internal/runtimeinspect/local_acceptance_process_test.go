@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -53,7 +54,8 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 	if err != nil || rtURL.Hostname() != "127.0.0.1" || rtURL.Path != "/runtime_dev" || rtURL.Host == "" {
 		t.Fatal("requires separate disposable runtime_dev loopback database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	reference := os.Getenv("ACP_LOCAL_REFERENCE_E2E") == "1"
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	requireEmptyIssueRecoveryDatabase(t, ctx, acpDSN, "acp_dev")
 	requireEmptyIssueRecoveryDatabase(t, ctx, runtimeDSN, "runtime_dev")
@@ -200,11 +202,60 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	_ = l.Close()
+	temporalAddress := ""
+	var workerProcess *exec.Cmd
+	stopWorker := func() {
+		if workerProcess != nil {
+			_ = workerProcess.Process.Kill()
+			_ = workerProcess.Wait()
+			workerProcess = nil
+		}
+	}
+	defer stopWorker()
+	temporalCLI := ""
+	if reference {
+		temporalCLI = require("ACP_LOCAL_TEMPORAL_BIN")
+		listener, e := net.Listen("tcp", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		temporalAddress = listener.Addr().String()
+		_ = listener.Close()
+		_, port, e := net.SplitHostPort(temporalAddress)
+		if e != nil {
+			t.Fatal(e)
+		}
+		server := exec.CommandContext(ctx, temporalCLI, "server", "start-dev", "--ip", "127.0.0.1", "--port", port, "--namespace", "default", "--headless", "--log-level", "error", "--db-filename", filepath.Join(dir, "reference-temporal.db"))
+		server.Env = goldenPathChildEnvironment()
+		if e := server.Start(); e != nil {
+			t.Fatal("actual Temporal CLI start failed")
+		}
+		defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
+		temporalReady := false
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			probeCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			cmd := exec.CommandContext(probeCtx, temporalCLI, "operator", "namespace", "describe", "--namespace", "default", "--address", temporalAddress)
+			cmd.Env = goldenPathChildEnvironment()
+			e := cmd.Run()
+			stop()
+			if e == nil {
+				temporalReady = true
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !temporalReady {
+			t.Fatal("actual Temporal unavailable")
+		}
+	}
 	runtime := exec.CommandContext(ctx, require("ACP_LOCAL_RUNTIME_API"))
 	runtime.Env = append(goldenPathChildEnvironment(),
 		"RUNTIME_DATABASE_URL="+runtimeDSN, "RUNTIME_TLS_CERT="+serverFile,
 		"RUNTIME_TLS_KEY="+keyFile, "RUNTIME_CLIENT_CA="+runtimeCA,
 		"RUNTIME_ACP_SPIFFE_ID=spiffe://example.org/acp", "RUNTIME_ACP_LISTEN_ADDR="+addr)
+	if reference {
+		runtime.Env = append(runtime.Env, "RUNTIME_DEV_REFERENCE_ENABLE=true", "RUNTIME_DEV_REFERENCE_TENANT=tenant-dev", "TEMPORAL_ADDRESS="+temporalAddress)
+	}
 	if err := runtime.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +277,36 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 	if !ready {
 		t.Fatal("actual Runtime not ready")
 	}
+	startWorker := func() {
+		t.Helper()
+		workerProcess = exec.CommandContext(ctx, require("ACP_LOCAL_RUNTIME_WORKER"))
+		workerProcess.Env = append(goldenPathChildEnvironment(), "RUNTIME_DEV_REFERENCE_ENABLE=true", "RUNTIME_DEV_REFERENCE_TENANT=tenant-dev", "DATABASE_URL="+runtimeDSN, "TEMPORAL_ADDRESS="+temporalAddress)
+		if e := workerProcess.Start(); e != nil {
+			t.Fatal("actual reference Worker start failed")
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		identity := []byte(fmt.Sprintf("%d@", workerProcess.Process.Pid))
+		for {
+			polling := true
+			for _, kind := range []string{"workflow", "activity"} {
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				probe := exec.CommandContext(probeCtx, temporalCLI, "--address", temporalAddress, "--output", "json", "task-queue", "describe", "--task-queue", "runtime-accepted-decision-development-v1", "--task-queue-type", kind)
+				out, err := probe.Output()
+				cancel()
+				polling = polling && err == nil && bytes.Contains(out, identity)
+			}
+			if polling {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("actual reference Worker did not poll both current queues")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if reference {
+		startWorker()
+	}
 	runtimePool, err := pgxpool.New(ctx, runtimeDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -238,6 +319,7 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 	// Actual TLS proxy deliberately discards the first confirmed acceptance
 	// ACK, after the real Runtime database has committed it.
 	var posts atomic.Int64
+	var startPosts atomic.Int64
 	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "unexpected identity", http.StatusForbidden)
@@ -256,7 +338,11 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 			return
 		}
 		defer resp.Body.Close()
-		if r.URL.Path == developmentAcceptPath && posts.Add(1) == 1 && (resp.StatusCode == 200 || resp.StatusCode == 201) {
+		drop := r.URL.Path == developmentAcceptPath && posts.Add(1) == 1 && (resp.StatusCode == 200 || resp.StatusCode == 201)
+		if r.URL.Path == sreReferenceStartPath && startPosts.Add(1) == 1 && resp.StatusCode == 200 {
+			drop = true
+		}
+		if drop {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			conn, _, e := w.(http.Hijacker).Hijack()
 			if e == nil {
@@ -275,10 +361,13 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 	pwfile := require("ACP_LOCAL_ACCEPT_PASSWORD_FILE")
 	secretfile := write("issuer-secret", []byte(require("ACP_REAL_IDP_SECRET")+"\n"))
 	type receipt struct {
-		RunIntentID string `json:"run_intent_id"`
-		Status      string `json:"status"`
-		RunID       string `json:"run_id"`
-		WorkflowID  string `json:"workflow_id"`
+		RunIntentID   string `json:"run_intent_id"`
+		Status        string `json:"status"`
+		RunID         string `json:"run_id"`
+		WorkflowID    string `json:"workflow_id"`
+		ExecutionID   string `json:"execution_id"`
+		RunStatus     string `json:"run_status"`
+		RequestDigest string `json:"request_digest"`
 	}
 	call := func(op, file, token, runtimeOrigin string, success bool, want string) receipt {
 		t.Helper()
@@ -366,4 +455,136 @@ func TestLocalAuthorizedAcceptanceProcess(t *testing.T) {
 		t.Fatal("reconcile issued another accept")
 	}
 	t.Log("ACP_LOCAL_AUTHORIZED_ACCEPTANCE_PASS: real issuer scope/ACL, installed command, mTLS Runtime acceptance, ACK-loss UNKNOWN, no reissue, explicit reconcile, exact outbox counts; synthetic admitted Issue, no Worker")
+	if !reference {
+		return
+	}
+	manifest := write("sre-manifest.json", []byte(`{"tenant_id":"tenant-dev","project_id":"project-dev","agent_id":"agent-dev","release_id":"release-dev","session_id":"session-dev","idempotency_key":"sre-reference-1","input":{"objective":"sre_incident_triage","service":"private-fixture-payments-marker","signal":"latency"}}`))
+	full := both + " " + SREStartScope
+	// A genuine typed SRE request now crosses the actual CLI admission,
+	// persisted ACP grant and mTLS Runtime acceptance boundary.
+	sr := call("admit-sre", manifest, mint(admission.RunIntentCreateScope), origin, true, "PENDING")
+	if replay := call("admit-sre", manifest, mint(admission.RunIntentCreateScope), origin, true, "PENDING"); replay != sr {
+		t.Fatal("typed admission replay changed identity")
+	}
+	call("accept-sre", manifest, mint(admission.RunIntentCreateScope), origin, false, "")
+	acceptedSRE := call("accept-sre", manifest, mint(both), origin, true, "ACCEPTED")
+	if acceptedSRE.RunIntentID != sr.RunIntentID || acceptedSRE.RunID == "" {
+		t.Fatal("typed acceptance changed identity")
+	}
+	counts(3)
+	// Issue input is rejected by independent Runtime typed parsing even
+	// from the verified ACP workload; its start lease stays untouched.
+	firstStored, e := repo.Get(ctx, first.TenantID, first.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	issueRaw, e := repo.GetExecutionInput(ctx, firstStored.TenantID, firstStored.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got, e := client.startSREReference(ctx, firstStored, issueRaw); e == nil || got != "" {
+		t.Fatal("Runtime admitted wrong start type")
+	}
+	call("start-sre", manifest, mint(both), origin, false, "")
+	var tries int
+	if e := runtimePool.QueryRow(ctx, "SELECT attempts FROM runtime_outbox WHERE aggregate_id=$1::uuid", acceptedSRE.RunID).Scan(&tries); e != nil || tries != 0 {
+		t.Fatal("missing start scope consumed lease")
+	}
+	execSQL("UPDATE admission_memberships SET enabled=false WHERE client_id=$1", id.ClientID)
+	call("start-sre", manifest, mint(full), origin, false, "")
+	execSQL("UPDATE admission_memberships SET enabled=true WHERE client_id=$1", id.ClientID)
+	// Commit real Temporal start and durable outbox ACK, then drop the HTTP
+	// response. An explicit retry must inspect exact history, not start again.
+	unconfirmed := call("start-sre", manifest, mint(full), proxy.URL, false, "ACCEPTED")
+	if unconfirmed.ExecutionID != "" || unconfirmed.RunID != acceptedSRE.RunID {
+		t.Fatal("lost start ACK claimed success")
+	}
+	started := call("start-sre", manifest, mint(full), proxy.URL, true, "ACCEPTED")
+	if started.RunID != acceptedSRE.RunID || started.WorkflowID != acceptedSRE.WorkflowID || started.ExecutionID == "" || startPosts.Load() != 2 {
+		t.Fatal("start recovery changed canonical identity")
+	}
+	var phase, execution, attempt, turn string
+	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); {
+		e := runtimePool.QueryRow(ctx, `SELECT phase,execution_id::text,attempt_id::text,turn_id::text FROM runtime_decision_checkpoints WHERE run_id=$1::uuid`, started.RunID).Scan(&phase, &execution, &attempt, &turn)
+		if e == nil && phase == "WAITING_AUTHORITY" {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if phase != "WAITING_AUTHORITY" || execution != started.ExecutionID || attempt == "" || turn == "" {
+		t.Fatal("reference-only checkpoint was not durably created")
+	}
+	status := call("status-sre", manifest, mint(both), origin, true, "ACCEPTED")
+	if status.RunStatus != "RUNNING" || status.RunID != started.RunID {
+		t.Fatal("authoritative lifecycle not RUNNING")
+	}
+	// Restart the real worker and explicitly re-read the same Run. A
+	// checkpoint is not a completed business result or protected effect.
+	stopWorker()
+	startWorker()
+	replay := call("start-sre", manifest, mint(full), origin, true, "ACCEPTED")
+	if replay.ExecutionID != started.ExecutionID {
+		t.Fatal("worker restart minted a second execution")
+	}
+	var starts, deliveries, checkpoints, attempts, turns, burned int
+	if e := runtimePool.QueryRow(ctx, `SELECT
+        (SELECT attempts FROM runtime_outbox WHERE aggregate_id=$1::uuid),
+        (SELECT count(delivered_at) FROM runtime_outbox WHERE aggregate_id=$1::uuid),
+        (SELECT count(*) FROM runtime_decision_checkpoints WHERE run_id=$1::uuid),
+        (SELECT count(*) FROM runtime_run_attempts WHERE run_id=$1::uuid),
+        (SELECT count(*) FROM runtime_decision_turns WHERE run_id=$1::uuid),
+        (SELECT count(*) FROM runtime_outbox WHERE aggregate_id<>$1::uuid AND attempts<>0)`, started.RunID).Scan(&starts, &deliveries, &checkpoints, &attempts, &turns, &burned); e != nil || starts != 1 || deliveries != 1 || checkpoints != 1 || attempts != 1 || turns != 1 || burned != 0 {
+		t.Fatalf("wrong start identity or duplicate outbox/checkpoint: %d/%d/%d/%d/%d/%d %v", starts, deliveries, checkpoints, attempts, turns, burned, e)
+	}
+	// Inspect actual Temporal history and decoded payloads, not just DB
+	// state. No typed service text belongs in start/Activity history.
+	show := exec.CommandContext(ctx, temporalCLI, "workflow", "show", "--address", temporalAddress, "--workflow-id", started.WorkflowID, "--run-id", started.ExecutionID, "--output", "json")
+	show.Env = goldenPathChildEnvironment()
+	history, e := show.Output()
+	if e != nil {
+		t.Fatal("actual Temporal history unavailable")
+	}
+	var historyJSON any
+	if json.Unmarshal(history, &historyJSON) != nil {
+		t.Fatal("invalid Temporal history")
+	}
+	sawRef := false
+	var scan func(any)
+	scan = func(value any) {
+		switch x := value.(type) {
+		case map[string]any:
+			for k, v := range x {
+				if k == "data" {
+					if ss, ok := v.(string); ok {
+						if decoded, e := base64.StdEncoding.DecodeString(ss); e == nil {
+							if bytes.Contains(decoded, []byte("private-fixture-payments-marker")) {
+								t.Fatal("raw task input leaked into Temporal payload")
+							}
+							if bytes.Contains(decoded, []byte(started.RunID)) {
+								sawRef = true
+							}
+						}
+					}
+				}
+				scan(v)
+			}
+		case []any:
+			for _, v := range x {
+				scan(v)
+			}
+		case string:
+			if strings.Contains(x, "private-fixture-payments-marker") {
+				t.Fatal("raw task input leaked into Temporal history")
+			}
+		}
+	}
+	scan(historyJSON)
+	if !sawRef {
+		t.Fatal("Temporal history did not expose independently checkable reference payload")
+	}
+	execSQL("UPDATE admission_memberships SET enabled=false WHERE client_id=$1", id.ClientID)
+	call("status-sre", manifest, mint(both), origin, false, "")
+	call("start-sre", manifest, mint(full), origin, false, "")
+	t.Log("ACP_LOCAL_REFERENCE_SRE_PASS: actual typed admission/accept/start/status; separate start scope and current ACL; one Workflow after lost ACK and Worker restart; WAITING_AUTHORITY only, no raw task input in actual Temporal history")
+
 }

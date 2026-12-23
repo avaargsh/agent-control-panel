@@ -21,10 +21,13 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789"
+RUNTIME_SHA = "feec6703d23836e0123d78ccb14a43fb9ab40763"
 RUNTIME_SCHEMA_VERSION = 24
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
+REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"
+REFERENCE_SERVER_IDENTITY = "spiffe://acp-preview.local/runtime"
 QUEUE = "agent-runtime-v1"
+REFERENCE_QUEUE = "runtime-accepted-decision-development-v1"
 GO_VERSION = "go1.27.5"
 BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
                  ("acp", "acp-devctl", "acp-devctl"),
@@ -206,10 +209,12 @@ def loopback_client(context=None):
 
 
 class Preview:
-    def __init__(self, state, runtime, goal=None, *, installed=False):
+    def __init__(self, state, runtime, goal=None, *, installed=False, reference_sre_tenant=None, reference_client_ca=None):
         self.state, self.runtime, self.goal = state, runtime, goal
         self.bin_dir = ROOT / "bin" if installed else state / "bin"
         self.installed = installed
+        self.reference_sre_tenant = reference_sre_tenant
+        self.reference_client_ca = reference_client_ca
         self.env = clean_env()
         self.children = []
         (self.pg_port, self.temporal_port, self.runtime_port,
@@ -284,16 +289,22 @@ class Preview:
         self.command(["openssl", "req", "-newkey", "rsa:2048", "-nodes",
                       "-subj", "/CN=127.0.0.1", "-keyout", str(state / "server.key"),
                       "-out", str(state / "server.csr")])
+        if self.reference_client_ca is not None:
+            with (state / "reference-client-ca.pem").open("xb") as stream:
+                stream.write(self.reference_client_ca)
+        san = "IP:127.0.0.1"
+        if self.reference_sre_tenant:
+            san += ",URI:" + REFERENCE_SERVER_IDENTITY
         private_text(state / "server.ext",
                      "basicConstraints=critical,CA:FALSE\n"
                      "keyUsage=critical,digitalSignature,keyEncipherment\n"
                      "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
-                     "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth")
+                     f"subjectAltName={san}\nextendedKeyUsage=serverAuth")
         self.command(["openssl", "x509", "-req", "-in", str(state / "server.csr"),
                       "-CA", str(state / "ca.crt"), "-CAkey", str(state / "ca.key"),
                       "-CAcreateserial", "-days", "30", "-extfile", str(state / "server.ext"),
                       "-out", str(state / "server.crt")])
-        # No ACP client credential is issued: the Runtime API stays inaccessible.
+        # No ACP client credential is issued. Reference mode trusts the separately provisioned client CA.
         (state / "ca.key").unlink()
 
     def goal_database_password(self):
@@ -412,10 +423,15 @@ class Preview:
         if self.goal:
             self.start_goal()
         dsn = f"postgres://runtime_dev:{pw}@127.0.0.1:{self.pg_port}/runtime_dev?sslmode=disable"
+        reference_env = ({"RUNTIME_DEV_REFERENCE_ENABLE": "true",
+                          "RUNTIME_DEV_REFERENCE_TENANT": self.reference_sre_tenant,
+                          "TEMPORAL_ADDRESS": address}
+                         if self.reference_sre_tenant else {})
         self.spawn("runtime-api", [str(self.bin_dir / "runtime-api")], {
-            "RUNTIME_DATABASE_URL": dsn,
+            **reference_env, "RUNTIME_DATABASE_URL": dsn,
             "RUNTIME_TLS_CERT": str(s / "server.crt"), "RUNTIME_TLS_KEY": str(s / "server.key"),
-            "RUNTIME_CLIENT_CA": str(s / "ca.crt"), "RUNTIME_ACP_SPIFFE_ID": IDENTITY,
+            "RUNTIME_CLIENT_CA": str(s / ("reference-client-ca.pem" if self.reference_sre_tenant else "ca.crt")),
+            "RUNTIME_ACP_SPIFFE_ID": REFERENCE_CLIENT_IDENTITY if self.reference_sre_tenant else IDENTITY,
             "RUNTIME_ACP_LISTEN_ADDR": f"127.0.0.1:{self.runtime_port}"})
         def tls_denied():
             context = ssl.create_default_context(cafile=str(s / "ca.crt"))
@@ -429,7 +445,7 @@ class Preview:
             raise RuntimeError("Runtime API accepted an unauthenticated request")
         self.wait("Runtime mTLS rejection", tls_denied)
         worker = self.spawn("runtime-worker", [str(self.bin_dir / "runtime-worker")], {
-            "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
+            **reference_env, "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
             # No Decision provider is installed and Runtime's data protector is absent.
             "DECISION_PLUGIN_URL": "http://127.0.0.1:0/"})
         def worker_polling():
@@ -437,7 +453,7 @@ class Preview:
             # invocation's Worker PID in both the Workflow and Activity queues.
             for kind in ("workflow", "activity"):
                 result = self.command(["temporal", "--address", address, "--output", "json",
-                                       "task-queue", "describe", "--task-queue", QUEUE,
+                                       "task-queue", "describe", "--task-queue", REFERENCE_QUEUE if self.reference_sre_tenant else QUEUE,
                                        "--task-queue-type", kind])
                 if not current_poller(json.loads(result), f"{worker.pid}@"):
                     return False
@@ -459,12 +475,14 @@ class Preview:
             raise RuntimeError("persistent preview storage not ready")
         ledger = hashlib.sha256((cluster + "\n" + acp + "\n" + runtime).encode()).hexdigest()
         if fresh:
+            private_text(s / "reference-tenant", self.reference_sre_tenant or "")
             private_text(s / "initialized", RUNTIME_SHA)
         print(f"ACP_EXECUTION_PREVIEW_LEDGER sha256={ledger}", flush=True)
         print(f"ACP_EXECUTION_RUNTIME_SCHEMA_PASS version={RUNTIME_SCHEMA_VERSION}", flush=True)
         print(f"ACP_EXECUTION_PREVIEW_READY operations={url}/operations "
-              f"temporal={address} runtime=127.0.0.1:{self.runtime_port} "
+              f"postgres=127.0.0.1:{self.pg_port} temporal={address} runtime=127.0.0.1:{self.runtime_port} "
               f"admission={'opt-in' if self.goal else 'false'} "
+              f"reference_start={'opt-in' if self.reference_sre_tenant else 'false'} "
               "model_egress=false protected_effects=false", flush=True)
 
 
@@ -481,7 +499,29 @@ def main():
     parser.add_argument("--check", action="store_true", help="verify startup and stop; preserve state")
     parser.add_argument("--enable-goal", action="store_true",
                         help="explicitly enable the non-dispatch Goal API using existing OAuth/scope settings")
+    parser.add_argument("--reference-sre-tenant",
+                        help="opt into isolated, reference-only SRE preparation for this tenant")
+    parser.add_argument("--reference-client-ca", type=Path,
+                        help="operator-provisioned PEM CA for the exact local ACP client identity")
     args = parser.parse_args()
+    tenant = args.reference_sre_tenant
+    if tenant is not None and (not tenant or len(tenant.encode("utf-8")) > 255
+                               or tenant.strip() != tenant or any(c in tenant for c in "\x00\r\n\t")):
+        parser.error("invalid reference SRE tenant")
+    if bool(tenant) != bool(args.reference_client_ca):
+        parser.error("reference mode requires both tenant and operator client CA")
+    client_ca = None
+    if args.reference_client_ca:
+        try:
+            if not args.reference_client_ca.is_file() or args.reference_client_ca.is_symlink():
+                raise ValueError("client CA must be a regular PEM file")
+            with args.reference_client_ca.open("rb") as stream:
+                client_ca = stream.read(65537)
+            if not client_ca or len(client_ca) > 65536:
+                raise ValueError("invalid client CA size")
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_verify_locations(cadata=client_ca.decode("ascii"))
+        except (OSError, ValueError, UnicodeError) as exc:
+            parser.error("invalid reference client CA")
     try:
         goal = goal_settings() if args.enable_goal else None
     except RuntimeError as exc:
@@ -508,10 +548,15 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not fresh and (not (state / "initialized").is_file() or
                               (state / "initialized").read_text().strip() != RUNTIME_SHA
-                              or not (state / "temporal.db").is_file()):
+                              or not (state / "temporal.db").is_file()
+                              or not (state / "reference-tenant").is_file()
+                              or (state / "reference-tenant").read_text() != (tenant or "") + "\n"):
                 raise RuntimeError("state not initialized by this preview; use a new directory")
+            if not fresh and client_ca is not None and (not (state / "reference-client-ca.pem").is_file()
+                    or (state / "reference-client-ca.pem").read_bytes() != client_ca):
+                raise RuntimeError("reference client CA changed; use a new directory")
             preview = Preview(state, args.runtime_source.resolve() if args.runtime_source else None,
-                              goal, installed=args.installed)
+                              goal, installed=args.installed, reference_sre_tenant=tenant, reference_client_ca=client_ca)
             signal.signal(signal.SIGTERM, interrupted)
             ready = False
             try:

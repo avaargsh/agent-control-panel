@@ -69,11 +69,11 @@ func probe(ctx context.Context) error {
 }
 
 func run(args []string) error {
-	if len(args) > 0 && (args[0] == "accept" || args[0] == "reconcile") {
+	if len(args) > 0 && isAcceptanceCommand(args[0]) {
 		return runAcceptance(args, os.Getenv, os.Stdout)
 	}
 	if len(args) != 1 {
-		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE")
+		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE")
 	}
 	switch args[0] {
 	case "migrate":
@@ -85,7 +85,7 @@ func run(args []string) error {
 		defer cancel()
 		return probe(ctx)
 	default:
-		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE")
+		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE")
 	}
 }
 

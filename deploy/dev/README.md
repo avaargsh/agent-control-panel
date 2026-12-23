@@ -201,7 +201,7 @@ Go module download may require network access. Run from the ACP checkout:
 
 ```sh
 git clone https://github.com/avaargsh/agent-runtime.git ../runtime-source
-git -C ../runtime-source checkout --detach 1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789
+git -C ../runtime-source checkout --detach feec6703d23836e0123d78ccb14a43fb9ab40763
 
 python3 deploy/dev/execution-preview.py \
   --runtime-source ../runtime-source \
