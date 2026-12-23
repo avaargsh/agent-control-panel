@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/avaargsh/agent-control-panel/internal/runintent"
 	runpg "github.com/avaargsh/agent-control-panel/internal/runintent/postgres"
+	"github.com/avaargsh/agent-control-panel/internal/runtimeinspect"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -243,13 +246,14 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 	t.Log("ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied tampered=unavailable missing=unavailable restored=true production=false")
 	t.Run("ProtectedComputeCurrentCatalog", func(t *testing.T) {
 		computeNow := time.Now().UTC().Truncate(time.Second)
-		a, input, release, q := computeReleaseFixture(t, "CREATE", computeNow)
+		a, input, release, q, deleteQ := computeLifecycleFixture(t, computeNow)
 		a.RunIntentID = "44444444-4444-4444-8444-444444444444"
 		a.RunID = "55555555-5555-4555-8555-555555555555"
 		a.AgentReleaseID, a.SessionID = "release-compute-1", "session-compute-1"
 		release.AgentReleaseID = a.AgentReleaseID
 		q.RunID, q.ReleaseID, q.SessionID = a.RunID, a.AgentReleaseID, a.SessionID
 		q.ResourceRef = "agent-runtime/run/" + a.RunID
+		deleteQ.RunID, deleteQ.ReleaseID, deleteQ.SessionID, deleteQ.ResourceRef = q.RunID, q.ReleaseID, q.SessionID, q.ResourceRef
 		raw, err := json.Marshal(release)
 		if err != nil {
 			t.Fatal(err)
@@ -290,9 +294,48 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 			}
 		}
 		check(a.TenantID, q, reader, ErrProtectedComputeDenied)
-		exec("UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, a.RunID, "agent-run/v1/"+a.RunID)
+		if origin := os.Getenv("ACP_COMPUTE_RUNTIME_ORIGIN"); origin != "" {
+			roots := x509.NewCertPool()
+			rootPEM, err := os.ReadFile(os.Getenv("ACP_COMPUTE_RUNTIME_CA"))
+			if err != nil || !roots.AppendCertsFromPEM(rootPEM) {
+				t.Fatal("invalid dedicated Runtime fixture roots")
+			}
+			credential, err := tls.LoadX509KeyPair(os.Getenv("ACP_COMPUTE_RUNTIME_CERT"), os.Getenv("ACP_COMPUTE_RUNTIME_KEY"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := runtimeinspect.NewClient(origin, os.Getenv("ACP_COMPUTE_RUNTIME_SPIFFE"), roots, credential)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acceptor, err := runtimeinspect.NewDevelopmentAcceptor(client, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			accepted, err := runtimeinspect.DispatchOnce(ctx, repo, acceptor, intent.TenantID, intent.ID, "isolated-compute-lifecycle", 15*time.Second)
+			if err != nil || accepted.Status != runintent.Accepted || accepted.RunID == a.RunID || !idPattern.MatchString(accepted.RunID) || accepted.WorkflowID != "agent-run/v1/"+accepted.RunID {
+				t.Fatalf("real Runtime returned no canonical acceptance: %v", err)
+			}
+			// The original admitted input and release are unchanged; only the
+			// Runtime-owned identifier comes from its real mTLS receipt.
+			a.RunID = accepted.RunID
+			q.RunID, deleteQ.RunID = a.RunID, a.RunID
+			q.ResourceRef, deleteQ.ResourceRef = "agent-runtime/run/"+a.RunID, "agent-runtime/run/"+a.RunID
+			replay, err := runtimeinspect.DispatchOnce(ctx, repo, acceptor, intent.TenantID, intent.ID, "isolated-compute-lifecycle", 15*time.Second)
+			if err != nil || replay != accepted {
+				t.Fatalf("accepted intent replay drift: %v", err)
+			}
+			var events int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='run_intent'", intent.ID).Scan(&events); err != nil || events != 3 {
+				t.Fatalf("expected create/dispatch/accept only, got %d: %v", events, err)
+			}
+			t.Log("ACP_PROTECTED_COMPUTE_REAL_RUNTIME_ACCEPTANCE_PASS original_catalog=true actual_runtime_mtls=true durable_cas=true replay_unchanged=true temporal_execution=false")
+		} else {
+			// Ordinary repository test: explicit synthetic Runtime acceptance.
+			exec("UPDATE run_intents SET status='ACCEPTED',runtime_run_id=$2,workflow_id=$3,version=version+1 WHERE id=$1::uuid", intent.ID, a.RunID, "agent-run/v1/"+a.RunID)
+		}
 		got, err := resolveCurrentProtectedCompute(ctx, reader, p, a.TenantID, q)
-		ref, refErr := capabilityReference(release.Capability)
+		ref, refErr := capabilityReference(release.Capabilities[0])
 		if err != nil || refErr != nil || got.Selector != q || got.ContractSHA256 != ref.ContractSHA256 ||
 			got.Authority.RequestDigest != intent.RequestDigest || got.Authority.RunIntentID != intent.ID ||
 			got.Authority.ConfigDigest != a.ConfigDigest || !got.ReleaseValidUntil.Equal(release.ExpiresAt) {
@@ -325,9 +368,19 @@ func TestPreApprovalWorkspaceLivePostgresAndPinnedRelease(t *testing.T) {
 		if obs, err := resolveCurrentProtectedCompute(stopped, reader, p, a.TenantID, q); !errors.Is(err, ErrPublicationUnavailable) || obs != (protectedComputeObservation{}) {
 			t.Fatalf("cancelled compute read: %+v %v", obs, err)
 		}
-		testProtectedComputeObservationMTLS(t, reader, p, got, func(enabled bool) {
+		setEnabled := func(enabled bool) {
 			exec("UPDATE admission_releases SET enabled=$1 WHERE release_id='release-compute-1'", enabled)
-		})
+		}
+		testProtectedComputeObservationMTLS(t, reader, p, got, setEnabled)
+		deleteGot, err := resolveCurrentProtectedCompute(ctx, reader, p, a.TenantID, deleteQ)
+		deleteRef, refErr := capabilityReference(release.Capabilities[1])
+		if err != nil || refErr != nil || deleteGot.Authority != got.Authority || deleteGot.Selector != deleteQ ||
+			deleteGot.ContractSHA256 != deleteRef.ContractSHA256 || deleteGot.ContractSHA256 == got.ContractSHA256 ||
+			deleteGot.Selector.ToolBindingDigest == got.Selector.ToolBindingDigest {
+			t.Fatalf("same admitted Run did not resolve both exact operation contracts: %v %v", err, refErr)
+		}
+		testProtectedComputeObservationMTLS(t, reader, p, deleteGot, setEnabled)
+		t.Log("ACP_PROTECTED_COMPUTE_SAME_RUN_LIFECYCLE_PASS pg=real mtls=real explicit_create_delete=true separate_contracts=true separate_permits_required=true production=false")
 		t.Log("ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS accepted=true revoked=denied cross_tenant=denied role_drift=denied tampered=unavailable restored=true production=false permit=false mtls=false")
 	})
 }
