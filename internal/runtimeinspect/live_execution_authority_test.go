@@ -620,6 +620,9 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 				t.Fatal("absolute restricted bound fixture required")
 			}
 			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_BOUND_CONFIG="+config)
+			if os.Getenv("GUARD_EXTERNAL_METRICS_EFFECT") == "1" {
+				liveEnv = append(liveEnv, "GUARD_EXTERNAL_METRICS_EFFECT=1")
+			}
 			if os.Getenv("ACP_GUARD_RUNTIME_SUBMISSION") == "1" {
 				liveEnv = append(liveEnv, "RUNTIME_GUARD_SUBMISSION=1")
 			}

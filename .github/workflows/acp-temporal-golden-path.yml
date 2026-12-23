@@ -1,4 +1,4 @@
-name: Same ACP Run real SRE evidence and Runtime Guard submission (non-production)
+name: Same ACP Run guarded read-only SRE observation (non-production)
 
 on:
   pull_request:
@@ -55,19 +55,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: 54ebfde3220bc7f1fbfe009e49dd592104bf6598
+          ref: f8f975d93ad12c6ee776c5feac1e0cc1685e15ae
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: 3469a4967c7f194a897b79947942ba5996133b0c
+          ref: fbd9f13a7a57d091e9edbf3dd70b84c2ed1fe1e0
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: 7d3c2ecde198d29ed737b1805c40ddb4ea164928
+          ref: 69268fa2b2595ac72fb4fb422b76744e2728f8d3
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -82,9 +82,9 @@ jobs:
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
-          test "$(git -C runtime-api rev-parse HEAD)" = '54ebfde3220bc7f1fbfe009e49dd592104bf6598'
-          test "$(git -C decision rev-parse HEAD)" = '3469a4967c7f194a897b79947942ba5996133b0c'
-          test "$(git -C guard rev-parse HEAD)" = '7d3c2ecde198d29ed737b1805c40ddb4ea164928'
+          test "$(git -C runtime-api rev-parse HEAD)" = 'f8f975d93ad12c6ee776c5feac1e0cc1685e15ae'
+          test "$(git -C decision rev-parse HEAD)" = 'fbd9f13a7a57d091e9edbf3dd70b84c2ed1fe1e0'
+          test "$(git -C guard rev-parse HEAD)" = '69268fa2b2595ac72fb4fb422b76744e2728f8d3'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -155,10 +155,11 @@ jobs:
             https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz
           printf '%s  %s\n' 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427 "$archive" | sha256sum --check --strict
           tar --no-same-owner -xzf "$archive" -C "$RUNNER_TEMP"
-      - name: Execute live OAuth, same Run Decision recovery and original-identity bound admission
+      - name: Execute live OAuth, same Run recovery, signed risk, Permit and isolated metrics read
         working-directory: guard/internal/admission
         env:
           GUARD_EXTERNAL_BOUND_CONTROLLER: '1'
+          GUARD_EXTERNAL_METRICS_EFFECT: '1'
           GUARD_BOUND_ORCHESTRATION_WORKDIR: ${{ github.workspace }}/acp
           GUARD_BOUND_ORCHESTRATION_SCRIPT: ${{ github.workspace }}/issuer-fixture/scripts/test-real-oidc-admission.sh
           GUARD_PG_DSN: postgres://postgres:acp-test-only@127.0.0.1:5432/guard_ci?sslmode=disable
@@ -198,6 +199,10 @@ jobs:
           grep -Fq 'decision_selector=verified_record' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'RUNTIME_GUARD_SUBMISSION_REVOKED_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_RUNTIME_SUBMISSION_LINK_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_SAME_RUN_METRICS_PERMIT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'SAME_RUN_ACTUAL_POST_PERMIT_QUERY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
       - name: Real Linux process SIGKILL and physical workspace re-read (local-only precursor)
         working-directory: acp
         run: |
