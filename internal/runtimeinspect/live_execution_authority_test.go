@@ -525,6 +525,8 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			"DECISION_LIVE_ACP_PUBLIC_KEY=" + publicFile, "DECISION_LIVE_ACP_ORIGIN=" + origin,
 			"DECISION_LIVE_RUNTIME_ORIGIN=" + runtimeOrigin,
 			"DECISION_LIVE_DATABASE_URL=" + os.Getenv("ACP_DECISION_DATABASE_URL"),
+			"DECISION_LIVE_SLI_SRE_BIN=" + os.Getenv("ACP_LIVE_SLI_SRE_BIN"),
+			"DECISION_LIVE_SLI_PROM_BIN=" + os.Getenv("ACP_LIVE_SLI_PROM_BIN"),
 		}
 	}
 	// Passed only to the same-Run test subprocess. Guard must present

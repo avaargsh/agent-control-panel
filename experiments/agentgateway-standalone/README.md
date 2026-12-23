@@ -398,3 +398,15 @@ directory contains disposable credentials and data, so keep it private and
 remove it after collecting non-secret evidence. It is not a production
 diagnostic, actual Pod execution, complete same-Run ACP/Runtime/Guard
 authorization, or full business delivery.
+
+The same-Run Golden Path uses the independent Decision evidence-source registry
+for **pre-Decision** metrics evidence as a separate lane from the operator
+stdio adapter above. Its genuine native Prometheus fixture scrapes actual
+isolated checkout latency/counter observations, invokes the pinned SRE Agent
+`verify-sli` collector and persists the signed metrics evidence under the
+recovered Run's immutable source scope. The independently authenticated
+source reader serves the existing Decision evidence-publication contract;
+source revocation invalidates fresh Decision/Guard observations. This proves
+evidence provenance and recovery, not an executed post-Decision MCP tool or
+a protected-effect Permit. See the Decision local source process and the ACP
+`acp-temporal-golden-path.yml` workflow for the exact pinned fixture.

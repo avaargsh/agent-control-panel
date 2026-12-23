@@ -1,4 +1,4 @@
-name: Same ACP Run real Guard Plan Step mTLS (non-production)
+name: Same ACP Run real SRE source and Guard Plan Step mTLS (non-production)
 
 on:
   pull_request:
@@ -55,13 +55,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: 1754bb20d0880b46c0ec598ce83a345c537fd208
+          ref: 83c00fc5821ddf773358ccc1db71f96ee4bd22aa
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: 51976cfbcb818ee7581f5f312854baea1cbc1bb6
+          ref: df7accd4d43f20281d5977fcffe2dc2ea4ae4417
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -70,15 +70,22 @@ jobs:
           ref: b474256a66b150befe9002b1c862b93619c0e5f9
           path: guard
           persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: avaargsh/sre-agent
+          ref: 88f8b062210f7aa720dcbe7f367449bce7a33aeb
+          path: sre-observer
+          persist-credentials: false
       - name: Verify immutable external source pins
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
-          test "$(git -C runtime-api rev-parse HEAD)" = '1754bb20d0880b46c0ec598ce83a345c537fd208'
-          test "$(git -C decision rev-parse HEAD)" = '51976cfbcb818ee7581f5f312854baea1cbc1bb6'
+          test "$(git -C runtime-api rev-parse HEAD)" = '83c00fc5821ddf773358ccc1db71f96ee4bd22aa'
+          test "$(git -C decision rev-parse HEAD)" = 'df7accd4d43f20281d5977fcffe2dc2ea4ae4417'
           test "$(git -C guard rev-parse HEAD)" = 'b474256a66b150befe9002b1c862b93619c0e5f9'
+          test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
@@ -94,8 +101,8 @@ jobs:
           # Reject the default PUBLIC TEMP privilege for this dedicated reader database.
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE TEMPORARY ON DATABASE acp_golden FROM PUBLIC'
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime_golden'
-          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE decision_golden'
-          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE TEMPORARY ON DATABASE decision_golden FROM PUBLIC'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE decision_source_golden'
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE TEMPORARY ON DATABASE decision_source_golden FROM PUBLIC'
       - name: Compile actual ACP authority API
         working-directory: acp
         run: go build -trimpath -o "$RUNNER_TEMP/acp-authority-api" ./cmd/acp-authority-api
@@ -134,6 +141,18 @@ jobs:
           (cd "$cache"; printf '%s  temporal.tar.gz\n' 521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890 | sha256sum --check --strict)
           tar --no-same-owner -xzf "$cache/temporal.tar.gz" -C "$cache" temporal
           mv "$cache/temporal" "$cache/temporal-cli-v1.10.0"
+      - name: Compile existing SRE Agent native SLI collector
+        working-directory: sre-observer
+        run: go build -trimpath -o "$RUNNER_TEMP/sre-observer" ./cmd/sre-agent
+      - name: Verify exact native Prometheus fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/prometheus-3.17.0.linux-amd64.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 --output "$archive" \
+            https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz
+          printf '%s  %s\n' 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427 "$archive" | sha256sum --check --strict
+          tar --no-same-owner -xzf "$archive" -C "$RUNNER_TEMP"
       - name: Execute live OAuth, same Run Decision recovery and four-authority verification
         working-directory: acp
         env:
@@ -149,9 +168,11 @@ jobs:
           ACP_RUNTIME_DECISION_AUTHORITY_BIN: ${{ runner.temp }}/runtime-decision-authority
           ACP_RUNTIME_GUARD_AUTHORITY_BIN: ${{ runner.temp }}/runtime-guard-authority
           ACP_DECISION_TRUSTED_TURN_BIN: ${{ runner.temp }}/agent-decision
+          ACP_LIVE_SLI_SRE_BIN: ${{ runner.temp }}/sre-observer
+          ACP_LIVE_SLI_PROM_BIN: ${{ runner.temp }}/prometheus-3.17.0.linux-amd64/prometheus
           ACP_DECISION_LIVE_CORE_BIN: ${{ runner.temp }}/live-decision-core
           TMPDIR: ${{ runner.temp }}/temporal-sdk-cache
-          ACP_DECISION_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/decision_golden?sslmode=disable
+          ACP_DECISION_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/decision_source_golden?sslmode=disable
           ACP_AUTHORITY_API_BIN: ${{ runner.temp }}/acp-authority-api
           ACP_DECISION_PUBLICATION_TEST_BIN: ${{ runner.temp }}/decision-publication-verifier
           ACP_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/acp_golden?sslmode=disable
@@ -238,6 +259,9 @@ jobs:
 
 # One pinned Runtime candidate provides v12 API and business driver.
 # The driver uses the actually accepted Run, not a probe or seeded Run.
+# The independent native SRE/Prometheus metrics producer writes the real
+# scoped PostgreSQL source registry before Decision, then the reader stays
+# live; logs/change retain the controlled HTTP observation fixture.
 # Actual Decision API/source registries remain live through post-CAS Worker
 # SIGKILL recovery. New Guard-only mTLS test shares committed live
 # DecisionRecord and denies source revocation. No Permit or effect.
