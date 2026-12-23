@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: 1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789
+          ref: feec6703d23836e0123d78ccb14a43fb9ab40763
           path: runtime-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
@@ -199,6 +199,28 @@ jobs:
           openssl verify -x509_strict -CAfile "$ACP_PREVIEW_STATE/goal-server.crt" \
             -verify_ip 127.0.0.1 -purpose sslserver "$ACP_PREVIEW_STATE/goal-server.crt"
           (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+      - name: Verify installed reference-only Runtime mode and private restart ledger
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ca="$RUNNER_TEMP/acp-reference-client-ca"
+          mkdir -m 700 "$ca"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ACP-reference-fixture \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+            -keyout "$ca/ca.key" -out "$ca/ca.pem"
+          state="$RUNNER_TEMP/acp-installed-reference-state"
+          for attempt in 1 2; do
+            log="$RUNNER_TEMP/acp-installed-reference-$attempt.log"
+            python3 -I -B "$RUNNER_TEMP/acp-execution-install/deploy/dev/execution-preview.py" --installed \
+              --state "$state" --reference-sre-tenant tenant-dev --reference-client-ca "$ca/ca.pem" --check | tee "$log"
+            grep -Fq 'reference_start=opt-in model_egress=false protected_effects=false' "$log"
+            grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
+          done
+          cmp "$RUNNER_TEMP/acp-installed-reference-1.log.ledger" "$RUNNER_TEMP/acp-installed-reference-2.log.ledger"
+          openssl verify -x509_strict -CAfile "$state/ca.crt" -verify_ip 127.0.0.1 -purpose sslserver "$state/server.crt"
+          openssl x509 -in "$state/server.crt" -noout -ext subjectAltName | grep -Fq 'URI:spiffe://acp-preview.local/runtime'
       - name: Verify explicit authorized local Runtime acceptance from installed native binaries
         working-directory: acp
         shell: bash
@@ -227,7 +249,9 @@ jobs:
           export ACP_LOCAL_ACCEPT_PASSWORD_FILE="$db/acp-password"
           export ACP_LOCAL_DEVCTL="$RUNNER_TEMP/acp-execution-install/bin/acp-devctl"
           export ACP_LOCAL_RUNTIME_API="$RUNNER_TEMP/acp-execution-install/bin/runtime-api"
-          bash scripts/test-real-oidc-admission.sh local-acceptance
+          export ACP_LOCAL_RUNTIME_WORKER="$RUNNER_TEMP/acp-execution-install/bin/runtime-worker"
+          export ACP_LOCAL_TEMPORAL_BIN="$(command -v temporal)"
+          bash scripts/test-real-oidc-admission.sh local-reference-sre
           (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
       - name: Upload verified native application preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned

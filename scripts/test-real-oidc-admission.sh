@@ -3,13 +3,13 @@ set -euo pipefail
 
 mode="${1:-oidc}"
 case "$mode" in
-  oidc|golden-path|native-preview|local-acceptance) ;;
-  *) echo "expected oidc, golden-path, native-preview or local-acceptance"; exit 1 ;;
+  oidc|golden-path|native-preview|local-acceptance|local-reference-sre) ;;
+  *) echo "expected oidc, golden-path, native-preview, local-acceptance or local-reference-sre"; exit 1 ;;
 esac
 
 # Disposable issuer and credentials only. Never point this script at an
 # existing issuer, cluster, production realm or externally exposed port.
-if [[ "$mode" != native-preview && "$mode" != local-acceptance ]]; then
+if [[ "$mode" != native-preview && "$mode" != local-acceptance && "$mode" != local-reference-sre ]]; then
   : "${PGTEST_DSN:?disposable PostgreSQL DSN required}"
 fi
 root="$(mktemp -d)"
@@ -44,11 +44,13 @@ export ACP_REAL_RUNNER_SECRET="$(openssl rand -hex 32)"
 # Scope activation is request-specific; old admission-only fixtures cannot
 # accidentally acquire the separate local acceptance permission.
 export ACP_REAL_DISPATCH_FIXTURE=0
+export ACP_REAL_START_FIXTURE=0
 issuer_host=https://localhost:8443
-if [[ "$mode" == local-acceptance ]]; then
+if [[ "$mode" == local-acceptance || "$mode" == local-reference-sre ]]; then
   ACP_REAL_DISPATCH_FIXTURE=1
   issuer_host=https://127.0.0.1:8443
 fi
+if [[ "$mode" == local-reference-sre ]]; then ACP_REAL_START_FIXTURE=1; fi
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   echo "::add-mask::$ACP_REAL_IDP_SECRET"
   echo "::add-mask::$ACP_REAL_RUNNER_SECRET"
@@ -75,7 +77,8 @@ def client(client_id, secret, service_account=False):
         "directAccessGrantsEnabled": False, "serviceAccountsEnabled": service_account,
         "defaultClientScopes": ["acp-ci-observe", "acp-ci-audience"] if service_account else [],
         "optionalClientScopes": (["acp:run-intent:create"] +
-                                 (["acp:run-intent:dispatch"] if os.environ["ACP_REAL_DISPATCH_FIXTURE"] == "1" else []))
+                                 (["acp:run-intent:dispatch"] if os.environ["ACP_REAL_DISPATCH_FIXTURE"] == "1" else []) +
+                                 (["acp:run-intent:start"] if os.environ["ACP_REAL_START_FIXTURE"] == "1" else []))
                                 if service_account else [],
     }
 
@@ -86,6 +89,7 @@ realm = {
         scope("acp-ci-observe"),
         scope("acp:run-intent:create"),
         *([scope("acp:run-intent:dispatch")] if os.environ["ACP_REAL_DISPATCH_FIXTURE"] == "1" else []),
+        *([scope("acp:run-intent:start")] if os.environ["ACP_REAL_START_FIXTURE"] == "1" else []),
         scope("acp-ci-audience", False, [{
             "name": "ACP audience", "protocol": "openid-connect",
             "protocolMapper": "oidc-audience-mapper",
@@ -150,16 +154,22 @@ if [[ "$mode" == native-preview ]]; then
   exit
 fi
 
-if [[ "$mode" == local-acceptance ]]; then
+if [[ "$mode" == local-acceptance || "$mode" == local-reference-sre ]]; then
   : "${ACP_LOCAL_ACCEPT_DB:?fresh local acp_dev fixture required}"
   : "${ACP_LOCAL_RUNTIME_DB:?fresh separate runtime_dev fixture required}"
   : "${ACP_LOCAL_ACCEPT_PASSWORD_FILE:?private development database password required}"
   : "${ACP_LOCAL_DEVCTL:?exact local devctl executable required}"
   : "${ACP_LOCAL_RUNTIME_API:?exact Runtime API executable required}"
   export ACP_LOCAL_ACCEPT_E2E=1
+  if [[ "$mode" == local-reference-sre ]]; then
+    : "${ACP_LOCAL_RUNTIME_WORKER:?exact installed Runtime Worker required}"
+    : "${ACP_LOCAL_TEMPORAL_BIN:?verified Temporal CLI required}"
+    export ACP_LOCAL_REFERENCE_E2E=1
+  fi
   go test -race -count=1 -v -run '^TestLocalAuthorizedAcceptanceProcess$' ./internal/runtimeinspect | tee "$root/local-acceptance.log"
   grep -Fq -- '--- PASS: TestLocalAuthorizedAcceptanceProcess ' "$root/local-acceptance.log"
   grep -Fq 'ACP_LOCAL_AUTHORIZED_ACCEPTANCE_PASS:' "$root/local-acceptance.log"
+  if [[ "$mode" == local-reference-sre ]]; then grep -Fq 'ACP_LOCAL_REFERENCE_SRE_PASS:' "$root/local-acceptance.log"; fi
   exit
 fi
 

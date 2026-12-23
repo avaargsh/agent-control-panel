@@ -105,7 +105,7 @@ without opening a database or an HTTP connection. The same line is printed
 for invalid arguments, including `migrate -h`. The acceptance commands require exactly two file arguments.
 
 ```text
-acp-devctl: usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE
+acp-devctl: usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE
 ```
 
 Subcommands, as that line prints them:
@@ -116,6 +116,7 @@ Subcommands, as that line prints them:
 | `probe` | `GET http://127.0.0.1:8080/readyz` with a 2 second timeout. It does not read those two variables. The address is the literal in `probe`, not `LISTEN_ADDR`. |
 | `accept PREPARED_GOAL BEARER_FILE` | Explicitly accept one existing PENDING Goal into a trusted local Runtime, or return its existing ACCEPTED identity. Requires the original current OAuth/catalog authority, both create and dispatch scopes, and operator-provisioned mTLS. |
 | `reconcile PREPARED_GOAL BEARER_FILE` | Explicitly recover an UNKNOWN or expired claim via the bound Runtime inspection protocol, not a second accept request. |
+| `admit-sre`, `accept-sre`, `reconcile-sre`, `start-sre`, `status-sre` (each with `SRE_MANIFEST BEARER_FILE`) | Explicit local typed SRE reference workflow; start requires a separate start scope. No model/tool execution. |
 
 `migrate` builds a URL with user `acp_dev`, database `acp_dev`, host from
 `ACP_DEV_PG_ADDRESS`, the password from the file, and `sslmode=disable`, then
