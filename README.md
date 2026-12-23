@@ -44,8 +44,12 @@ each prebuilt package. This produces a proposal, not an accepted RunIntent or
 a completed Run. For a native install without Git or Go, follow the prebuilt
 guide above; the native source-build instructions below are an alternative.
 The native package still requires local infrastructure and separate operator
-configuration for optional Goal admission. No preview provides a complete
-authorized business execution stack.
+configuration for optional Goal admission. A deliberately separate local
+operator command can request bounded Runtime acceptance/reconciliation of an
+already admitted Goal under the original current OAuth/catalog authority and
+independently provisioned mTLS. See [explicit local acceptance](deploy/dev/EXECUTION-INSTALL.md#explicit-local-acceptance).
+Default startup and Goal HTTP admission do not dispatch, and no preview
+provides a complete authorized business execution stack.
 
 ## Local development
 

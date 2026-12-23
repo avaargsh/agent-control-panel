@@ -3,13 +3,13 @@ set -euo pipefail
 
 mode="${1:-oidc}"
 case "$mode" in
-  oidc|golden-path|native-preview) ;;
-  *) echo "expected oidc, golden-path or native-preview"; exit 1 ;;
+  oidc|golden-path|native-preview|local-acceptance) ;;
+  *) echo "expected oidc, golden-path, native-preview or local-acceptance"; exit 1 ;;
 esac
 
 # Disposable issuer and credentials only. Never point this script at an
 # existing issuer, cluster, production realm or externally exposed port.
-if [[ "$mode" != native-preview ]]; then
+if [[ "$mode" != native-preview && "$mode" != local-acceptance ]]; then
   : "${PGTEST_DSN:?disposable PostgreSQL DSN required}"
 fi
 root="$(mktemp -d)"
@@ -41,6 +41,14 @@ openssl x509 -req -in "$root/server.csr" -CA "$root/ca.crt" \
 
 export ACP_REAL_IDP_SECRET="$(openssl rand -hex 32)"
 export ACP_REAL_RUNNER_SECRET="$(openssl rand -hex 32)"
+# Scope activation is request-specific; old admission-only fixtures cannot
+# accidentally acquire the separate local acceptance permission.
+export ACP_REAL_DISPATCH_FIXTURE=0
+issuer_host=https://localhost:8443
+if [[ "$mode" == local-acceptance ]]; then
+  ACP_REAL_DISPATCH_FIXTURE=1
+  issuer_host=https://127.0.0.1:8443
+fi
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   echo "::add-mask::$ACP_REAL_IDP_SECRET"
   echo "::add-mask::$ACP_REAL_RUNNER_SECRET"
@@ -66,7 +74,9 @@ def client(client_id, secret, service_account=False):
         "clientAuthenticatorType": "client-secret", "standardFlowEnabled": False,
         "directAccessGrantsEnabled": False, "serviceAccountsEnabled": service_account,
         "defaultClientScopes": ["acp-ci-observe", "acp-ci-audience"] if service_account else [],
-        "optionalClientScopes": ["acp:run-intent:create"] if service_account else [],
+        "optionalClientScopes": (["acp:run-intent:create"] +
+                                 (["acp:run-intent:dispatch"] if os.environ["ACP_REAL_DISPATCH_FIXTURE"] == "1" else []))
+                                if service_account else [],
     }
 
 realm = {
@@ -75,6 +85,7 @@ realm = {
     "clientScopes": [
         scope("acp-ci-observe"),
         scope("acp:run-intent:create"),
+        *([scope("acp:run-intent:dispatch")] if os.environ["ACP_REAL_DISPATCH_FIXTURE"] == "1" else []),
         scope("acp-ci-audience", False, [{
             "name": "ACP audience", "protocol": "openid-connect",
             "protocolMapper": "oidc-audience-mapper",
@@ -109,11 +120,11 @@ docker run --rm -d --name "$name" \
   -v "$root/realm:/opt/keycloak/data/import:ro" \
   -v "$root/tls:/tls:ro" \
   "$digest" start-dev --import-realm --http-enabled=false \
-  --hostname=https://localhost:8443 \
+  --hostname="$issuer_host" \
   --https-certificate-file=/tls/server.crt \
   --https-certificate-key-file=/tls/server.key >/dev/null
 
-export ACP_REAL_IDP_ISSUER="https://localhost:8443/realms/acp-ci"
+export ACP_REAL_IDP_ISSUER="$issuer_host/realms/acp-ci"
 export ACP_REAL_IDP_CA="$root/ca.crt"
 export ACP_REAL_IDP=1
 ready=0
@@ -136,6 +147,19 @@ fi
 
 if [[ "$mode" == native-preview ]]; then
   python3 -B deploy/dev/test-native-goal-oidc.py
+  exit
+fi
+
+if [[ "$mode" == local-acceptance ]]; then
+  : "${ACP_LOCAL_ACCEPT_DB:?fresh local acp_dev fixture required}"
+  : "${ACP_LOCAL_RUNTIME_DB:?fresh separate runtime_dev fixture required}"
+  : "${ACP_LOCAL_ACCEPT_PASSWORD_FILE:?private development database password required}"
+  : "${ACP_LOCAL_DEVCTL:?exact local devctl executable required}"
+  : "${ACP_LOCAL_RUNTIME_API:?exact Runtime API executable required}"
+  export ACP_LOCAL_ACCEPT_E2E=1
+  go test -race -count=1 -v -run '^TestLocalAuthorizedAcceptanceProcess$' ./internal/runtimeinspect | tee "$root/local-acceptance.log"
+  grep -Fq -- '--- PASS: TestLocalAuthorizedAcceptanceProcess ' "$root/local-acceptance.log"
+  grep -Fq 'ACP_LOCAL_AUTHORIZED_ACCEPTANCE_PASS:' "$root/local-acceptance.log"
   exit
 fi
 
