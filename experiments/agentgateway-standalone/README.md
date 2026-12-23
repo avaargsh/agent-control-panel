@@ -430,3 +430,81 @@ and revoked subprocesses, with zero permits. Same-key replay must preserve the
 original operation, while live revocation denies both replay and fresh
 submission. This is durable admission and independent review evidence, not
 authorization to execute a tool or a production identity registry.
+
+
+### Explicit local SRE result model/MCP readback
+
+This optional lane consumes an **already successful** typed payments/latency
+SRE Run from the installed ACP CLI. It does not create an Agent, issue a
+Permit, dispatch another provider read, switch the rule-only Decision
+strategy to an LLM, or enable Runtime's default model egress. The ACP
+known-read numeric fact remains authoritative. The model's output is
+advisory only.
+
+1. Prepare the exact public CPU/Gateway assets with
+   `prepare_native_assets.py`; the existing SHA checks verify all binaries
+   and weights before use. This runs locally, not against a paid API.
+2. In your private isolated preview directory, use the existing authenticated
+   `acp-devctl status-sre MANIFEST BEARER_FILE`. Copy the actual
+   `run_intent_id`, `run_id`, `known_read_result.operation_id` and
+   `evidence_digest` into the following private JSON envelope. Its
+   `environment` map is the exact installed CLI configuration described in
+   the execution-install README; the bearer and credentials are file paths,
+   not values. Include all exact `ACP_DEV_*` keys enumerated by
+   `sre_result_model_readback.py:ENV_KEYS`. No other environment overrides.
+3. Use a new receipt path in an owner-private directory.
+
+```json
+{
+  "schema": "acp.sre-result-model-readback.v1",
+  "cli": "/absolute/install/bin/acp-devctl",
+  "manifest": "/private/sre-manifest.json",
+  "bearer_file": "/private/current-bearer",
+  "environment": {
+    "ACP_DEV_ACCEPT_ENABLE": "true",
+    "ACP_DEV_PG_ADDRESS": "127.0.0.1:15432",
+    "ACP_DEV_PG_PASSWORD_FILE": "/private/acp-password",
+    "ACP_DEV_OAUTH_ISSUER": "https://127.0.0.1:8443/realms/acp-ci",
+    "ACP_DEV_OAUTH_ENDPOINT": "https://127.0.0.1:8443/realms/acp-ci/protocol/openid-connect/token/introspect",
+    "ACP_DEV_OAUTH_AUDIENCE": "acp-control-plane",
+    "ACP_DEV_OAUTH_CLIENT_ID": "acp-control-plane",
+    "ACP_DEV_OAUTH_CLIENT_SECRET_FILE": "/private/introspection-secret",
+    "ACP_DEV_OAUTH_CA_FILE": "/private/issuer-ca.pem",
+    "ACP_DEV_RUNTIME_ORIGIN": "https://127.0.0.1:18443",
+    "ACP_DEV_RUNTIME_SPIFFE_ID": "spiffe://acp-preview.local/runtime",
+    "ACP_DEV_RUNTIME_CA_FILE": "/private/runtime-ca.pem",
+    "ACP_DEV_RUNTIME_CLIENT_CERT_FILE": "/private/acp.pem",
+    "ACP_DEV_RUNTIME_CLIENT_KEY_FILE": "/private/acp.key"
+  },
+  "expected": {
+    "run_intent_id": "<exact UUID>",
+    "run_id": "<exact UUID>",
+    "operation_id": "<exact UUID>",
+    "evidence_digest": "<64 lowercase hex digits>"
+  },
+  "receipt": "/private/new-readback-receipt.json"
+}
+```
+
+The example is a shape illustration; a complete actual `environment`
+from the installed CLI is required. Keep the envelope and manifest mode 0600.
+Run the existing local Gateway launcher (no elevated privileges):
+
+```sh
+"$lab/venv/bin/python" -B model_mcp_smoke.py \
+  --gateway "$lab/agentgateway" --llama-server "$(cat "$lab/llama-server.path")" \
+  --weights "$lab/model.gguf" --sre-readback-config /private/readback.json
+```
+
+The MCP tool is an isolated stdio child with exactly one no-argument
+`read_sre_result` capability. It invokes the actual installed CLI under
+current OAuth and catalog authority; neither model nor Gateway receives the
+bearer, manifest, identity, or database credentials. Only a finite,
+independently verified metric value is sent to the loopback CPU model.
+The CLI result is independently rechecked after the advisory response.
+The private receipt links the immutable Guard evidence to token count,
+prompt/output digests, a diagnostic trace ID and the advisory. A reservation
+is created before inference; uncertainty or a prior receipt never implies
+permission to repeat the model request. This is a local readback audit, not
+an enterprise billing ledger, automatic tool decision, or general MCP
+write authorization.

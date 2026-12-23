@@ -328,6 +328,13 @@ type formalReviewerOffer struct {
 
 const formalEvidencePeer = "spiffe://example.org/ns/guard/sa/reviewer-evidence"
 
+func formalEvidencePeerForFixture() string {
+	if os.Getenv("GUARD_LITERAL_COMPOSED_FULL") == "1" {
+		return "spiffe://platform.example/ns/guard/sa/reviewer-evidence"
+	}
+	return formalEvidencePeer
+}
+
 func (f *formalReviewerController) coordinate(ctx context.Context, dir string) error {
 	raw, err := os.ReadFile(f.clientCA)
 	if err != nil {
@@ -399,7 +406,7 @@ func (f *formalReviewerController) coordinate(ctx context.Context, dir string) e
 		}
 		cfg := map[string]any{"schema_version": "acp.local-reviewer-grant.v1", "database_url_file": f.dsnFile, "schema": "public", "writer_login": f.writer, "writer_oid": f.oid, "catalog_fingerprint": pin,
 			"oauth":             map[string]any{"issuer": f.issuer.Issuer, "audience": "acp-control-plane", "introspection_client_id": "acp-control-plane", "introspection_secret_file": f.issuerSecretFile, "ca_file": f.issuerCA},
-			"guard":             map[string]any{"origin": offer.Origin, "server_spiffe_id": formalEvidencePeer, "client_spiffe_id": formalIssuerPeer, "ca_file": serverCA, "certificate_file": f.clientCert, "private_key_file": f.clientKey},
+			"guard":             map[string]any{"origin": offer.Origin, "server_spiffe_id": formalEvidencePeerForFixture(), "client_spiffe_id": formalIssuerPeer, "ca_file": serverCA, "certificate_file": f.clientCert, "private_key_file": f.clientKey},
 			"policy_expires_at": expiry, "operator_allowlist": allowlist, "bearer_file": bearer, "request_id": id, "intent": q}
 		encoded, _ := json.Marshal(cfg)
 		config, err := writeFormalPrivate(f.dir, "grant.json", encoded)
