@@ -1,5 +1,25 @@
 # Post-fault Golden Path: complete recovery acceptance gate
 
+## Current local SRE reference acceptance
+
+The known-read lane uses the explicit installed reference programs for the
+same real isolated Run: original CLI admission, Guard bound admission,
+formal reviewer evidence and approval, signed risk, exact claim,
+literal Guard restart and fixed Prometheus read, literal Runtime Worker
+recovery and terminal result, with ACL-checked CLI readback. The optional
+stdio MCP tool reads that exact completed fact under current authorization,
+and an actual local CPU model supplies advisory text only. The model is
+not an authority and neither MCP nor model may reexecute the protected
+read. The original source-injected lost-ACK lane remains separate.
+
+The development archive 6299a98 pins the exact validated production source
+revisions. The newer Runtime and Guard source pins in the Golden Path
+workflow add test-only literal-executable orchestration, not production
+dispatch or a requirement to replace an already verified development
+archive. User-independent deployment, generic model-driven execution and
+production readiness remain distinct acceptance scopes.
+
+
 **Status: contract verifier implemented as a candidate; real Sandbox/AgentD/Guard evidence production is BLOCKED.**
 
 The existing Golden Path proves same-Run OAuth, Runtime/Temporal Worker SIGKILL/Decision continuation and source-pinned Guard mTLS read-only behavior. It does **not** yet prove real Sandbox directory persistence, protected external command resolution, Guard Permit issuance or postfault authorization epochs. This page specifies the extra mandatory gate; historical Workflow GREEN is not full Agent recovery GREEN.

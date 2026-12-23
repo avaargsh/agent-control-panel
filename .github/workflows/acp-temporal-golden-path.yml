@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: 495375a171a597216db12eeff3cf2b7cefaf4976
+          ref: 32df55a7cf4d512e257efe6d07ee58f01c6da0ed
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: b8c5772e4c9d21308e15fdea90818deea0839b7a
+          ref: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -79,9 +79,9 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C runtime-api rev-parse HEAD)" = '495375a171a597216db12eeff3cf2b7cefaf4976'
+          test "$(git -C runtime-api rev-parse HEAD)" = '32df55a7cf4d512e257efe6d07ee58f01c6da0ed'
           test "$(git -C decision rev-parse HEAD)" = 'ad1bf24994bcf086e450c73d205a9c695bec0734'
-          test "$(git -C guard rev-parse HEAD)" = 'b8c5772e4c9d21308e15fdea90818deea0839b7a'
+          test "$(git -C guard rev-parse HEAD)" = '7a3973cafbe1ec470839fa8896d302cd8e8b803a'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -107,9 +107,11 @@ jobs:
         run: |
           go build -trimpath -o "$RUNNER_TEMP/acp-authority-api" ./cmd/acp-authority-api
           go build -trimpath -o "$RUNNER_TEMP/acp-devctl" ./cmd/acp-devctl
-      - name: Compile actual authenticated Runtime API
+      - name: Compile actual authenticated Runtime API and Worker
         working-directory: runtime-api
-        run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
+          go build -trimpath -o "$RUNNER_TEMP/acp-runtime-worker" ./cmd/worker
       - name: Compile actual Runtime Decision authority process
         working-directory: runtime-api
         run: go build -trimpath -o "$RUNNER_TEMP/runtime-decision-authority" ./cmd/decision-authority-api
@@ -128,9 +130,11 @@ jobs:
       - name: Compile actual separate trusted Decision and Guard verification process
         working-directory: decision
         run: go build -trimpath -o "$RUNNER_TEMP/agent-decision" ./cmd/agent-decision
-      - name: Compile actual EngageGuard mTLS DecisionPlanClient driver
+      - name: Compile actual EngageGuard mTLS driver and local executable
         working-directory: guard
-        run: go test -race -c -o "$RUNNER_TEMP/live-guard-client" ./internal/admission
+        run: |
+          go test -race -c -o "$RUNNER_TEMP/live-guard-client" ./internal/admission
+          go build -trimpath -o "$RUNNER_TEMP/guard-local-reference" ./cmd/local-reference
       - name: Verify and cache exact Temporal CLI fixture
         shell: bash
         run: |
@@ -142,6 +146,16 @@ jobs:
           (cd "$cache"; printf '%s  temporal.tar.gz\n' 521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890 | sha256sum --check --strict)
           tar --no-same-owner -xzf "$cache/temporal.tar.gz" -C "$cache" temporal
           mv "$cache/temporal" "$cache/temporal-cli-v1.10.0"
+          ln -s "$cache/temporal-cli-v1.10.0" "$cache/temporal"
+          echo "$cache" >> "$GITHUB_PATH"
+      - name: Prepare verified local model and MCP dependencies
+        if: matrix.known_read == '1'
+        working-directory: acp/experiments/agentgateway-standalone
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B prepare_native_assets.py "$RUNNER_TEMP/acp-model-mcp"
+          "$RUNNER_TEMP/acp-model-mcp/venv/bin/python" -B -m unittest -q test_smoke_assertions.py test_same_issue_recovery.py test_sre_result_model_readback.py
       - name: Compile existing SRE Agent native SLI collector
         working-directory: sre-observer
         run: go build -trimpath -o "$RUNNER_TEMP/sre-observer" ./cmd/sre-agent
@@ -196,6 +210,15 @@ jobs:
             umask 077
             export ACP_INSTALLED_DEVCTL="$RUNNER_TEMP/acp-devctl"
             export ACP_INSTALLED_RUNTIME_API="$RUNNER_TEMP/acp-runtime-api"
+            export ACP_INSTALLED_LITERAL_WORKER="$RUNNER_TEMP/acp-runtime-worker"
+            export GUARD_LITERAL_COMPOSED_BIN="$RUNNER_TEMP/guard-local-reference"
+            export GUARD_LITERAL_COMPOSED_FULL=1
+            assets="$RUNNER_TEMP/acp-model-mcp"
+            export ACP_SRE_MODEL_READBACK_PYTHON="$assets/venv/bin/python"
+            export ACP_SRE_MODEL_READBACK_SCRIPT="$GITHUB_WORKSPACE/acp/experiments/agentgateway-standalone/model_mcp_smoke.py"
+            export ACP_SRE_MODEL_GATEWAY="$assets/agentgateway"
+            export ACP_SRE_MODEL_LLAMA_SERVER="$(cat "$assets/llama-server.path")"
+            export ACP_SRE_MODEL_WEIGHTS="$assets/model.gguf"
             export ACP_INSTALLED_ACP_PASSWORD_FILE="$RUNNER_TEMP/acp-owner-password"
             export ACP_INSTALLED_RUNTIME_PASSWORD_FILE="$RUNNER_TEMP/runtime-owner-password"
             openssl rand -hex 32 > "$ACP_INSTALLED_ACP_PASSWORD_FILE"
@@ -230,6 +253,14 @@ jobs:
             grep -Fq 'GUARD_KNOWN_READ_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'ACP_INSTALLED_GOLDEN_ADMISSION_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'ACP_INSTALLED_GOLDEN_RESULT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'RUNTIME_LITERAL_SAME_RUN_WORKER_TAKEOVER_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_LITERAL_FRONTEND_READY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_LITERAL_PREPARE_REVIEW_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_LITERAL_REVIEWER_APPROVAL_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_LITERAL_CLAIM_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'GUARD_LITERAL_COMPOSED_EXECUTOR_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'ACP_SRE_REAL_MODEL_MCP_READBACK_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'ACP_SRE_GATEWAY_MODEL_USAGE_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           else
             grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"

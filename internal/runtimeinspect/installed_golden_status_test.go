@@ -28,7 +28,14 @@ func installedGoldenRequired(t *testing.T, name string) string {
 	return ""
 }
 
-func installedGoldenCLI(t *testing.T, ctx context.Context, intent runintent.Intent, origin, caFile, acpCertFile, acpKeyFile string) func(string, string) ([]byte, error) {
+type installedGoldenOperator struct {
+	ctx                context.Context
+	t                  *testing.T
+	bin, manifest, dir string
+	env                map[string]string
+}
+
+func newInstalledGoldenOperator(t *testing.T, ctx context.Context, intent runintent.Intent, origin, caFile, acpCertFile, acpKeyFile string) *installedGoldenOperator {
 	t.Helper()
 	required := func(name string) string { return installedGoldenRequired(t, name) }
 	acpURL, e := url.Parse(required("ACP_DATABASE_URL"))
@@ -58,19 +65,83 @@ func installedGoldenCLI(t *testing.T, ctx context.Context, intent runintent.Inte
 	secret := write("oauth-secret", required("ACP_REAL_IDP_SECRET"))
 	issuer := required("ACP_REAL_IDP_ISSUER")
 	pw := required("ACP_INSTALLED_ACP_PASSWORD_FILE")
-	return func(op, token string) ([]byte, error) {
-		bearer := write("bearer", token)
-		defer os.Remove(bearer)
-		c := exec.CommandContext(ctx, bin, op, manifest, bearer)
-		c.Env = append(goldenPathChildEnvironment(), "ACP_DEV_ACCEPT_ENABLE=true", "ACP_DEV_PG_ADDRESS="+acpURL.Host,
-			"ACP_DEV_PG_PASSWORD_FILE="+pw, "ACP_DEV_OAUTH_ISSUER="+issuer,
-			"ACP_DEV_OAUTH_ENDPOINT="+issuer+"/protocol/openid-connect/token/introspect",
-			"ACP_DEV_OAUTH_AUDIENCE=acp-control-plane", "ACP_DEV_OAUTH_CLIENT_ID=acp-control-plane",
-			"ACP_DEV_OAUTH_CLIENT_SECRET_FILE="+secret, "ACP_DEV_OAUTH_CA_FILE="+required("ACP_REAL_IDP_CA"),
-			"ACP_DEV_RUNTIME_ORIGIN="+origin, "ACP_DEV_RUNTIME_SPIFFE_ID=spiffe://example.org/runtime",
-			"ACP_DEV_RUNTIME_CA_FILE="+caFile, "ACP_DEV_RUNTIME_CLIENT_CERT_FILE="+acpCertFile, "ACP_DEV_RUNTIME_CLIENT_KEY_FILE="+acpKeyFile)
-		return c.Output()
+	env := map[string]string{"ACP_DEV_ACCEPT_ENABLE": "true", "ACP_DEV_PG_ADDRESS": acpURL.Host, "ACP_DEV_PG_PASSWORD_FILE": pw,
+		"ACP_DEV_OAUTH_ISSUER": issuer, "ACP_DEV_OAUTH_ENDPOINT": issuer + "/protocol/openid-connect/token/introspect",
+		"ACP_DEV_OAUTH_AUDIENCE": "acp-control-plane", "ACP_DEV_OAUTH_CLIENT_ID": "acp-control-plane",
+		"ACP_DEV_OAUTH_CLIENT_SECRET_FILE": secret, "ACP_DEV_OAUTH_CA_FILE": required("ACP_REAL_IDP_CA"),
+		"ACP_DEV_RUNTIME_ORIGIN": origin, "ACP_DEV_RUNTIME_SPIFFE_ID": "spiffe://example.org/runtime",
+		"ACP_DEV_RUNTIME_CA_FILE": caFile, "ACP_DEV_RUNTIME_CLIENT_CERT_FILE": acpCertFile, "ACP_DEV_RUNTIME_CLIENT_KEY_FILE": acpKeyFile}
+	return &installedGoldenOperator{ctx: ctx, t: t, bin: bin, manifest: manifest, dir: priv, env: env}
+}
+func (p *installedGoldenOperator) invoke(op, token string) ([]byte, error) {
+	p.t.Helper()
+	bearer := filepath.Join(p.dir, "bearer")
+	if e := os.WriteFile(bearer, []byte(token), 0600); e != nil {
+		p.t.Fatal("private bearer file unavailable")
 	}
+	defer os.Remove(bearer)
+	c := exec.CommandContext(p.ctx, p.bin, op, p.manifest, bearer)
+	c.Env = goldenPathChildEnvironment()
+	for k, v := range p.env {
+		c.Env = append(c.Env, k+"="+v)
+	}
+	return c.Output()
+}
+func installedGoldenCLI(t *testing.T, ctx context.Context, intent runintent.Intent, origin, caFile, acpCertFile, acpKeyFile string) func(string, string) ([]byte, error) {
+	return newInstalledGoldenOperator(t, ctx, intent, origin, caFile, acpCertFile, acpKeyFile).invoke
+}
+func (p *installedGoldenOperator) modelMCPReadback(token string, intent runintent.Intent, want KnownReadResult) {
+	p.t.Helper()
+	python := os.Getenv("ACP_SRE_MODEL_READBACK_PYTHON")
+	if python == "" {
+		return
+	}
+	required := func(name string) string { return installedGoldenRequired(p.t, name) }
+	script, gateway, llama, weights := required("ACP_SRE_MODEL_READBACK_SCRIPT"), required("ACP_SRE_MODEL_GATEWAY"), required("ACP_SRE_MODEL_LLAMA_SERVER"), required("ACP_SRE_MODEL_WEIGHTS")
+	for _, path := range []string{python, script, gateway, llama, weights} {
+		if !filepath.IsAbs(path) {
+			p.t.Fatal("absolute verified local model assets required")
+		}
+	}
+	bearer := filepath.Join(p.dir, "model-bearer")
+	if e := os.WriteFile(bearer, []byte(token), 0600); e != nil {
+		p.t.Fatal(e)
+	}
+	defer os.Remove(bearer)
+	receipt := filepath.Join(p.dir, "local-model-readback.json")
+	config := map[string]any{"schema": "acp.sre-result-model-readback.v1", "cli": p.bin, "manifest": p.manifest, "bearer_file": bearer, "environment": p.env,
+		"expected": map[string]string{"run_intent_id": intent.ID, "run_id": intent.RunID, "operation_id": want.OperationID, "evidence_digest": want.EvidenceDigest}, "receipt": receipt}
+	raw, e := json.Marshal(config)
+	if e != nil {
+		p.t.Fatal(e)
+	}
+	path := filepath.Join(p.dir, "model-config.json")
+	if e = os.WriteFile(path, raw, 0600); e != nil {
+		p.t.Fatal(e)
+	}
+	cmd := exec.CommandContext(p.ctx, python, "-B", script, "--gateway", gateway, "--llama-server", llama, "--weights", weights, "--sre-readback-config", path)
+	cmd.Env = goldenPathChildEnvironment()
+	out, e := cmd.CombinedOutput()
+	if e != nil || !bytes.Contains(out, []byte("ACP_SRE_REAL_MODEL_MCP_READBACK_PASS run="+intent.RunID)) ||
+		!bytes.Contains(out, []byte("ACP_SRE_GATEWAY_MODEL_USAGE_PASS")) {
+		p.t.Fatalf("local model/MCP readback failed: %v %s", e, out)
+	}
+	var audit struct {
+		Fact struct {
+			RunID          string `json:"run_id"`
+			EvidenceDigest string `json:"evidence_digest"`
+			Value          string `json:"value"`
+		} `json:"fact"`
+		ModelIsAuthority bool `json:"model_is_authority"`
+		MCPCalls         int  `json:"mcp_calls"`
+		CompletionTokens int  `json:"completion_tokens"`
+	}
+	raw, e = os.ReadFile(receipt)
+	if e != nil || json.Unmarshal(raw, &audit) != nil || audit.Fact.RunID != intent.RunID || audit.Fact.EvidenceDigest != want.EvidenceDigest || audit.Fact.Value != want.Value ||
+		audit.ModelIsAuthority || audit.MCPCalls != 1 || audit.CompletionTokens < 1 || audit.CompletionTokens > 24 {
+		p.t.Fatal("model readback receipt not bound to actual fact")
+	}
+	p.t.Logf("actual installed model/MCP readback evidence: %s", out)
 }
 
 func admitInstalledGolden(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo *runpg.Repository,
@@ -117,7 +188,7 @@ func admitInstalledGolden(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 // against the SAME databases and live Temporal execution as Golden Path.
 // All setup is isolated test-only; no fixture fact is inserted.
 func verifyInstalledGoldenStatus(t *testing.T, ctx context.Context, pool, runtimePool *pgxpool.Pool,
-	intent runintent.Intent, syncDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile string) {
+	intent runintent.Intent, syncDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile string, exited <-chan struct{}) {
 	t.Helper()
 	required := func(name string) string { return installedGoldenRequired(t, name) }
 	rtURL, err := url.Parse(required("ACP_RUNTIME_DATABASE_URL"))
@@ -139,7 +210,11 @@ func verifyInstalledGoldenStatus(t *testing.T, ctx context.Context, pool, runtim
 			if e != nil && !os.IsNotExist(e) {
 				t.Fatal("installed consumer marker unavailable")
 			}
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-exited:
+				t.Fatal("Runtime driver exited before installed consumer marker")
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
 		t.Fatal("missing installed consumer marker")
 		return ""
@@ -196,7 +271,8 @@ func verifyInstalledGoldenStatus(t *testing.T, ctx context.Context, pool, runtim
 		t.Fatal("actual installed Runtime launch failed")
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	call := installedGoldenCLI(t, ctx, intent, "https://"+addr, caFile, acpCertFile, acpKeyFile)
+	operator := newInstalledGoldenOperator(t, ctx, intent, "https://"+addr, caFile, acpCertFile, acpKeyFile)
+	call := operator.invoke
 	scope := admission.RunIntentCreateScope + " " + GoalDispatchScope + " " + SREStartScope
 	_, token, _ := mintLiveIssuerBearerScope(t, ctx, scope)
 	var result struct {
@@ -242,6 +318,11 @@ func verifyInstalledGoldenStatus(t *testing.T, ctx context.Context, pool, runtim
 	}
 	if e != nil || json.Unmarshal(replay, &started) != nil || started.RunID != intent.RunID || started.WorkflowID != intent.WorkflowID || started.ExecutionID != execution {
 		t.Fatal("installed start replay did not recover exact execution")
+	}
+	if os.Getenv("ACP_SRE_MODEL_READBACK_PYTHON") != "" {
+		_, modelToken, _ := mintLiveIssuerBearerScope(t, ctx, scope)
+		operator.modelMCPReadback(modelToken, intent, want)
+		_, token, _ = mintLiveIssuerBearerScope(t, ctx, scope)
 	}
 	if _, e := pool.Exec(ctx, "UPDATE admission_memberships SET enabled=false WHERE tenant_id=$1 AND client_id='acp-ci-runner'", intent.TenantID); e != nil {
 		t.Fatal(e)

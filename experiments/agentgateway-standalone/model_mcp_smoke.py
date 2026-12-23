@@ -1,4 +1,8 @@
-"""Disposable loopback smoke; never accepts user data, credentials, or remote endpoints."""
+"""Disposable loopback Gateway smoke and optional exact ACP SRE readback.
+
+The readback configuration references private CLI credentials; they remain
+in the local stdio tool/CLI, never the Gateway or model. No remote endpoints.
+"""
 # Assertions are the acceptance checks, not optional diagnostics.
 if not __debug__:
     raise SystemExit("Python optimization disables smoke assertions; run without -O or PYTHONOPTIMIZE.")
@@ -17,6 +21,7 @@ import time
 import worker_recovery
 import same_issue_recovery
 import issue_mcp_client
+import sre_result_model_readback
 import httpx, uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -29,15 +34,18 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
 )
 
 async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None,
-               acp_issue_test_bin=None, acp_cpu_fixture_test_bin=None):
-    modes = (runtime_checkout, acp_issue_test_bin, acp_cpu_fixture_test_bin)
+               acp_issue_test_bin=None, acp_cpu_fixture_test_bin=None, sre_readback_config=None):
+    modes = (runtime_checkout, acp_issue_test_bin, acp_cpu_fixture_test_bin, sre_readback_config)
     if sum(mode is not None for mode in modes) > 1:
         raise ValueError("choose exactly one Worker fixture mode")
-    same_run = acp_issue_test_bin is not None or acp_cpu_fixture_test_bin is not None
+    same_run = acp_issue_test_bin is not None or acp_cpu_fixture_test_bin is not None or sre_readback_config is not None
     if same_run != (trace_id is None):
         raise ValueError("same-Run mode derives its own diagnostic trace; other modes require a trace ID")
     if any(mode is not None for mode in modes):
         worker_recovery.verify_weights(weights)
+    if sre_readback_config is not None:
+        scope=sre_result_model_readback.load_config(sre_readback_config)
+        trace_id=bytes.fromhex(sre_result_model_readback.trace_id(scope["expected"]["run_id"]))
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
     with socket.socket() as s: s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
     with socket.socket() as s:
@@ -147,6 +155,10 @@ mcp:
       port: {backend_port}
       path: /mcp
 """)
+    if sre_readback_config is not None:
+        # The privileged exact-result tool is stdio-only; never expose a
+        # bearer-backed handler on the unauthenticated HTTP listener.
+        conf.write_text(conf.read_text().split("\nmcp:\n",1)[0]+"\n")
     argv=[str(gateway_bin),"-f",str(conf)]
     env={"PATH":os.environ["PATH"],"HOME":str(base),"LANG":"C.UTF-8"}
     subprocess.run(argv+["--validate-only"],check=True,env=env)
@@ -179,6 +191,17 @@ mcp:
                         _,writer=await asyncio.open_connection("127.0.0.1",port)
                         writer.close();await writer.wait_closed();break
                     except OSError: await asyncio.sleep(.1)
+            if sre_readback_config is not None:
+                audit = await sre_result_model_readback.readback(
+                    sre_readback_config, f"http://127.0.0.1:{port}/v1/chat/completions")
+                async with asyncio.timeout(5):
+                    while not same_issue_recovery.single_model_record(
+                        (base/"gateway-mcp.log").read_text().splitlines(), audit["completion_tokens"]
+                    ):
+                        await asyncio.sleep(.1)
+                assert calls == [], "privileged tool must remain on the exact stdio channel"
+                print("ACP_SRE_GATEWAY_MODEL_USAGE_PASS one_request=true authoritative_value_unchanged=true")
+                return
             if runtime_checkout is not None:
                 # Run before any smoke model requests, so the Gateway access
                 # records independently count only the two Worker scenarios.
@@ -414,9 +437,11 @@ if __name__ == "__main__":
     modes.add_argument("--acp-issue-test-bin", type=pathlib.Path, help="Opt-in prebuilt ACP Issue fixture; requires dedicated loopback databases and issuer")
     modes.add_argument("--acp-cpu-fixture-test-bin", type=pathlib.Path,
                        help="Opt-in synthetic admitted-input/real CPU model test, no external source or tool authority")
+    modes.add_argument("--sre-readback-config", type=pathlib.Path,
+                       help="Explicit private current SRE result and local advisory readback; stdio-only MCP")
     parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
-    if args.acp_issue_test_bin is not None or args.acp_cpu_fixture_test_bin is not None:
+    if args.acp_issue_test_bin is not None or args.acp_cpu_fixture_test_bin is not None or args.sre_readback_config is not None:
         if args.trace_id is not None:
             parser.error("same-Run mode derives its diagnostic trace from the recovered Run; omit --trace-id")
         trace_id=None
@@ -436,7 +461,8 @@ if __name__ == "__main__":
                              args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id,
                              args.runtime_checkout.resolve(strict=True) if args.runtime_checkout else None,
                              args.acp_issue_test_bin.resolve(strict=True) if args.acp_issue_test_bin else None,
-                             args.acp_cpu_fixture_test_bin.resolve(strict=True) if args.acp_cpu_fixture_test_bin else None))
+                             args.acp_cpu_fixture_test_bin.resolve(strict=True) if args.acp_cpu_fixture_test_bin else None,
+                             args.sre_readback_config.resolve(strict=True) if args.sre_readback_config else None))
         except Exception:
             for log in (base/"llama.log",base/"gateway-mcp.log"):
                 if log.is_file():

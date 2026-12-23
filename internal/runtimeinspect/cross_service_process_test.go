@@ -1016,21 +1016,30 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			}
 			statusDir := t.TempDir()
 			temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_INSTALLED_STATUS_DIR="+statusDir)
+			if os.Getenv("ACP_SRE_MODEL_READBACK_PYTHON") != "" {
+				temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_INSTALLED_MODEL_READBACK=1")
+			}
+			if literal := os.Getenv("ACP_INSTALLED_LITERAL_WORKER"); literal != "" {
+				temporal.Env = append(temporal.Env, "RUNTIME_LITERAL_COMPOSED_WORKER="+literal, "RUNTIME_LITERAL_COMPOSED_PASSWORD_FILE="+os.Getenv("ACP_INSTALLED_RUNTIME_PASSWORD_FILE"))
+			}
 			var logs bytes.Buffer
-			temporal.Stdout, temporal.Stderr = &logs, &logs
+			stream := io.MultiWriter(&logs, os.Stdout)
+			temporal.Stdout, temporal.Stderr = stream, stream
 			if e := temporal.Start(); e != nil {
 				t.Fatal(e)
 			}
 			done := make(chan error, 1)
-			go func() { done <- temporal.Wait() }()
+			exited := make(chan struct{})
+			go func() { done <- temporal.Wait(); close(exited) }()
 			waited := false
 			defer func() {
 				if !waited {
 					_ = temporal.Process.Kill()
 					<-done
+					t.Logf("actual Runtime driver evidence: %s", logs.Bytes())
 				}
 			}()
-			verifyInstalledGoldenStatus(t, ctx, pool, runtimePool, accepted, statusDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile)
+			verifyInstalledGoldenStatus(t, ctx, pool, runtimePool, accepted, statusDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile, exited)
 			runErr = <-done
 			waited = true
 			out = logs.Bytes()
