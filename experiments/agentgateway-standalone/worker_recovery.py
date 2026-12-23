@@ -5,7 +5,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-RUNTIME_SHA = "7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3"
+RUNTIME_SHA = "1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789"
 MODEL_SHA256 = "ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747"
 TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:5432/agent_runtime_test?sslmode=disable"
 TEST = "TestCodingWorkerRecordsFixedModelReceipt"
@@ -25,7 +25,7 @@ def run_worker(checkout, endpoint):
             or url.query or url.fragment or url.path != "/v1/chat/completions"
             or endpoint != f"http://127.0.0.1:{url.port}/v1/chat/completions"):
         raise ValueError("Worker stage requires its exact loopback Gateway endpoint")
-    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "RUNTIME_ISSUE_TEMPORAL_CLI") if key in os.environ}
     env.update(GOTOOLCHAIN="local", TEST_DATABASE_URL=TEST_DATABASE_URL,
                RUNTIME_TEMPORAL_INTEGRATION="1", RUNTIME_CODING_MODEL_TEST="1",
                RUNTIME_CODING_MODEL_URL=endpoint)
@@ -41,8 +41,8 @@ def run_worker(checkout, endpoint):
         raise RuntimeError("Runtime checkout does not match the verified source pin")
     if execute(["git", "status", "--porcelain", "--untracked-files=all"], 10).strip():
         raise RuntimeError("Runtime checkout must be clean")
-    if execute(["go", "env", "GOVERSION"], 10).strip() != "go1.26.11":
-        raise RuntimeError("Runtime stage requires Go 1.26.11")
+    if execute(["go", "env", "GOVERSION"], 10).strip() != "go1.27.5":
+        raise RuntimeError("Runtime stage requires Go 1.27.5")
     output = execute(["go", "test", "-race", "-count=1", "-v", "-run", f"^{TEST}$",
                       "./internal/store/postgres"], 240)
     for name in ("committed", "unknown"):

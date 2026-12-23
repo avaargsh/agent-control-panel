@@ -157,6 +157,42 @@ def run_same_issue(binary, endpoint, source_env):
     return acp[0], int(counts[0]), binding[0], tool_binding[0]
 
 
+
+def run_same_cpu_fixture(binary, endpoint, source_env):
+    """Synthetic admitted input, actual local Gateway model; no source/tool authority."""
+    keys = ('ACP_DATABASE_URL', 'ACP_RUNTIME_DATABASE_URL', *BINARY_ENV[:3])
+    if not binary.is_absolute() or any(not source_env.get(key) for key in keys):
+        raise ValueError('same-Run CPU stage requires dedicated fixture binaries/databases')
+    if any(not pathlib.Path(source_env[key]).is_absolute() for key in BINARY_ENV[:3]):
+        raise ValueError('same-Run CPU fixture paths must be absolute')
+    validate_database_urls(source_env)
+    route = urlsplit(endpoint)
+    if (route.scheme != 'http' or route.hostname != '127.0.0.1' or not route.port
+            or endpoint != f'http://127.0.0.1:{route.port}/v1/chat/completions'):
+        raise ValueError('same-Run CPU stage requires the exact loopback Gateway route')
+    env = {key: source_env[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG', *keys)
+           if key in source_env}
+    env.update(ACP_CROSS_SERVICE='1', ACP_SAME_RUN_CPU_MODEL_FIXTURE='1',
+               ACP_DISPOSABLE_ISSUE_MODEL_URL=endpoint)
+    name = 'TestCrossServiceSameRunCPUModelRecoveryWithLocalGateway'
+    result = subprocess.run([str(binary), '-test.v', '-test.count=1', '-test.run=^'+name+'$'],
+                            env=env, capture_output=True, text=True, timeout=220)
+    if result.returncode != 0:
+        raise RuntimeError(f'same-Run CPU fixture failed (exit {result.returncode}; stage={failure_stage(result.stdout)})')
+    output = result.stdout
+    if not re.search(r'^--- PASS: '+name+r' \(', output, re.MULTILINE):
+        raise RuntimeError('missing executed ACP CPU model test PASS')
+    acp = re.findall(rf'\bACP_SAME_RUN_MODEL_RECOVERY_PASS: ({UUID})\s*$', output, re.MULTILINE)
+    runtime = re.findall(rf'\bEXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run ({UUID}); one request and receipt; business state unchanged\s*$', output, re.MULTILINE)
+    counts = re.findall(r'Replacement Worker reused one durable v20 model receipt \(([1-9][0-9]?) generated tokens\); business Run remains QUEUED\.', output)
+    if (len(acp) != 1 or runtime != acp or len(counts) != 1 or not 1 <= int(counts[0]) <= 24
+            or output.count('ACP_SAME_RUN_RECEIPT_READBACK_PASS:') != 1):
+        raise RuntimeError('missing or inconsistent same-Run CPU model receipt')
+    if GOAL_PREFIX in output or TOOL_PREFIX in output:
+        raise RuntimeError('CPU fixture unexpectedly claims live Goal/tool authority')
+    return acp[0], int(counts[0])
+
+
 def single_model_record(lines, committed_tokens):
     records = [line for line in lines if re.search(r'(?:^|\s)http\.path=/v1/chat/completions(?:\s|$)', line)]
     if len(records) != 1 or not 1 <= committed_tokens <= 24:

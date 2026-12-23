@@ -28,12 +28,15 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
-async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None, acp_issue_test_bin=None):
-    if runtime_checkout is not None and acp_issue_test_bin is not None:
+async def main(base, gateway_bin, model_bin, weights, trace_id, runtime_checkout=None,
+               acp_issue_test_bin=None, acp_cpu_fixture_test_bin=None):
+    modes = (runtime_checkout, acp_issue_test_bin, acp_cpu_fixture_test_bin)
+    if sum(mode is not None for mode in modes) > 1:
         raise ValueError("choose exactly one Worker fixture mode")
-    if (acp_issue_test_bin is not None) != (trace_id is None):
+    same_run = acp_issue_test_bin is not None or acp_cpu_fixture_test_bin is not None
+    if same_run != (trace_id is None):
         raise ValueError("same-Run mode derives its own diagnostic trace; other modes require a trace ID")
-    if runtime_checkout is not None or acp_issue_test_bin is not None:
+    if any(mode is not None for mode in modes):
         worker_recovery.verify_weights(weights)
     backend=socket.socket(); backend.bind(("127.0.0.1",0)); backend_port=backend.getsockname()[1]
     with socket.socket() as s: s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
@@ -189,6 +192,19 @@ mcp:
                         await asyncio.sleep(.1)
                 assert calls==expected_calls, "Worker model stage must not call MCP"
                 print(f"ACP_WORKER_GATEWAY_RECOVERY_PASS: two successful model requests; committed output tokens={committed_tokens}; no MCP calls")
+            if acp_cpu_fixture_test_bin is not None:
+                cpu_run_id, committed_tokens = await asyncio.to_thread(
+                    same_issue_recovery.run_same_cpu_fixture, acp_cpu_fixture_test_bin,
+                    f"http://127.0.0.1:{port}/v1/chat/completions", os.environ)
+                async with asyncio.timeout(5):
+                    while not same_issue_recovery.single_model_record(
+                        (base/"gateway-mcp.log").read_text().splitlines(), committed_tokens
+                    ):
+                        await asyncio.sleep(.1)
+                assert calls==expected_calls, "CPU fixture must not call MCP"
+                print(f"ACP_SAME_RUN_CPU_GATEWAY_PASS: run_id={cpu_run_id}; one actual model request; committed output tokens={committed_tokens}; synthetic input, no MCP dispatch")
+                trace_id=same_issue_recovery.diagnostic_trace_id(cpu_run_id)
+                spans.clear()
             if acp_issue_test_bin is not None:
                 # Before diagnostic model traffic, use the existing ACP Issue
                 # admission and its Runtime driver while this Gateway is live.
@@ -396,9 +412,11 @@ if __name__ == "__main__":
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--runtime-checkout", type=pathlib.Path, help="Opt-in clean pinned Runtime checkout; disposable loopback PostgreSQL required")
     modes.add_argument("--acp-issue-test-bin", type=pathlib.Path, help="Opt-in prebuilt ACP Issue fixture; requires dedicated loopback databases and issuer")
+    modes.add_argument("--acp-cpu-fixture-test-bin", type=pathlib.Path,
+                       help="Opt-in synthetic admitted-input/real CPU model test, no external source or tool authority")
     parser.add_argument("--trace-id", help="Optional 32-character W3C trace ID from an integration fixture")
     args=parser.parse_args()
-    if args.acp_issue_test_bin is not None:
+    if args.acp_issue_test_bin is not None or args.acp_cpu_fixture_test_bin is not None:
         if args.trace_id is not None:
             parser.error("same-Run mode derives its diagnostic trace from the recovered Run; omit --trace-id")
         trace_id=None
@@ -417,7 +435,8 @@ if __name__ == "__main__":
             asyncio.run(main(base,args.gateway.resolve(strict=True),
                              args.llama_server.resolve(strict=True),args.weights.resolve(strict=True),trace_id,
                              args.runtime_checkout.resolve(strict=True) if args.runtime_checkout else None,
-                             args.acp_issue_test_bin.resolve(strict=True) if args.acp_issue_test_bin else None))
+                             args.acp_issue_test_bin.resolve(strict=True) if args.acp_issue_test_bin else None,
+                             args.acp_cpu_fixture_test_bin.resolve(strict=True) if args.acp_cpu_fixture_test_bin else None))
         except Exception:
             for log in (base/"llama.log",base/"gateway-mcp.log"):
                 if log.is_file():
