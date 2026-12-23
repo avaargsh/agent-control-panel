@@ -50,6 +50,21 @@ func goldenReleaseArtifact(t *testing.T, target runintent.Intent) ([]byte, strin
 			EffectClass:  "read_only", Idempotency: "safe", TenantScoped: true,
 		})
 	}
+	if os.Getenv("ACP_GUARD_BOUND_CONFIG") != "" {
+		// Fixed operator-provisioned test release bindings for the existing
+		// source-bound review contract; no live tool/executor is implied.
+		config.SchemaVersion = "acp.release-publication.v2"
+		config.ToolBindings = []authorityhttp.ReleaseToolBinding{}
+		for i, cap := range config.Capabilities {
+			// The existing Decision Guard plan has canonical empty arguments;
+			// the exact service selector travels separately as ResourceRef.
+			config.Capabilities[i].InputSchema = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
+			config.ToolBindings = append(config.ToolBindings, authorityhttp.ReleaseToolBinding{
+				SchemaVersion: "acp.tool-binding.v1", CapabilityID: cap.ID, CapabilityVersion: cap.Version,
+				ToolID: "fixture-" + cap.ID, ToolVersion: "1.0.0", Audience: "fixture-sre-executor",
+			})
+		}
+	}
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +284,12 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID="+guardPeer,
 			"ACP_AUTHORITY_GUARD_LISTEN_ADDR="+guardAddr)
 	}
+	if os.Getenv("ACP_GUARD_BOUND_CONFIG") != "" {
+		if !liveGuard || os.Getenv("ACP_LIVE_GUARD_COMPOSED") != "1" {
+			t.Fatal("bound controller requires actual four-authority Guard listener")
+		}
+		proc.Env = append(proc.Env, "ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE=1")
+	}
 	if liveReviewer {
 		proc.Env = append(proc.Env,
 			"ACP_REVIEWER_DATABASE_URL="+reviewerDSN,
@@ -343,6 +364,54 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 		}}
 		defer reviewerTransport.CloseIdleConnections()
 		reviewerHTTP := &http.Client{Transport: reviewerTransport, Timeout: 5 * time.Second}
+		if os.Getenv("ACP_GUARD_BOUND_CONFIG") != "" {
+			// Prove the new local-only projection uses the dedicated Guard
+			// identity and fresh reader role over the actual authority process.
+			q := authorityhttp.GuardCapabilityRequest{
+				SchemaVersion: authorityhttp.GuardBoundReviewCapabilitySchema,
+				RunID:         ref.RunID, AgentID: admitted.AgentID, AgentReleaseID: admitted.ReleaseID,
+				SessionID: admitted.SessionID, CapabilityID: "sre.metrics.read",
+				CapabilityVersion: "1.0.0", ResourceRef: "payments",
+			}
+			raw, err := json.Marshal(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callBound := func(client *http.Client, target string, want int) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, target+authorityhttp.GuardBoundReviewCapabilityPath, bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				if want == 0 {
+					if res.StatusCode >= 200 && res.StatusCode < 300 {
+						t.Fatal("bound review available on the Decision listener")
+					}
+					return
+				}
+				if res.StatusCode != want || res.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("actual bound review expected %d, got %d", want, res.StatusCode)
+				}
+			}
+			callBound(reviewerHTTP, guardOrigin, http.StatusOK)
+			callBound(h, guardOrigin, http.StatusUnauthorized)
+			callBound(reviewerHTTP, origin, 0)
+			if _, err := pool.Exec(ctx, "GRANT INSERT ON admission_tenants TO "+quoted); err != nil {
+				t.Fatal(err)
+			}
+			callBound(reviewerHTTP, guardOrigin, http.StatusServiceUnavailable)
+			if _, err := pool.Exec(ctx, "REVOKE INSERT ON admission_tenants FROM "+quoted); err != nil {
+				t.Fatal(err)
+			}
+			callBound(reviewerHTTP, guardOrigin, http.StatusOK)
+			t.Log("ACP_BOUND_REVIEW_LOCAL_MTLS_PASS correct_peer=verified wrong_peer=denied wrong_listener=denied reader_acl_drift=denied restored=true")
+		}
 		reviewerURL := guardOrigin + authorityhttp.GuardReviewerPermissionPath
 		reviewerRequest := authorityhttp.GuardReviewerPermissionRequest{
 			SchemaVersion: authorityhttp.GuardReviewerPermissionSchema,
@@ -546,6 +615,12 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			"DECISION_LIVE_GUARD_COMPOSED_ACP_ROOTS="+guardRootsFile,
 			"DECISION_LIVE_GUARD_COMPOSED_ACP_CERT="+guardClientFile,
 			"DECISION_LIVE_GUARD_COMPOSED_ACP_KEY="+guardKeyFile)
+		if config := os.Getenv("ACP_GUARD_BOUND_CONFIG"); config != "" {
+			if !filepath.IsAbs(config) {
+				t.Fatal("absolute restricted bound fixture required")
+			}
+			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_BOUND_CONFIG="+config)
+		}
 	}
 	// Compile the actual EngageGuard CapabilityAuthority client in its own
 	// repository and call the real isolated ACP read-only server. This

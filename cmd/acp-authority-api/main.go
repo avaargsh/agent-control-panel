@@ -11,9 +11,11 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +30,7 @@ type config struct {
 	dsn, cert, key, ca, peer, tenant, address  string
 	releaseDirectory, publicationKey           string
 	guardPeer, guardAddress                    string
+	localBoundReview                           bool
 	reviewerDSN, reviewerSchema, reviewerLogin string
 }
 
@@ -58,6 +61,18 @@ func readConfig(getenv func(string) string) (config, error) {
 			c.guardAddress == c.address || c.guardPeer == c.peer) {
 		return config{}, errors.New("Guard requires a distinct mTLS workload listener and current release publication")
 	}
+	switch getenv("ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE") {
+	case "":
+	case "1":
+		// The candidate review projection is explicitly limited to the
+		// disposable Golden Path, not the default/deployed listener.
+		c.localBoundReview = true
+		if !localBoundReviewConfig(c) {
+			return config{}, errors.New("bound review candidate requires isolated numeric-loopback Golden Path reader and distinct Guard listener")
+		}
+	default:
+		return config{}, errors.New("invalid local bound review candidate setting")
+	}
 	reviewerConfigured := c.reviewerDSN != "" || c.reviewerSchema != "" || c.reviewerLogin != ""
 	if reviewerConfigured && (c.reviewerDSN == "" || c.reviewerSchema == "" || c.reviewerLogin == "" || c.guardPeer == "" || c.guardAddress == "") {
 		return config{}, errors.New("reviewer permission requires a separate database LOGIN and the dedicated Guard mTLS listener")
@@ -68,7 +83,26 @@ func readConfig(getenv func(string) string) (config, error) {
 	return c, nil
 }
 
+func localBoundReviewConfig(c config) bool {
+	loopback := func(addr string) bool {
+		host, port, err := net.SplitHostPort(addr)
+		n, parseErr := strconv.Atoi(port)
+		return err == nil && host == "127.0.0.1" && parseErr == nil && n > 0 && n <= 65535 && strconv.Itoa(n) == port
+	}
+	if c.guardPeer == "" || c.guardAddress == "" || c.guardPeer == c.peer || c.guardAddress == c.address ||
+		c.publicationKey == "" || c.releaseDirectory == "" || !loopback(c.address) || !loopback(c.guardAddress) {
+		return false
+	}
+	db, err := pgxpool.ParseConfig(c.dsn)
+	return err == nil && db.ConnConfig.Host == "127.0.0.1" && db.ConnConfig.TLSConfig == nil &&
+		len(db.ConnConfig.Fallbacks) == 0 && strings.HasPrefix(db.ConnConfig.Database, "acp_golden_bound") &&
+		strings.HasPrefix(db.ConnConfig.User, "acp_authority_")
+}
+
 func serve(ctx context.Context, c config) error {
+	if c.localBoundReview && !localBoundReviewConfig(c) {
+		return errors.New("bound review candidate configuration rejected")
+	}
 	certificate, err := tls.LoadX509KeyPair(c.cert, c.key)
 	if err != nil {
 		return errors.New("authority server key pair unavailable")
@@ -168,6 +202,18 @@ func serve(ctx context.Context, c config) error {
 			mux := http.NewServeMux()
 			mux.Handle(authorityhttp.GuardCapabilityPath, readOnlyGuard)
 			mux.Handle(authorityhttp.GuardProtectedWorkspacePath, protectedGuard)
+			if c.localBoundReview {
+				review, err := authorityhttp.NewGuardReviewCapabilityCandidateHandler(repo, publisher, c.guardPeer, c.tenant)
+				if err != nil {
+					return err
+				}
+				bound, err := authorityhttp.NewGuardBoundReviewCapabilityCandidateHandler(repo, publisher, c.guardPeer, c.tenant)
+				if err != nil {
+					return err
+				}
+				mux.Handle(authorityhttp.GuardReviewCapabilityPath, review)
+				mux.Handle(authorityhttp.GuardBoundReviewCapabilityPath, bound)
+			}
 			if reviewerPool != nil {
 				reviewerReader, err := authorityhttp.NewPostgresReviewerReader(reviewerPool, c.reviewerSchema,
 					func(requestCtx context.Context, tx pgx.Tx) error {

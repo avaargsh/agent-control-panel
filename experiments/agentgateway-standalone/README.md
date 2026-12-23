@@ -410,3 +410,23 @@ source revocation invalidates fresh Decision/Guard observations. This proves
 evidence provenance and recovery, not an executed post-Decision MCP tool or
 a protected-effect Permit. See the Decision local source process and the ACP
 `acp-temporal-golden-path.yml` workflow for the exact pinned fixture.
+
+The Golden Path now additionally runs the existing EngageGuard
+`TestExternalLiveBoundAdmissionController`. Only its restricted publisher and
+reader configuration crosses the fixture boundary. The actual OAuth-admitted
+ACP subject/actor is distinct from the independently mTLS-authenticated Runtime
+transport fixture; the immutable v2 release binds each read-only capability to
+an explicit fixture tool tuple. The fixed Step's service is its resource
+selector, with canonical empty action arguments, not caller-supplied scope.
+
+The actual local ACP authority is opted into its existing v2/v3 read-only
+review observations using `ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE=1`;
+the dedicated Guard-only listener and fresh read-role checks remain mandatory.
+The bound Guard candidate uses its existing isolated PostgreSQL v20
+original-identity adapter and does **not** register that migration in normal
+installation. The controller requires exactly one accepted operation, original
+snapshot, Runtime transport identity and outbox row across the live verified
+and revoked subprocesses, with zero permits. Same-key replay must preserve the
+original operation, while live revocation denies both replay and fresh
+submission. This is durable admission and independent review evidence, not
+authorization to execute a tool or a production identity registry.

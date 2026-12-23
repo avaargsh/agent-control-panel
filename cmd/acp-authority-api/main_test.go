@@ -106,3 +106,47 @@ func TestGuardReadRoutesRequireFreshAuthorityRole(t *testing.T) {
 		t.Fatalf("Guard route rejected eligible reader: status=%d calls=%d", ok.Code, called)
 	}
 }
+
+func TestLocalBoundReviewCandidateRequiresDisposableReader(t *testing.T) {
+	env := map[string]string{
+		"ACP_AUTHORITY_DATABASE_URL":         "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_golden_bound?sslmode=disable",
+		"ACP_AUTHORITY_TLS_CERT":             "server.pem",
+		"ACP_AUTHORITY_TLS_KEY":              "server.key",
+		"ACP_AUTHORITY_CLIENT_CA":            "ca.pem",
+		"ACP_AUTHORITY_PEER_SPIFFE_ID":       "spiffe://example.org/decision",
+		"ACP_AUTHORITY_TENANT":               "tenant-1",
+		"ACP_AUTHORITY_LISTEN_ADDR":          "127.0.0.1:8444",
+		"ACP_AUTHORITY_RELEASE_DIRECTORY":    "/tmp/release",
+		"ACP_AUTHORITY_PUBLICATION_KEY":      "/tmp/key",
+		"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID": "spiffe://example.org/ns/guard/sa/engageguard",
+		"ACP_AUTHORITY_GUARD_LISTEN_ADDR":    "127.0.0.1:8445",
+	}
+	get := func(key string) string { return env[key] }
+	if c, err := readConfig(get); err != nil || c.localBoundReview {
+		t.Fatal("candidate enabled by default or existing configuration rejected")
+	}
+	env["ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE"] = "1"
+	if c, err := readConfig(get); err != nil || !c.localBoundReview {
+		t.Fatal("explicit isolated candidate rejected")
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_production?sslmode=disable"},
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://postgres:local@127.0.0.1:5432/acp_golden_bound?sslmode=disable"},
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@localhost:5432/acp_golden_bound?sslmode=disable"},
+		{"ACP_AUTHORITY_DATABASE_URL", "postgres://acp_authority_fixture:local@127.0.0.1:5432/acp_golden_bound?sslmode=prefer"},
+		{"ACP_AUTHORITY_LISTEN_ADDR", "0.0.0.0:8444"},
+		{"ACP_AUTHORITY_GUARD_LISTEN_ADDR", "0.0.0.0:8445"},
+		{"ACP_AUTHORITY_GUARD_LISTEN_ADDR", "127.0.0.1:8444"},
+		{"ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE", "true"},
+		{"ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID", ""},
+	} {
+		t.Run(tc.key+tc.value, func(t *testing.T) {
+			old := env[tc.key]
+			env[tc.key] = tc.value
+			defer func() { env[tc.key] = old }()
+			if _, err := readConfig(get); err == nil {
+				t.Fatal("candidate accepted non-isolated or unsafe configuration")
+			}
+		})
+	}
+}
