@@ -73,7 +73,7 @@ func goldenReleaseArtifact(t *testing.T, target runintent.Intent) ([]byte, strin
 	return raw, "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runtimeDSN string, repo *runpg.Repository, ref runpg.ExecutionAuthorityRef, admitted runintent.Intent, releaseArtifact []byte) (func(int), []string) {
+func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runtimeDSN string, repo *runpg.Repository, ref runpg.ExecutionAuthorityRef, admitted runintent.Intent, releaseArtifact []byte) (func(int), []string, *formalReviewerController) {
 	t.Helper()
 	const peer = "spiffe://example.org/decision"
 	roots, serverCert, clientCert := testSPIFFECertificatesFor(t, "spiffe://example.org/acp", peer)
@@ -219,6 +219,13 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			}
 		})
 	}
+	var formal *formalReviewerController
+	if os.Getenv("ACP_LIVE_FORMAL_REVIEWER_GRANT") == "1" {
+		if !liveReviewer || os.Getenv("GUARD_EXTERNAL_METRICS_EFFECT") != "1" {
+			t.Fatal("formal reviewer mode requires actual bound metrics acceptance")
+		}
+		formal = prepareFormalReviewerController(t, pool, dsn, ref, admitted, role, reviewerRole, binary)
+	}
 	dir := t.TempDir()
 	releaseDir := filepath.Join(dir, "releases")
 	if err := os.Mkdir(releaseDir, 0700); err != nil {
@@ -289,6 +296,9 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			t.Fatal("bound controller requires actual four-authority Guard listener")
 		}
 		proc.Env = append(proc.Env, "ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE=1")
+	}
+	if formal != nil {
+		proc.Env = append(proc.Env, "ACP_LOCAL_EXECUTOR_REGISTRY_FILE="+formal.registryFile)
 	}
 	if liveReviewer {
 		proc.Env = append(proc.Env,
@@ -727,5 +737,5 @@ func newLiveExecutionAuthorityReader(t *testing.T, pool *pgxpool.Pool, dsn, runt
 			strings.Contains(body, "execution_input") || strings.Contains(body, "permit") {
 			t.Fatalf("invalid returned authority reference: %s", body)
 		}
-	}, liveEnv
+	}, liveEnv, formal
 }

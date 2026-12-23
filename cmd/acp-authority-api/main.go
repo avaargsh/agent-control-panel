@@ -1,6 +1,7 @@
 // Command acp-authority-api serves the bounded internal execution authority.
 // The migration job owns DDL; this executable must use a dedicated read-only
 // data-access role and never receives OAuth access tokens or agent credentials.
+// The explicit local reviewer-grant subcommand is a separate one-shot process.
 package main
 
 import (
@@ -32,6 +33,7 @@ type config struct {
 	guardPeer, guardAddress                    string
 	localBoundReview                           bool
 	reviewerDSN, reviewerSchema, reviewerLogin string
+	localExecutorRegistryFile                  string
 }
 
 func readConfig(getenv func(string) string) (config, error) {
@@ -41,11 +43,12 @@ func readConfig(getenv func(string) string) (config, error) {
 		peer: getenv("ACP_AUTHORITY_PEER_SPIFFE_ID"), tenant: getenv("ACP_AUTHORITY_TENANT"),
 		address:          getenv("ACP_AUTHORITY_LISTEN_ADDR"),
 		releaseDirectory: getenv("ACP_AUTHORITY_RELEASE_DIRECTORY"), publicationKey: getenv("ACP_AUTHORITY_PUBLICATION_KEY"),
-		guardPeer:      getenv("ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID"),
-		guardAddress:   getenv("ACP_AUTHORITY_GUARD_LISTEN_ADDR"),
-		reviewerDSN:    getenv("ACP_REVIEWER_DATABASE_URL"),
-		reviewerSchema: getenv("ACP_REVIEWER_SCHEMA"),
-		reviewerLogin:  getenv("ACP_REVIEWER_LOGIN"),
+		guardPeer:                 getenv("ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID"),
+		guardAddress:              getenv("ACP_AUTHORITY_GUARD_LISTEN_ADDR"),
+		reviewerDSN:               getenv("ACP_REVIEWER_DATABASE_URL"),
+		reviewerSchema:            getenv("ACP_REVIEWER_SCHEMA"),
+		reviewerLogin:             getenv("ACP_REVIEWER_LOGIN"),
+		localExecutorRegistryFile: getenv("ACP_LOCAL_EXECUTOR_REGISTRY_FILE"),
 	}
 	if c.dsn == "" || c.cert == "" || c.key == "" || c.ca == "" || c.peer == "" || c.tenant == "" {
 		return config{}, errors.New("database, mTLS trust and tenant configuration required")
@@ -100,7 +103,7 @@ func localBoundReviewConfig(c config) bool {
 }
 
 func serve(ctx context.Context, c config) error {
-	if c.localBoundReview && !localBoundReviewConfig(c) {
+	if (c.localBoundReview || c.localExecutorRegistryFile != "") && (!c.localBoundReview || !localBoundReviewConfig(c)) {
 		return errors.New("bound review candidate configuration rejected")
 	}
 	certificate, err := tls.LoadX509KeyPair(c.cert, c.key)
@@ -213,6 +216,21 @@ func serve(ctx context.Context, c config) error {
 				}
 				mux.Handle(authorityhttp.GuardReviewCapabilityPath, review)
 				mux.Handle(authorityhttp.GuardBoundReviewCapabilityPath, bound)
+				if c.localExecutorRegistryFile != "" {
+					loader := func() (authorityhttp.LocalExecutorRegistrySnapshot, error) {
+						var snapshot authorityhttp.LocalExecutorRegistrySnapshot
+						raw, err := readLocalReviewerFile(c.localExecutorRegistryFile, 1<<20)
+						if err != nil || !decodeLocalReviewerConfig(raw, &snapshot) {
+							return snapshot, errLocalReviewerConfig
+						}
+						return snapshot, nil
+					}
+					registry, err := authorityhttp.NewLocalExecutorCredentialHandler(loader, c.guardPeer, c.tenant)
+					if err != nil {
+						return errors.New("local executor credential registry rejected")
+					}
+					mux.Handle(authorityhttp.LocalExecutorCredentialPath, registry)
+				}
 			}
 			if reviewerPool != nil {
 				reviewerReader, err := authorityhttp.NewPostgresReviewerReader(reviewerPool, c.reviewerSchema,
@@ -305,12 +323,30 @@ func requireAuthorityReadRole(next http.Handler, check func(context.Context) err
 }
 
 func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	if len(os.Args) > 1 {
+		if len(os.Args) != 3 {
+			log.Fatal("unknown ACP authority operator option")
+		}
+		var err error
+		switch os.Args[1] {
+		case "--local-reviewer-grant-config":
+			err = runLocalReviewerGrant(ctx, os.Args[2], os.Stdout)
+		case "--local-reviewer-profile-config":
+			err = runLocalReviewerProfile(ctx, os.Args[2], os.Stdout)
+		default:
+			log.Fatal("unknown ACP authority operator option")
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	c, err := readConfig(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer cancel()
 	if err := serve(ctx, c); err != nil {
 		log.Fatal("ACP authority service stopped")
 	}
