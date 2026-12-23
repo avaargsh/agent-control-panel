@@ -131,6 +131,11 @@ func applyReviewerFormalGrantTransaction(ctx context.Context, tx pgx.Tx, schema,
 	if err := verifyReviewerAuditWriterOnTransaction(ctx, nested, schema, login, oid, pin); err != nil {
 		return zero, err
 	}
+	// The role/catalog attestation can take time. Check the intersected
+	// deadline again before committing the savepoint.
+	if _, err := proof.BindAuditInTransaction(ctx, nested, schema, requestID, q); err != nil {
+		return zero, err
+	}
 	if err := nested.Commit(ctx); err != nil {
 		return zero, err
 	}

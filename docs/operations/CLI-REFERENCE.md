@@ -614,3 +614,148 @@ The host default is the first existing directory among
 The user default is the OS account name, and only when no user was set by
 the connection string, the environment, or a service file. `sslcertmode`
 defaults to `allow` when absent.
+
+### Local reviewer grant operator (explicit development profile)
+
+The reviewer permission listener remains read-only. The existing
+`acp-authority-api` binary has two separate, one-shot local operator modes:
+
+```sh
+make build
+./bin/acp-authority-api --local-reviewer-profile-config /private/dev/reviewer-profile.json
+./bin/acp-authority-api --local-reviewer-grant-config /private/dev/reviewer-grant.json
+```
+
+These modes are restricted to numeric-loopback PostgreSQL, an explicitly
+isolated reviewer development database (`acp_reviewer_dev`), or the disposable
+Golden Path test database. They do **not** activate the default `acp_dev`
+installation. Do not point a local port forward at a production database.
+The normal authority listener never receives a writer DSN or OAuth bearer.
+
+The database owner first provisions the existing version-16 catalog, dedicated
+non-owner reviewer reader/writer roles, tenant membership and role OIDs.
+The private owner profile configuration is:
+
+```json
+{
+  "schema_version": "acp.local-reviewer-profile.v1",
+  "database_url_file": "/private/dev/owner-dsn",
+  "schema": "public",
+  "bindings": [
+    {"Login": "reviewer_writer", "RoleOID": 12345, "Tenant": "tenant-dev", "Writer": true},
+    {"Login": "reviewer_reader", "RoleOID": 12346, "Tenant": "tenant-dev"}
+  ],
+  "writer_login": "reviewer_writer"
+}
+```
+
+The operator must substitute the actual role OIDs and include all relevant
+existing catalog-only readers with their exact tenant bindings. The versioned
+migration routines verify the existing narrow ACLs and install stages 17–20
+with their original checksums. This is an explicit maintenance cutover, not a
+serving migration; use the same bindings for replay. The owner receipt carries
+the writer OID and the catalog fingerprint; pass this fingerprint out-of-band
+to the restricted writer. A writer cannot self-attest a catalog profile.
+
+The grant configuration uses the following fields. All credential paths and
+the configuration file itself are absolute, regular, owned by the invoking
+user, and private (0600). The OAuth issuer is a local Keycloak realm, the
+Guard evidence origin is numeric loopback TLS, and the bearer comes from
+a separately authenticated issuer account, not the Agent's request. In
+particular, the recipient and issuer principal must be distinct.
+
+```json
+{
+  "schema_version": "acp.local-reviewer-grant.v1",
+  "database_url_file": "/private/dev/reviewer-writer-dsn",
+  "schema": "public",
+  "writer_login": "reviewer_writer",
+  "writer_oid": 12345,
+  "catalog_fingerprint": "<owner-attested SHA-256>",
+  "oauth": {
+    "issuer": "https://localhost:8443/realms/acp-ci",
+    "audience": "acp-control-plane",
+    "introspection_client_id": "acp-control-plane",
+    "introspection_secret_file": "/private/dev/introspection-secret",
+    "ca_file": "/private/dev/oidc-ca.pem"
+  },
+  "guard": {
+    "origin": "https://127.0.0.1:9443",
+    "server_spiffe_id": "spiffe://example.org/ns/guard/sa/reviewer-evidence",
+    "client_spiffe_id": "spiffe://example.org/ns/acp/sa/formal-reviewer-issuer",
+    "ca_file": "/private/dev/guard-ca.pem",
+    "certificate_file": "/private/dev/issuer-client.pem",
+    "private_key_file": "/private/dev/issuer-client.key"
+  },
+  "policy_expires_at": "<operator allowlist expiry in UTC>",
+  "operator_allowlist": [
+    {
+      "Issuer": "https://localhost:8443/realms/acp-ci",
+      "Subject": "<actual introspected OAuth subject>",
+      "ClientID": "<actual issuer client>",
+      "PrincipalID": "<issuer ACP principal>",
+      "Intent": {
+        "TenantID": "tenant-dev",
+        "ProjectID": "<actual project>",
+        "PrincipalID": "<reviewer ACP principal>",
+        "ClientID": "<reviewer membership client>",
+        "OperationID": "<actual accepted operation UUID>",
+        "ActionHash": "<resolved Guard action SHA-256>",
+        "Permission": "approval.decide",
+        "PolicyRevision": "<current policy revision>",
+        "Command": "issue",
+        "ExpiresAt": "<UTC microsecond expiry>"
+      }
+    }
+  ],
+  "bearer_file": "/private/dev/issuer-bearer",
+  "request_id": "<stable request UUID>",
+  "intent": {
+    "TenantID": "tenant-dev",
+    "ProjectID": "<actual project>",
+    "PrincipalID": "<reviewer ACP principal>",
+    "ClientID": "<reviewer membership client>",
+    "OperationID": "<actual accepted operation UUID>",
+    "ActionHash": "<resolved Guard action SHA-256>",
+    "Permission": "approval.decide",
+    "PolicyRevision": "<current policy revision>",
+    "Command": "issue",
+    "ExpiresAt": "<UTC microsecond expiry>"
+  }
+}
+```
+
+Supply an exact operator allowlist entry for each issue or revoke command.
+A revoke has a new stable request ID and zero `ExpiresAt`. A retry keeps the
+same request ID and exact intent, but uses a freshly valid OAuth credential
+with `acp:reviewer-grant:manage`. A successful command commits both the grant
+and immutable audit before returning its receipt. If the command reports
+commit outcome unknown or the response is lost, replay **only that exact
+request ID and intent**; do not invent a fresh grant. `historical=true` does
+not authorize a review or resurrect a revoked grant. Check current permission
+via the independently authenticated Guard reviewer read path. It still
+requires a separate Guard approval, risk decision and Permit; these operator
+commands never dispatch a tool or publish a business result.
+
+The explicit local bound-review authority listener also accepts
+`ACP_LOCAL_EXECUTOR_REGISTRY_FILE=/private/dev/executor-registry.json`.
+The file belongs to the independent local deployment operator and has schema
+`acp.local-executor-credential-registry.v1`. Its `events` array is ordered
+by positive integer revision (starting at 1). Each event contains
+`scope` (tenant_id, audience, tool_binding_digest, executor_spiffe_id,
+leaf_sha256, trust_root_sha256), `revision`, `status` (ACTIVE or REVOKED),
+`not_before` and `expires_at` (UTC microsecond instants within 24 hours).
+An initial ACTIVE event authorizes inspection of only that exact certificate
+and tool scope. To revoke, the operator atomically replaces the private file
+with the original history plus the next REVOKED event for the same scope
+and time window. Do not re-enable the same certificate; rotate to a new
+leaf with an explicit new ACTIVE record. A missing, unreadable, malformed,
+rewritten or truncated observed history fails closed. Guard authenticates
+to the existing mTLS reader and separately verifies the executor's real
+TLS peer. Each inspection has a maximum 15-second validity; no positive
+credential decision is cached.
+
+This local registry is a concrete developer-mode credential lifecycle
+boundary, not an automatic SPIFFE issuer or production identity registry.
+Its trusted operator controls durable file integrity across restarts;
+the process checks append-only continuity during its own lifetime.

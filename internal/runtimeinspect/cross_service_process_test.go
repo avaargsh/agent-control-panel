@@ -833,7 +833,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		if err != nil || authority.Ref != ref || authority.Snapshot != intent.PrincipalSnapshot {
 			t.Fatalf("live OAuth accepted Run lost catalog authority: %+v %v", authority, err)
 		}
-		readAuthority, liveEnv := newLiveExecutionAuthorityReader(t, pool, acpDSN, runtimeDSN, runpg.New(pool), ref, intent, releaseArtifact)
+		readAuthority, liveEnv, formalReviewer := newLiveExecutionAuthorityReader(t, pool, acpDSN, runtimeDSN, runpg.New(pool), ref, intent, releaseArtifact)
 		var guardExecutionRole string
 		if composed {
 			executionEnv, quotedRole := startLiveRuntimeGuardExecutionAuthority(t, runtimeDSN, dir, intent.TenantID)
@@ -903,9 +903,22 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		// execution reader after the actual ACP capability read; restore only
 		// that specific ACL. No Run/breaker state or production grant changes.
 		var postflightDone chan error
+		var formalReviewerDone chan error
 		if composed {
 			syncDir := t.TempDir()
 			temporal.Env = append(temporal.Env, "DECISION_LIVE_GUARD_COMPOSED_SYNC_DIR="+syncDir)
+			if formalReviewer != nil {
+				temporal.Env = append(temporal.Env, "DECISION_LIVE_FORMAL_REVIEWER_GRANT=1")
+				formalReviewerDone = make(chan error, 1)
+				go func() {
+					err := formalReviewer.coordinate(ctx, syncDir)
+					if err != nil {
+						t.Logf("actual formal reviewer controller failed: %v", err)
+						_ = os.WriteFile(filepath.Join(syncDir, "formal-review-failed"), []byte("failed"), 0600)
+					}
+					formalReviewerDone <- err
+				}()
+			}
 			postflightDone = make(chan error, 1)
 			go func() {
 				waitFile := func(filename string) error {
@@ -956,6 +969,17 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			}()
 		}
 		out, runErr := temporal.CombinedOutput()
+		if formalReviewerDone != nil {
+			select {
+			case err := <-formalReviewerDone:
+				if err != nil {
+					t.Fatalf("formal reviewer coordinator: %v %s", err, out)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("missing formal reviewer grant completion: %s", out)
+			}
+			t.Log("ACP_FORMAL_REVIEWER_SAME_OPERATION_PASS real_oidc=true exact_action_mtls=true issue=1 audit=2 revoked=true")
+		}
 		if composed {
 			select {
 			case err := <-postflightDone:

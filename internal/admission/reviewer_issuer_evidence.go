@@ -110,8 +110,7 @@ func (p *ReviewerIssuerPolicy) PreflightEvidenceInTransaction(ctx context.Contex
 		r.ExpiresAt = r.ExpiresAt.UTC()
 		now := time.Now()
 		if r.Request != req || !reviewerActionHash.MatchString(r.SourceDigest) ||
-			!r.ExpiresAt.After(now) || r.ExpiresAt.After(now.Add(2*time.Minute)) ||
-			r.ExpiresAt.After(claims.ExpiresAt) || r.ExpiresAt.After(p.expiresAt) {
+			!r.ExpiresAt.After(now) || r.ExpiresAt.After(now.Add(2*time.Minute)) {
 			return ErrPolicyDenied
 		}
 		receipt = r
@@ -157,10 +156,20 @@ func (p *ReviewerIssuerPolicy) PreflightEvidenceInTransaction(ctx context.Contex
 		return nil, ErrPolicyUnavailable
 	}
 	requestDigest := sha256.Sum256(append([]byte("acp-reviewer-request-v1\x00"), stable...))
+	// These independently owned credentials have different validity
+	// windows. Guard cannot know the OAuth token or operator snapshot TTL.
+	// Its validated receipt is usable only for the intersection; never
+	// extend a short issuer token to the Guard observation's longer TTL.
 	limit := receipt.ExpiresAt
+	for _, deadline := range []time.Time{claims.ExpiresAt, p.expiresAt} {
+		if deadline.Before(limit) {
+			limit = deadline
+		}
+	}
 	if intent.Command == "issue" && intent.ExpiresAt.Before(limit) {
 		limit = intent.ExpiresAt
 	}
+	limit = limit.UTC().Truncate(time.Microsecond)
 	if ctx.Err() != nil || !limit.After(time.Now()) {
 		return nil, ErrPolicyUnavailable
 	}

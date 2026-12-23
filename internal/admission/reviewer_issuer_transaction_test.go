@@ -165,6 +165,29 @@ func TestReviewerIssuerTransactionPreflight(t *testing.T) {
 			})
 		}
 	})
+	t.Run("short_oauth_token_caps_guard_evidence", func(t *testing.T) {
+		original := a.id
+		a.id.ExpiresAt = time.Now().UTC().Truncate(time.Microsecond).Add(20 * time.Second)
+		defer func() { a.id = original }()
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		requestID := "88888888-8888-4888-8888-888888888888"
+		proof, err := p.PreflightEvidenceInTransaction(ctx, tx, schema, "token", requestID, q, func(_ context.Context, _ pgx.Tx, req ReviewerActionEvidenceRequest) (ReviewerActionEvidenceReceipt, error) {
+			return ReviewerActionEvidenceReceipt{Request: req, SourceDigest: strings.Repeat("b", 64), ExpiresAt: time.Now().UTC().Add(45 * time.Second)}, nil
+		})
+		if err != nil || proof == nil {
+			t.Fatalf("short OAuth token with bounded Guard evidence rejected: %v", err)
+		}
+		if !proof.expiresAt.Equal(a.id.ExpiresAt) {
+			t.Fatalf("proof outlives shorter issuer token: got %v want %v", proof.expiresAt, a.id.ExpiresAt)
+		}
+		if _, err := proof.BindAuditInTransaction(ctx, tx, schema, requestID, q); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("stable_request_and_attempt_evidence", func(t *testing.T) {
 		const requestID = "abababab-abab-4bab-8bab-abababababab"
 		authority := func(_ context.Context, _ pgx.Tx, req ReviewerActionEvidenceRequest) (ReviewerActionEvidenceReceipt, error) {

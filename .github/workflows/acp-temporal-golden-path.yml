@@ -1,4 +1,4 @@
-name: Same ACP Run guarded read-only SRE observation (non-production)
+name: Same ACP Run authenticated reviewer grant and guarded SRE observation (non-production)
 
 on:
   pull_request:
@@ -48,26 +48,20 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          repository: avaargsh/agent-control-panel
-          ref: 5b0109cbafcf659f2230f7a38fc560b8644332a9
-          path: issuer-fixture
-          persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
           repository: avaargsh/agent-runtime
-          ref: f8f975d93ad12c6ee776c5feac1e0cc1685e15ae
+          ref: 94943566d0eb837c6ff18b21d80d7b719afd8a07
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: fbd9f13a7a57d091e9edbf3dd70b84c2ed1fe1e0
+          ref: d1a95b4aaf60ee964f11effbaf18d3701478a48b
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/EngageGuard
-          ref: 69268fa2b2595ac72fb4fb422b76744e2728f8d3
+          ref: 8596aa5d10aea1f2af69b811e059c0c1de665da6
           path: guard
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -81,10 +75,9 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C issuer-fixture rev-parse HEAD)" = '5b0109cbafcf659f2230f7a38fc560b8644332a9'
-          test "$(git -C runtime-api rev-parse HEAD)" = 'f8f975d93ad12c6ee776c5feac1e0cc1685e15ae'
-          test "$(git -C decision rev-parse HEAD)" = 'fbd9f13a7a57d091e9edbf3dd70b84c2ed1fe1e0'
-          test "$(git -C guard rev-parse HEAD)" = '69268fa2b2595ac72fb4fb422b76744e2728f8d3'
+          test "$(git -C runtime-api rev-parse HEAD)" = '94943566d0eb837c6ff18b21d80d7b719afd8a07'
+          test "$(git -C decision rev-parse HEAD)" = 'd1a95b4aaf60ee964f11effbaf18d3701478a48b'
+          test "$(git -C guard rev-parse HEAD)" = '8596aa5d10aea1f2af69b811e059c0c1de665da6'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -160,8 +153,9 @@ jobs:
         env:
           GUARD_EXTERNAL_BOUND_CONTROLLER: '1'
           GUARD_EXTERNAL_METRICS_EFFECT: '1'
+          ACP_LIVE_FORMAL_REVIEWER_GRANT: '1'
           GUARD_BOUND_ORCHESTRATION_WORKDIR: ${{ github.workspace }}/acp
-          GUARD_BOUND_ORCHESTRATION_SCRIPT: ${{ github.workspace }}/issuer-fixture/scripts/test-real-oidc-admission.sh
+          GUARD_BOUND_ORCHESTRATION_SCRIPT: ${{ github.workspace }}/acp/scripts/test-real-oidc-admission.sh
           GUARD_PG_DSN: postgres://postgres:acp-test-only@127.0.0.1:5432/guard_ci?sslmode=disable
           ACP_CROSS_SERVICE: '1'
           ACP_LIVE_DECISION: '1'
@@ -203,6 +197,10 @@ jobs:
           grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'SAME_RUN_ACTUAL_POST_PERMIT_QUERY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'ACP_LOCAL_REVIEWER_PROFILE_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_ACTUAL_FORMAL_REVIEWER_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'GUARD_REAL_LOCAL_EXECUTOR_REGISTRY_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+          grep -Fq 'ACP_FORMAL_REVIEWER_SAME_OPERATION_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
       - name: Real Linux process SIGKILL and physical workspace re-read (local-only precursor)
         working-directory: acp
         run: |

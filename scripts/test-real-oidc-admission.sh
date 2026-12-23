@@ -41,6 +41,7 @@ openssl x509 -req -in "$root/server.csr" -CA "$root/ca.crt" \
 
 export ACP_REAL_IDP_SECRET="$(openssl rand -hex 32)"
 export ACP_REAL_RUNNER_SECRET="$(openssl rand -hex 32)"
+if [[ "${ACP_LIVE_FORMAL_REVIEWER_GRANT:-0}" == 1 ]]; then export ACP_REAL_REVIEWER_ISSUER_SECRET="$(openssl rand -hex 32)"; fi
 # Scope activation is request-specific; old admission-only fixtures cannot
 # accidentally acquire the separate local acceptance permission.
 export ACP_REAL_DISPATCH_FIXTURE=0
@@ -54,6 +55,7 @@ if [[ "$mode" == local-reference-sre ]]; then ACP_REAL_START_FIXTURE=1; fi
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   echo "::add-mask::$ACP_REAL_IDP_SECRET"
   echo "::add-mask::$ACP_REAL_RUNNER_SECRET"
+  if [[ -n "${ACP_REAL_REVIEWER_ISSUER_SECRET:-}" ]]; then echo "::add-mask::$ACP_REAL_REVIEWER_ISSUER_SECRET"; fi
 fi
 
 python3 - "$root/realm/acp-ci-realm.json" <<'PY'
@@ -103,6 +105,13 @@ realm = {
         client("acp-ci-runner", os.environ["ACP_REAL_RUNNER_SECRET"], True),
     ],
 }
+# Separate issuer account: no reviewer-management scope is added to the
+# ordinary Runtime admission client, even in this disposable isolated realm.
+if os.environ.get("ACP_LIVE_FORMAL_REVIEWER_GRANT") == "1":
+    realm["clientScopes"].append(scope("acp:reviewer-grant:manage"))
+    reviewer = client("acp-ci-reviewer-issuer", os.environ["ACP_REAL_REVIEWER_ISSUER_SECRET"], True)
+    reviewer["optionalClientScopes"] = ["acp:reviewer-grant:manage"]
+    realm["clients"].append(reviewer)
 with open(sys.argv[1], "w") as f:
     json.dump(realm, f)
 PY
