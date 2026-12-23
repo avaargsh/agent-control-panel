@@ -6,3 +6,7 @@ dist/
 coverage.out
 coverage.html
 *.test
+
+# Python test/launcher bytecode
+__pycache__/
+*.py[cod]
