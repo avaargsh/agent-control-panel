@@ -437,7 +437,7 @@ on this stack. stderr from the tool is prefixed with `acp-devctl:`.
 **Symptom:** The migrate container exits, `up --wait` times out after 120
 seconds, or a manual `acp-devctl` prints `acp-devctl:` and one of:
 
-- `usage: acp-devctl migrate | probe`
+- `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`
 - `development database address and password file required`
 - `development database password file unavailable`
 - `invalid development database password file; run deploy/dev/init.sh`
@@ -484,7 +484,7 @@ removes that volume so the next `make dev-up` initializes a new one. Do that
 only when you intend to delete the development database. `make dev-down`
 keeps it.
 
-- **Quoted error:** `usage: acp-devctl migrate | probe` in `cmd/acp-devctl/main.go`
+- **Quoted error:** `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `development database address and password file required` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `development database password file unavailable` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `invalid development database password file; run deploy/dev/init.sh` in `cmd/acp-devctl/main.go`
@@ -603,7 +603,7 @@ or evidence bundles.
   `usage: acp-goal <command> [options]`. `acp-goal prepare` without `--file`
   prints `prepare requires exactly one --file path`. A missing manifest path
   prints `open manifest:` and the OS error.
-- `acp-devctl` with no argument prints `usage: acp-devctl migrate | probe`.
+- `acp-devctl` with no argument prints `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`.
 - `acp-goal-api` logs `ACP Goal API configuration incomplete or invalid:` and
   `missing or invalid required setting` plus the setting name.
 - `acp-authority-api` logs `database, mTLS trust and tenant configuration required`

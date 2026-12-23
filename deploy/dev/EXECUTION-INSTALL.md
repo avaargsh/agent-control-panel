@@ -76,6 +76,90 @@ may require a fresh state; existing certificates are not silently rewritten. The
 does not auto-repair partial initialization or expired certificates. Choose
 a new state directory rather than deleting or reusing shared/production data.
 
+## Explicit local acceptance
+
+The included `bin/acp-devctl` can explicitly ask an independently configured
+local Runtime to accept or reconcile an already admitted Issue Goal. This
+is a development operator action, not a scheduler or a model/tool execution.
+It remains disabled by default. The default native launcher still issues no
+Runtime client certificate and the separate Goal API login still cannot
+mutate or dispatch RunIntents.
+
+Prerequisites: use only a trusted, non-root operator and disposable local
+`acp_dev` PostgreSQL database owned by `acp_dev`. The Goal must already have
+been admitted under the original OAuth client with an immutable execution
+input and catalog snapshot. Provision a local TLS OAuth issuer that grants the
+original client both `acp:run-intent:create` and the distinct
+`acp:run-intent:dispatch` scope to an active RUNNER. A create-only or
+dispatch-only token is rejected. Do not grant these scopes in a production
+issuer for this preview. Configure a separate local Runtime API with its
+server DNS/IP and exact SPIFFE URI SAN, trusted client CA and expected ACP
+client SPIFFE identity; a local operator supplies the client certificate and
+private key. The launcher does not provision or grant them.
+
+Set explicit local configuration (all addresses must be numeric loopback
+with exact ports; file paths refer to operator-owned regular files):
+
+```sh
+export ACP_DEV_ACCEPT_ENABLE=true
+export ACP_DEV_PG_ADDRESS=127.0.0.1:15432
+export ACP_DEV_PG_PASSWORD_FILE=/private/dev/acp-password
+export ACP_DEV_OAUTH_ISSUER=https://127.0.0.1:8443/realms/acp-ci
+export ACP_DEV_OAUTH_ENDPOINT="$ACP_DEV_OAUTH_ISSUER/protocol/openid-connect/token/introspect"
+export ACP_DEV_OAUTH_AUDIENCE=acp-control-plane
+export ACP_DEV_OAUTH_CLIENT_ID=acp-control-plane
+export ACP_DEV_OAUTH_CLIENT_SECRET_FILE=/private/dev/oauth-secret
+export ACP_DEV_OAUTH_CA_FILE=/private/dev/issuer-ca.pem
+export ACP_DEV_RUNTIME_ORIGIN=https://127.0.0.1:18443
+export ACP_DEV_RUNTIME_SPIFFE_ID=spiffe://acp-preview.local/runtime
+export ACP_DEV_RUNTIME_CA_FILE=/private/dev/runtime-ca.pem
+export ACP_DEV_RUNTIME_CLIENT_CERT_FILE=/private/dev/acp-client.pem
+export ACP_DEV_RUNTIME_CLIENT_KEY_FILE=/private/dev/acp-client.key
+bin/acp-devctl accept /private/dev/prepared-goal.json /private/dev/bearer
+```
+
+These are examples, not a configuration automatically provisioned by the
+launcher. The addresses, CA, keys, SPIFFE IDs, bearer and prepared Goal must
+match the actual independently authorized local fixture. Password, token and
+private key files must be owner-private. The operator uses the development
+database owner locally; a dedicated production dispatcher role and production
+issuer are out of scope. Never point this command at shared or deployed
+resources. It accepts only a fixed local database name and loopback issuer
+and Runtime.
+
+The command atomically claims a PENDING intent with current original OAuth
+origin, live catalog grant and the exact immutable release/policy snapshot;
+it reauthenticates and checks the active claim just before remote acceptance.
+These are bounded checks, not an atomic cross-service revocation barrier or
+a permit to execute a model/tool. Runtime owns its canonical Run and Workflow
+IDs. The output is a current authorized receipt; no credential or input is
+returned. A successful repeated acceptance returns the same record without
+another Runtime acceptance. An uncertain response persists UNKNOWN. Query
+the authorized status and explicitly reconcile:
+
+```sh
+bin/acp-devctl reconcile /private/dev/prepared-goal.json /private/dev/bearer
+```
+
+Reconciliation uses exact-bound mTLS inspection and cannot promote uncertain
+absence to a new acceptance. The requestor must still have current
+authorization; a later revocation hides the receipt from the caller, while
+the journal preserves the actual outcome. Normal Runtime Worker model
+egress remains fail-closed without its independent data protection and
+authorization adapters.
+
+For the exact non-production process acceptance test, provision fresh named
+loopback databases acp_dev and runtime_dev with separate database-owner
+logins, the private 64-hex acp_dev password file, and the actual installed
+acp-devctl / Runtime API binaries. The existing test driver
+`scripts/test-real-oidc-admission.sh local-acceptance` takes
+`ACP_LOCAL_ACCEPT_DB`, `ACP_LOCAL_RUNTIME_DB`,
+`ACP_LOCAL_ACCEPT_PASSWORD_FILE`, `ACP_LOCAL_DEVCTL` and
+`ACP_LOCAL_RUNTIME_API`; it starts the isolated issuer fixture and exercises
+the actual command with a synthetic admitted source. The native install
+workflow provisions and runs that separate test. No public Issue source
+acceptance, model dispatch, MCP or protected effects are claimed.
+
 ## Optional Postfault verifier (separate authority boundary)
 
 The archive includes `bin/acp-postfault-verify`,

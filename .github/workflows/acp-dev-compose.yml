@@ -199,6 +199,36 @@ jobs:
           openssl verify -x509_strict -CAfile "$ACP_PREVIEW_STATE/goal-server.crt" \
             -verify_ip 127.0.0.1 -purpose sslserver "$ACP_PREVIEW_STATE/goal-server.crt"
           (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+      - name: Verify explicit authorized local Runtime acceptance from installed native binaries
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          db="$RUNNER_TEMP/acp-local-accept-pg"
+          mkdir -m 700 "$db"
+          openssl rand -hex 32 > "$db/admin-password"
+          openssl rand -hex 32 > "$db/acp-password"
+          openssl rand -hex 32 > "$db/runtime-password"
+          initdb -D "$db/data" -U postgres --auth-local=reject --auth-host=scram-sha-256 --pwfile "$db/admin-password" --no-locale --encoding=UTF8
+          port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+          pg_ctl -D "$db/data" -o "-h 127.0.0.1 -p $port -c unix_socket_directories=" -l "$db/postgres.log" -w start
+          trap 'pg_ctl -D "$db/data" -m fast -w stop || true' EXIT
+          acp_pw=$(cat "$db/acp-password")
+          runtime_pw=$(cat "$db/runtime-password")
+          PGPASSWORD=$(cat "$db/admin-password") psql -h 127.0.0.1 -p "$port" -U postgres -d postgres -v ON_ERROR_STOP=1 -v acp_pw="$acp_pw" -v runtime_pw="$runtime_pw" <<'SQL'
+          CREATE ROLE acp_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'acp_pw';
+          CREATE ROLE runtime_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'runtime_pw';
+          CREATE DATABASE acp_dev OWNER acp_dev;
+          CREATE DATABASE runtime_dev OWNER runtime_dev;
+          SQL
+          export ACP_LOCAL_ACCEPT_DB="postgres://acp_dev:$acp_pw@127.0.0.1:$port/acp_dev?sslmode=disable"
+          export ACP_LOCAL_RUNTIME_DB="postgres://runtime_dev:$runtime_pw@127.0.0.1:$port/runtime_dev?sslmode=disable"
+          export ACP_LOCAL_ACCEPT_PASSWORD_FILE="$db/acp-password"
+          export ACP_LOCAL_DEVCTL="$RUNNER_TEMP/acp-execution-install/bin/acp-devctl"
+          export ACP_LOCAL_RUNTIME_API="$RUNNER_TEMP/acp-execution-install/bin/runtime-api"
+          bash scripts/test-real-oidc-admission.sh local-acceptance
+          (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
       - name: Upload verified native application preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
         with:

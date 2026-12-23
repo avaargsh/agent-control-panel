@@ -89,7 +89,7 @@ path](../roadmap/P0-GOLDEN-PATH.md) (release directory and publication key).
 
 ## acp-devctl
 
-Initializes and probes the isolated Compose development stack.
+Initializes and probes the isolated Compose development stack; optionally accepts or reconciles one existing catalog-bound Goal in a separately configured local Runtime.
 
 ```sh
 go run ./cmd/acp-devctl migrate
@@ -102,10 +102,10 @@ make build
 This binary defines no flags. `-h`, `--help`, `-help`, and `help` are not
 help switches. Each prints the usage line below to stderr and exits 1,
 without opening a database or an HTTP connection. The same line is printed
-for any argument list whose length is not 1, including `migrate -h`.
+for invalid arguments, including `migrate -h`. The acceptance commands require exactly two file arguments.
 
 ```text
-acp-devctl: usage: acp-devctl migrate | probe
+acp-devctl: usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE
 ```
 
 Subcommands, as that line prints them:
@@ -114,6 +114,8 @@ Subcommands, as that line prints them:
 | --- | --- |
 | `migrate` | Reads `ACP_DEV_PG_ADDRESS` and `ACP_DEV_PG_PASSWORD_FILE`, then applies the existing RunIntent migrations. The password file must be a single 64-character lowercase hex string, optionally followed by one newline. |
 | `probe` | `GET http://127.0.0.1:8080/readyz` with a 2 second timeout. It does not read those two variables. The address is the literal in `probe`, not `LISTEN_ADDR`. |
+| `accept PREPARED_GOAL BEARER_FILE` | Explicitly accept one existing PENDING Goal into a trusted local Runtime, or return its existing ACCEPTED identity. Requires the original current OAuth/catalog authority, both create and dispatch scopes, and operator-provisioned mTLS. |
+| `reconcile PREPARED_GOAL BEARER_FILE` | Explicitly recover an UNKNOWN or expired claim via the bound Runtime inspection protocol, not a second accept request. |
 
 `migrate` builds a URL with user `acp_dev`, database `acp_dev`, host from
 `ACP_DEV_PG_ADDRESS`, the password from the file, and `sslmode=disable`, then
@@ -137,6 +139,22 @@ Related: [Compose development stack](../../deploy/dev/README.md).
 uses `acp-devctl probe` as the operations healthcheck.
 `deploy/dev/execution-preview.py` runs `acp-devctl migrate` with the same
 variables.
+
+For the operator-only local acceptance commands see
+[Native install preview: explicit local acceptance](../../deploy/dev/EXECUTION-INSTALL.md#explicit-local-acceptance).
+They additionally read the following required settings, with no defaults:
+
+| Setting | Meaning |
+| --- | --- |
+| `ACP_DEV_ACCEPT_ENABLE` | Must be exactly `true`; omitted by default. |
+| `ACP_DEV_PG_ADDRESS`, `ACP_DEV_PG_PASSWORD_FILE` | Numeric 127.0.0.1 TCP, explicit port; private acp_dev development owner credential. |
+| `ACP_DEV_OAUTH_ISSUER`, `ACP_DEV_OAUTH_ENDPOINT` | Numeric loopback HTTPS issuer and same-origin introspection endpoint. |
+| `ACP_DEV_OAUTH_AUDIENCE`, `ACP_DEV_OAUTH_CLIENT_ID`, `ACP_DEV_OAUTH_CLIENT_SECRET_FILE`, `ACP_DEV_OAUTH_CA_FILE` | Trusted local resource-server identity, private secret and trusted CA. |
+| `ACP_DEV_RUNTIME_ORIGIN`, `ACP_DEV_RUNTIME_SPIFFE_ID`, `ACP_DEV_RUNTIME_CA_FILE`, `ACP_DEV_RUNTIME_CLIENT_CERT_FILE`, `ACP_DEV_RUNTIME_CLIENT_KEY_FILE` | Numeric loopback HTTPS Runtime origin, exact server URI identity, trust roots and independently provisioned client certificate/private key. |
+
+No token or credential is accepted on the command line; only private file
+paths. No default Runtime connection or production execution is enabled.
+
 
 ## acp-evidence-verify
 
@@ -198,6 +216,22 @@ The command does not call `os.Getenv` or `os.LookupEnv`. The packages on its
 verification path do not either. `-trust-dir` is a directory of hex-encoded
 public keys named `acp.pub`, `decision.pub`, `guard.pub`, `runtime.pub`,
 `sandbox.pub`, `agentd.pub`, and `compute.pub`.
+
+### Safety-report subcommand
+
+`acp-evidence-verify safety-report --trust TRUST.json --submission SUBMISSION.json`
+evaluates submitted signed reports against independently obtained policy and
+verifier trust configuration. It does not authorize execution or release;
+FAIL and HOLD return a nonzero exit. Use `safety-report -h` for its own flags.
+The optional `--audit-summary` includes unsigned trust/submission digests
+and review time alongside the safety result, not an independently signed
+authorization receipt.
+
+| Name as printed | Printed type | Description |
+| --- | --- | --- |
+| `-trust` | `string` | independently obtained policy and verifier trust configuration (required) |
+| `-submission` | `string` | submitted signed reports and evidence (required) |
+| `-audit-summary` | `bool` | include unsigned input digests and review time (default false) |
 
 Related: [G01–G05 evidence package](../implementation/G01-G05-EVIDENCE-PACKAGE.md),
 [signed evidence receipt links](../implementation/SIGNED-EVIDENCE-RECEIPT-LINKS.md).
