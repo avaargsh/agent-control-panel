@@ -17,7 +17,8 @@ const GuardCapabilityPath = "/internal/v1/guard-capabilities:verify"
 const GuardCapabilitySchema = "acp.guard-capability.v1"
 
 // Candidate review-only projections. Constructors require an independently authenticated
-// Guard-only listener; neither route is registered by the shipped authority API.
+// Guard-only listener. The default shipped API excludes both; an explicit
+// isolated local Golden Path can opt in without changing execution authority.
 const GuardReviewCapabilityPath = "/internal/v2/guard-capabilities:verify"
 const GuardReviewCapabilitySchema = "acp.guard-capability.v2"
 const GuardBoundReviewCapabilityPath = "/internal/v3/guard-capabilities:verify"

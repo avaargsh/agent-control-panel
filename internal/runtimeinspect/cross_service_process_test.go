@@ -839,7 +839,16 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 			executionEnv, quotedRole := startLiveRuntimeGuardExecutionAuthority(t, runtimeDSN, dir, intent.TenantID)
 			guardExecutionRole = quotedRole
 			liveEnv = append(liveEnv, executionEnv...)
-			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_COMPOSED_SUBJECT="+intent.PrincipalSnapshot.SubjectID, "DECISION_LIVE_GUARD_COMPOSED_ACTOR="+intent.PrincipalSnapshot.ActorID, "DECISION_LIVE_GUARD_COMPOSED_WORKLOAD=runtime-worker")
+			subject, actor := intent.PrincipalSnapshot.SubjectID, intent.PrincipalSnapshot.ActorID
+			if os.Getenv("ACP_GUARD_BOUND_CONFIG") != "" {
+				// The incoming Runtime mTLS transport fixture is independently
+				// mapped, never the original OAuth admission subject/actor.
+				liveEnv = append(liveEnv,
+					"DECISION_LIVE_GUARD_BOUND_EXPECTED_ACP_SUBJECT="+subject,
+					"DECISION_LIVE_GUARD_BOUND_EXPECTED_ACP_ACTOR="+actor)
+				subject, actor = "runtime-transport-subject", "runtime-transport-actor"
+			}
+			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_COMPOSED_SUBJECT="+subject, "DECISION_LIVE_GUARD_COMPOSED_ACTOR="+actor, "DECISION_LIVE_GUARD_COMPOSED_WORKLOAD=runtime-worker")
 			liveEnv = append(liveEnv,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_ORIGIN="+safetyOrigin,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_PEER=spiffe://example.org/ns/runtime/sa/agent-runtime",

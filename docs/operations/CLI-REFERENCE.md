@@ -59,6 +59,7 @@ the process to discover usage when those variables are set.
 | `ACP_AUTHORITY_PUBLICATION_KEY` | empty | only together with `ACP_AUTHORITY_RELEASE_DIRECTORY` |
 | `ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID` | empty | only together with `ACP_AUTHORITY_GUARD_LISTEN_ADDR` |
 | `ACP_AUTHORITY_GUARD_LISTEN_ADDR` | empty | only together with `ACP_AUTHORITY_GUARD_PEER_SPIFFE_ID` |
+| `ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE` | empty (disabled) | optional; `1` only for the isolated Golden Path |
 
 If any of the six required values is empty, startup returns `database, mTLS
 trust and tenant configuration required`. Exactly one of the release directory
@@ -72,6 +73,19 @@ publication key, a guard address different from `ACP_AUTHORITY_LISTEN_ADDR`
 (after the default above), and a guard peer different from
 `ACP_AUTHORITY_PEER_SPIFFE_ID`. Otherwise startup returns `Guard requires a
 distinct mTLS workload listener and current release publication`.
+
+The optional local bound-review candidate enables the existing v2 original
+admission-subject and v3 complete tool-binding observation endpoints on the
+same dedicated Guard mTLS listener. The default remains disabled; setting
+`1` requires distinct numeric `127.0.0.1` listeners, an explicitly
+provisioned `acp_authority_*` read-only LOGIN in a disposable
+`acp_golden_bound*` loopback PostgreSQL database, and the current immutable
+release publication. The existing fresh read-role gate applies to both
+routes. A v2 release must bind its exact read-only capabilities and tool tuples.
+These are read-only candidate observations: they neither evaluate reviewer
+approval or risk nor authorize execution, issue a Permit, or register the
+Guard candidate migration. Do not configure this mode in a shared or
+production deployment.
 
 `serve` passes `ACP_AUTHORITY_DATABASE_URL` to `pgxpool.ParseConfig`. That
 call reads every variable in [PostgreSQL driver
