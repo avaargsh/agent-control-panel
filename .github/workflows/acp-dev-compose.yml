@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: 348c80fc809af63bdf2cfdfff60467eb9f5c7cdf
+          ref: 495375a171a597216db12eeff3cf2b7cefaf4976
           path: runtime-source
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -137,6 +137,12 @@ jobs:
           repository: avaargsh/EngageGuard
           ref: b8c5772e4c9d21308e15fdea90818deea0839b7a
           path: guard-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: avaargsh/agent-decision
+          ref: ad1bf24994bcf086e450c73d205a9c695bec0734
+          path: decision-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
@@ -187,7 +193,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           package="$RUNNER_TEMP/acp-execution-package"
           install="$RUNNER_TEMP/acp-execution-install"
-          python3 -B deploy/dev/package-execution-preview.py --runtime-source "$PWD/../runtime-source" --guard-source "$PWD/../guard-source" --output "$package"
+          python3 -B deploy/dev/package-execution-preview.py --runtime-source "$PWD/../runtime-source" --guard-source "$PWD/../guard-source" --decision-source "$PWD/../decision-source" --output "$package"
           mkdir -m 700 "$install"
           (cd "$package"; sha256sum --check --strict execution-install.tar.gz.sha256)
           tar --no-same-owner -xzf "$package/execution-install.tar.gz" -C "$install"
@@ -196,6 +202,8 @@ jobs:
           grep -Fxq "acp_tree=$(git rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
           grep -Fxq "guard_commit=$(git -C ../guard-source rev-parse HEAD)" "$install/BUILD-INFO.txt"
           grep -Fxq "guard_tree=$(git -C ../guard-source rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
+          grep -Fxq "decision_commit=$(git -C ../decision-source rev-parse HEAD)" "$install/BUILD-INFO.txt"
+          grep -Fxq "decision_tree=$(git -C ../decision-source rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
           test -x "$install/bin/guard-local-reference"
           test -x "$install/bin/guard-risk-authority"
           if "$install/bin/guard-local-reference"; then
@@ -373,19 +381,20 @@ jobs:
           # Exact regular-file allowlist, before extracting anything.
           python3 -I -B - <<'PYTHON'
           import tarfile
-          expected = [
+          expected = sorted([
               "BUILD-INFO.txt", "README.md", "SHA256SUMS",
               "bin/acp-devctl", "bin/acp-goal", "bin/acp-goal-api",
               "bin/acp-postfault-verify", "bin/guard-local-reference", "bin/guard-risk-authority",
+              "bin/acp-authority-api", "bin/runtime-decision-authority-api", "bin/runtime-guard-authority-api", "bin/agent-decision",
               "bin/operations", "bin/runtime-api", "bin/runtime-worker",
               "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
               "docs/examples/issue-goal.example.json",
-              "docs/guard/local-reference-install.md",
+              "docs/guard/local-reference-install.md", "docs/decision/postgres-runbook.md",
               "docs/implementation/G05-AGENTD-MTLS-CLIENT.md",
               "migrations/head-acceptance/0001_checkpoint_ledger.sql",
               "migrations/head-acceptance/0002_signed_envelope.sql",
               "migrations/head-acceptance/0003_operation_identity.sql",
-          ]
+          ])
           with tarfile.open("execution-install.tar.gz", "r:gz") as archive:
               members = archive.getmembers()
               if [member.name for member in members] != expected or not all(m.isfile() for m in members):

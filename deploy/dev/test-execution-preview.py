@@ -119,6 +119,7 @@ class PreviewContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             (state / "acp-password").write_text("disposable-owner")
+            (state / "bootstrap-password").write_text("disposable-bootstrap")
             instance = preview.Preview(state, state)
             with patch.object(preview, "run") as provision, patch.object(instance, "psql", return_value="t") as probe:
                 password = instance.goal_database_password()
@@ -136,6 +137,7 @@ class PreviewContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             (state / "acp-password").write_text("disposable-owner")
+            (state / "bootstrap-password").write_text("disposable-bootstrap")
             instance = preview.Preview(state, state)
             with patch.object(preview, "run", side_effect=RuntimeError("fixture failure")) as provision:
                 with self.assertRaisesRegex(RuntimeError, "fixture failure"):
@@ -143,6 +145,34 @@ class PreviewContracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "initialization incomplete"):
                     instance.goal_database_password()
                 provision.assert_called_once()
+
+    def test_review_profile_requires_exact_owner_dsn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            path = state / "profile.json"
+            body = {"schema_version": "acp.local-reviewer-profile.v1", "schema": "public",
+                    "database_url_file": str(state / "acp-owner-dsn")}
+            path.write_text(json.dumps(body))
+            path.chmod(0o600)
+            self.assertEqual(json.loads(preview.reviewer_profile_bytes(path, state)), body)
+            body["database_url_file"] = "/private/other-database"
+            path.write_text(json.dumps(body))
+            with self.assertRaisesRegex(RuntimeError, "owner DSN"):
+                preview.reviewer_profile_bytes(path, state)
+
+    def test_preview_ports_reused_and_reject_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            path = state / "ports.json"
+            ports = [15001, 15002, 15003, 15004, 15005]
+            path.write_text(json.dumps(ports))
+            path.chmod(0o600)
+            instance = preview.Preview(state, state)
+            self.assertEqual([instance.pg_port, instance.temporal_port, instance.runtime_port,
+                              instance.ops_port, instance.goal_port], ports)
+            path.write_text(json.dumps([15001] * 5))
+            with self.assertRaisesRegex(RuntimeError, "port state"):
+                preview.Preview(state, state)
 
     def fixture_install(self, root):
         for name in preview.INSTALL_FILES:

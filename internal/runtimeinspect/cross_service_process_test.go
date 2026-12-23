@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,6 +104,10 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		t.Fatal("two independent databases and pinned Runtime executable are required")
 	}
 	golden := os.Getenv("ACP_GOLDEN_PATH") == "1"
+	installedGolden := os.Getenv("ACP_INSTALLED_DEVCTL") != ""
+	if installedGolden && !golden {
+		t.Fatal("installed consumer requires Golden Path")
+	}
 	modelEndpoint := os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL")
 	issueDriver := "TestExternalIssueAdmissionTemporalRecovery"
 	if modelEndpoint != "" {
@@ -150,7 +155,24 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if err := runpg.Migrate(ctx, pool); err != nil {
+	migrationPool := pool
+	if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+		u, err := url.Parse(acpDSN)
+		if err != nil || u.Path != "/acp_dev" || u.Hostname() != "127.0.0.1" {
+			t.Fatal("installed ACP database rejected")
+		}
+		password, err := os.ReadFile(os.Getenv("ACP_INSTALLED_ACP_PASSWORD_FILE"))
+		if err != nil {
+			t.Fatal("installed ACP password unavailable")
+		}
+		u.User = url.UserPassword("acp_dev", strings.TrimSpace(string(password)))
+		migrationPool, err = pgxpool.New(ctx, u.String())
+		if err != nil {
+			t.Fatal("installed owner migration pool unavailable")
+		}
+		defer migrationPool.Close()
+	}
+	if err := runpg.Migrate(ctx, migrationPool); err != nil {
 		t.Fatal(err)
 	}
 	repo := runpg.New(pool)
@@ -222,15 +244,14 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 	var goalProcess *disposableGoalProcess
 	if issueGoal && !syntheticSource {
 		intent, input, goalProcess = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
-	} else if golden {
+	} else if golden && !installedGolden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
-	} else {
+	} else if !installedGolden {
 		created, inserted, err := repo.CreateWithInput(ctx, intent, event(1, 1, "agent.run-intent.created"), input)
 		if err != nil || !inserted || created.ID != intent.ID {
 			t.Fatalf("ACP Create: inserted=%v %+v %v", inserted, created, err)
 		}
 	}
-	assertACPOutbox(intent.TenantID, intent.ID, "1:agent.run-intent.created")
 
 	roots, serverCert, acpCert := testSPIFFECertificates(t)
 	dir := t.TempDir()
@@ -273,6 +294,10 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 	addr := listener.Addr().String()
 	_ = listener.Close()
 	origin := "https://" + addr
+	if installedGolden {
+		intent = admitInstalledGolden(t, ctx, pool, repo, intent, input, origin, caFile, acpCertFile, acpKeyFile)
+	}
+	assertACPOutbox(intent.TenantID, intent.ID, "1:agent.run-intent.created")
 	inspector, err := NewClient(origin, "spiffe://example.org/runtime", roots, acpCert)
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +315,19 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 	}
 	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil}, Timeout: 10 * time.Second}
 	defer httpClient.CloseIdleConnections()
+	runtimeProcessDSN := runtimeDSN
+	if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+		u, err := url.Parse(runtimeDSN)
+		if err != nil || u.Path != "/runtime_dev" || u.Hostname() != "127.0.0.1" {
+			t.Fatal("installed Runtime database rejected")
+		}
+		password, err := os.ReadFile(os.Getenv("ACP_INSTALLED_RUNTIME_PASSWORD_FILE"))
+		if err != nil {
+			t.Fatal("installed Runtime password unavailable")
+		}
+		u.User = url.UserPassword("runtime_dev", strings.TrimSpace(string(password)))
+		runtimeProcessDSN = u.String()
+	}
 	start := func() *exec.Cmd {
 		cmd := exec.Command(binary)
 		log, err := os.OpenFile(filepath.Join(dir, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -298,7 +336,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		}
 		cmd.Stdout, cmd.Stderr = log, log
 		cmd.Env = append(goldenPathChildEnvironment(),
-			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_DATABASE_URL="+runtimeProcessDSN,
 			"RUNTIME_TLS_CERT="+certFile,
 			"RUNTIME_TLS_KEY="+keyFile,
 			"RUNTIME_CLIENT_CA="+caFile,
@@ -347,7 +385,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 		safetyOrigin = "https://" + safetyAddress
 		safety := exec.Command(binary)
 		safety.Env = append(goldenPathChildEnvironment(),
-			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_DATABASE_URL="+runtimeProcessDSN,
 			"RUNTIME_TLS_CERT="+safetyServerCertFile,
 			"RUNTIME_TLS_KEY="+safetyServerKeyFile,
 			"RUNTIME_CLIENT_CA="+guardSafetyCAFile,
@@ -970,7 +1008,35 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixed
 				}()
 			}
 		}
-		out, runErr := temporal.CombinedOutput()
+		var out []byte
+		var runErr error
+		if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+			if !composed || os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" {
+				t.Fatal("installed consumer requires composed known read Golden Path")
+			}
+			statusDir := t.TempDir()
+			temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_INSTALLED_STATUS_DIR="+statusDir)
+			var logs bytes.Buffer
+			temporal.Stdout, temporal.Stderr = &logs, &logs
+			if e := temporal.Start(); e != nil {
+				t.Fatal(e)
+			}
+			done := make(chan error, 1)
+			go func() { done <- temporal.Wait() }()
+			waited := false
+			defer func() {
+				if !waited {
+					_ = temporal.Process.Kill()
+					<-done
+				}
+			}()
+			verifyInstalledGoldenStatus(t, ctx, pool, runtimePool, accepted, statusDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile)
+			runErr = <-done
+			waited = true
+			out = logs.Bytes()
+		} else {
+			out, runErr = temporal.CombinedOutput()
+		}
 		if formalReviewerDone != nil {
 			select {
 			case err := <-formalReviewerDone:

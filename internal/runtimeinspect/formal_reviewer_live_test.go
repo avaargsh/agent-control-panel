@@ -175,7 +175,20 @@ func prepareFormalReviewerController(t *testing.T, pool *pgxpool.Pool, dsn strin
 	}
 	writerURL.User = url.UserPassword(f.writer, password)
 	f.dsnFile = write("writer-dsn", []byte(writerURL.String()))
-	ownerDSN := write("owner-dsn", []byte(dsn))
+	ownerSource := dsn
+	if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+		ownerURL, err := url.Parse(dsn)
+		if err != nil || ownerURL.Path != "/acp_dev" || ownerURL.Hostname() != "127.0.0.1" {
+			t.Fatal("installed owner DSN rejected")
+		}
+		password, err := os.ReadFile(os.Getenv("ACP_INSTALLED_ACP_PASSWORD_FILE"))
+		if err != nil {
+			t.Fatal("installed owner password unavailable")
+		}
+		ownerURL.User = url.UserPassword("acp_dev", strings.TrimSpace(string(password)))
+		ownerSource = ownerURL.String()
+	}
+	ownerDSN := write("owner-dsn", []byte(ownerSource))
 	bindings := []runpg.ReviewerTenantPolicyBinding{}
 	for _, b := range []struct {
 		name           string

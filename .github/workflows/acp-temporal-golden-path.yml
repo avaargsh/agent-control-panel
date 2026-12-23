@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-runtime
-          ref: 348c80fc809af63bdf2cfdfff60467eb9f5c7cdf
+          ref: 495375a171a597216db12eeff3cf2b7cefaf4976
           path: runtime-api
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -79,7 +79,7 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C runtime-api rev-parse HEAD)" = '348c80fc809af63bdf2cfdfff60467eb9f5c7cdf'
+          test "$(git -C runtime-api rev-parse HEAD)" = '495375a171a597216db12eeff3cf2b7cefaf4976'
           test "$(git -C decision rev-parse HEAD)" = 'ad1bf24994bcf086e450c73d205a9c695bec0734'
           test "$(git -C guard rev-parse HEAD)" = 'b8c5772e4c9d21308e15fdea90818deea0839b7a'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
@@ -102,9 +102,11 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE TEMPORARY ON DATABASE decision_source_golden FROM PUBLIC'
           # Guard alone owns the bootstrap session and its disposable bound ledger.
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE guard_ci'
-      - name: Compile actual ACP authority API
+      - name: Compile actual ACP authority API and local operator CLI
         working-directory: acp
-        run: go build -trimpath -o "$RUNNER_TEMP/acp-authority-api" ./cmd/acp-authority-api
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/acp-authority-api" ./cmd/acp-authority-api
+          go build -trimpath -o "$RUNNER_TEMP/acp-devctl" ./cmd/acp-devctl
       - name: Compile actual authenticated Runtime API
         working-directory: runtime-api
         run: go build -trimpath -o "$RUNNER_TEMP/acp-runtime-api" ./cmd/acp-api
@@ -190,6 +192,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GUARD_EXTERNAL_KNOWN_READ" == 1 ]]; then
+            umask 077
+            export ACP_INSTALLED_DEVCTL="$RUNNER_TEMP/acp-devctl"
+            export ACP_INSTALLED_RUNTIME_API="$RUNNER_TEMP/acp-runtime-api"
+            export ACP_INSTALLED_ACP_PASSWORD_FILE="$RUNNER_TEMP/acp-owner-password"
+            export ACP_INSTALLED_RUNTIME_PASSWORD_FILE="$RUNNER_TEMP/runtime-owner-password"
+            openssl rand -hex 32 > "$ACP_INSTALLED_ACP_PASSWORD_FILE"
+            openssl rand -hex 32 > "$ACP_INSTALLED_RUNTIME_PASSWORD_FILE"
+            acp_pw=$(cat "$ACP_INSTALLED_ACP_PASSWORD_FILE")
+            rt_pw=$(cat "$ACP_INSTALLED_RUNTIME_PASSWORD_FILE")
+            PGPASSWORD=acp-test-only psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -v acp_pw="$acp_pw" -v rt_pw="$rt_pw" <<'SQL'
+          CREATE ROLE acp_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'acp_pw';
+          CREATE ROLE runtime_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'rt_pw';
+          CREATE DATABASE acp_dev OWNER acp_dev;
+          REVOKE TEMP ON DATABASE acp_dev FROM PUBLIC;
+          CREATE DATABASE runtime_dev OWNER runtime_dev;
+          SQL
+            export ACP_DATABASE_URL=postgres://postgres:acp-test-only@127.0.0.1:5432/acp_dev?sslmode=disable
+            export PGTEST_DSN="$ACP_DATABASE_URL"
+            export ACP_RUNTIME_DATABASE_URL=postgres://postgres:acp-test-only@127.0.0.1:5432/runtime_dev?sslmode=disable
+            ACP_DEV_PG_ADDRESS=127.0.0.1:5432 ACP_DEV_PG_PASSWORD_FILE="$ACP_INSTALLED_ACP_PASSWORD_FILE" "$ACP_INSTALLED_DEVCTL" migrate
+          fi
           "$RUNNER_TEMP/live-guard-client" -test.v -test.count=1 -test.timeout=15m \
             -test.run '^TestExternalLiveBoundAdmissionController$' | tee "$RUNNER_TEMP/acp-bound-guard.log"
           grep -Fq -- '--- PASS: TestExternalLiveBoundAdmissionController ' "$RUNNER_TEMP/acp-bound-guard.log"
@@ -204,6 +228,8 @@ jobs:
             grep -Fq 'GUARD_KNOWN_READ_RESULT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'RUNTIME_KNOWN_READ_WORKFLOW_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'GUARD_KNOWN_READ_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'ACP_INSTALLED_GOLDEN_ADMISSION_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
+            grep -Fq 'ACP_INSTALLED_GOLDEN_RESULT_PASS' "$RUNNER_TEMP/acp-bound-guard.log"
           else
             grep -Fq 'GUARD_SAME_RUN_METRICS_READ_RECONCILED' "$RUNNER_TEMP/acp-bound-guard.log"
             grep -Fq 'GUARD_METRICS_DURABLE_COUNTS_PASS' "$RUNNER_TEMP/acp-bound-guard.log"

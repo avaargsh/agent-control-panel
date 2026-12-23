@@ -52,6 +52,11 @@ if [[ "$mode" == local-acceptance || "$mode" == local-reference-sre ]]; then
   issuer_host=https://127.0.0.1:8443
 fi
 if [[ "$mode" == local-reference-sre ]]; then ACP_REAL_START_FIXTURE=1; fi
+if [[ "$mode" == golden-path && -n "${ACP_INSTALLED_DEVCTL:-}" ]]; then
+  ACP_REAL_DISPATCH_FIXTURE=1
+  ACP_REAL_START_FIXTURE=1
+  issuer_host=https://127.0.0.1:8443
+fi
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   echo "::add-mask::$ACP_REAL_IDP_SECRET"
   echo "::add-mask::$ACP_REAL_RUNNER_SECRET"
