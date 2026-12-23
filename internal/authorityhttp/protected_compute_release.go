@@ -8,27 +8,27 @@ import (
 // The candidate is deliberately not accepted by the SRE Publisher or mounted
 // on a listener. An original admission and current catalog read are required
 // before an observation can be used by a future Guard adapter.
-const protectedComputeReleaseSchema = "acp.protected-compute-release.candidate.v1"
+const protectedComputeReleaseSchema = "acp.protected-compute-release.candidate.v2"
 
 var ErrProtectedComputeDenied = errors.New("ACP protected compute candidate denied")
 
 type protectedComputeRelease struct {
-	SchemaVersion    string             `json:"schema_version"`
-	TenantID         string             `json:"tenant_id"`
-	ProjectID        string             `json:"project_id"`
-	AgentID          string             `json:"agent_id"`
-	AgentReleaseID   string             `json:"agent_release_id"`
-	PolicyRevision   string             `json:"policy_revision"`
-	IssuedAt         time.Time          `json:"issued_at"`
-	ExpiresAt        time.Time          `json:"expires_at"`
-	ApprovalRequired bool               `json:"approval_required"`
-	Capability       CapabilityContract `json:"capability"`
-	ToolBinding      ReleaseToolBinding `json:"tool_binding"`
+	SchemaVersion    string               `json:"schema_version"`
+	TenantID         string               `json:"tenant_id"`
+	ProjectID        string               `json:"project_id"`
+	AgentID          string               `json:"agent_id"`
+	AgentReleaseID   string               `json:"agent_release_id"`
+	PolicyRevision   string               `json:"policy_revision"`
+	IssuedAt         time.Time            `json:"issued_at"`
+	ExpiresAt        time.Time            `json:"expires_at"`
+	ApprovalRequired bool                 `json:"approval_required"`
+	Capabilities     []CapabilityContract `json:"capabilities"`
+	ToolBindings     []ReleaseToolBinding `json:"tool_bindings"`
 }
 
 type protectedComputeAdmissionIntent struct {
-	Objective     string `json:"objective"`
-	OperationKind string `json:"operation_kind"`
+	Objective      string   `json:"objective"`
+	OperationKinds []string `json:"operation_kinds"`
 }
 
 type protectedComputeSelector struct {
@@ -89,16 +89,25 @@ func verifyProtectedComputeCandidate(a Snapshot, originalInput, raw []byte, q pr
 	if !decodeProtectedJSON(originalInput, 16384, &intent) || intent.Objective != "protected_compute" {
 		return deny()
 	}
-	switch intent.OperationKind {
-	case "CREATE":
-		if q.CapabilityID != "compute.workload.create" {
+	// Each explicitly admitted operation is independently constrained by the
+	// immutable release. A lifecycle may request CREATE and DELETE on the
+	// same Run, but neither observation authorizes an effect or substitutes
+	// for a separate operation-specific Decision, approval and Permit.
+	if len(intent.OperationKinds) == 0 || len(intent.OperationKinds) > 2 {
+		return deny()
+	}
+	requested := make(map[string]bool, len(intent.OperationKinds))
+	for i, kind := range intent.OperationKinds {
+		if i > 0 && intent.OperationKinds[i-1] >= kind {
 			return deny()
 		}
-	case "DELETE":
-		if q.CapabilityID != "compute.workload.delete" {
+		id := protectedComputeCapabilityID(kind)
+		if id == "" {
 			return deny()
 		}
-	default:
+		requested[id] = true
+	}
+	if !requested[q.CapabilityID] {
 		return deny()
 	}
 	var release protectedComputeRelease
@@ -112,25 +121,43 @@ func verifyProtectedComputeCandidate(a Snapshot, originalInput, raw []byte, q pr
 		release.ExpiresAt.Sub(release.IssuedAt) > protectedWorkspaceMaxLifetime {
 		return deny()
 	}
-	c := release.Capability
-	if c.ID != q.CapabilityID || c.Version != q.Version || c.EffectClass != "protected_write" ||
-		c.Idempotency != "guard_permit_once" || !c.TenantScoped ||
-		len(c.InputSchema) > 16384 || len(c.OutputSchema) > 16384 ||
-		!canonicalObject(c.InputSchema) || !canonicalObject(c.OutputSchema) {
+	if len(release.Capabilities) == 0 || len(release.Capabilities) > 2 {
 		return deny()
 	}
-	// Reuse the existing immutable tuple validation/digest calculation. This
-	// temporary pair is not a v2 signed SRE publication or an authorization.
+	// Reuse the release tuple cardinality/order/digest validation; no SRE
+	// publication, new capability registry or grant is issued.
 	pair := ReleaseConfig{
 		SchemaVersion: "acp.release-publication.v2",
-		Capabilities:  []CapabilityContract{c},
-		ToolBindings:  []ReleaseToolBinding{release.ToolBinding},
+		Capabilities:  release.Capabilities,
+		ToolBindings:  release.ToolBindings,
 	}
-	digest, audience, err := releaseToolBinding(pair, c.ID, c.Version)
+	if !validReleaseToolBindings(pair) {
+		return deny()
+	}
+	var selected *CapabilityContract
+	for i := range release.Capabilities {
+		c := &release.Capabilities[i]
+		if (c.ID != protectedComputeCapabilityID("CREATE") && c.ID != protectedComputeCapabilityID("DELETE")) ||
+			c.Version != "1.0.0" || c.EffectClass != "protected_write" ||
+			c.Idempotency != "guard_permit_once" || !c.TenantScoped ||
+			len(c.InputSchema) > 16384 || len(c.OutputSchema) > 16384 ||
+			!canonicalObject(c.InputSchema) || !canonicalObject(c.OutputSchema) ||
+			release.ToolBindings[i].Audience != "compute-control-panel" {
+			return deny()
+		}
+		delete(requested, c.ID)
+		if c.ID == q.CapabilityID && c.Version == q.Version {
+			selected = c
+		}
+	}
+	if len(requested) != 0 || selected == nil {
+		return deny()
+	}
+	digest, audience, err := releaseToolBinding(pair, selected.ID, selected.Version)
 	if err != nil || digest != q.ToolBindingDigest || audience != q.Audience {
 		return deny()
 	}
-	ref, err := capabilityReference(c)
+	ref, err := capabilityReference(*selected)
 	if err != nil {
 		return deny()
 	}
@@ -138,4 +165,15 @@ func verifyProtectedComputeCandidate(a Snapshot, originalInput, raw []byte, q pr
 		Authority: a, Selector: q, ContractSHA256: ref.ContractSHA256,
 		ReleaseValidUntil: release.ExpiresAt,
 	}, nil
+}
+
+func protectedComputeCapabilityID(kind string) string {
+	switch kind {
+	case "CREATE":
+		return "compute.workload.create"
+	case "DELETE":
+		return "compute.workload.delete"
+	default:
+		return ""
+	}
 }

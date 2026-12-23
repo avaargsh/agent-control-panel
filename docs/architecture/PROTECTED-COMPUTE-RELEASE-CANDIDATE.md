@@ -8,13 +8,15 @@ digest mapping, and original Run admission Snapshot. The candidate is an
 isolated protected mutation profile, not an extension of the read-only SRE
 publisher or its three-capability allowlist.
 
-The proposed single-operation release schema is
-`acp.protected-compute-release.candidate.v1`. It requires tenant/project,
+The proposed bounded lifecycle release schema is
+`acp.protected-compute-release.candidate.v2`. It requires tenant/project,
 agent/release, policy revision, validity (at most 15 minutes), mandatory approval,
-one capability `compute.workload.create` or `compute.workload.delete` version
-1.0.0, protected_write, guard_permit_once, tenant scope and an immutable tool
-tuple with audience compute-control-panel. The original admitted input must
-declare objective protected_compute and the same CREATE/DELETE kind. This
+one or both of `compute.workload.create` and `compute.workload.delete` version
+1.0.0, protected_write, guard_permit_once, tenant scope and a distinct immutable tool
+tuple for each capability with audience compute-control-panel. The original admitted input must
+declare objective protected_compute and a nonempty, unique, ordered operation_kinds array
+(CREATE, DELETE, or both). Every requested operation must exist in the release; a selected operation
+must be declared by the original input. Each gets its own Decision, approval and Permit. This
 does not authorize any particular resource request: Guard and CCP still need
 to compare the independently resolved exact normalized intent digest and
 correlation. Only the direct Runtime owner `agent-runtime/run/<RunID>` is in
