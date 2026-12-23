@@ -291,3 +291,110 @@ access. The test does not request SQL or authorize publication, and does not
 prove sandbox confinement. It is a provider adapter contract gate, not
 same-Run authorized MCP acceptance, Gateway HTTP integration or Runtime
 dispatch.
+
+### Operator-launched local SRE read-only MCP observation
+
+This optional **local development** adapter exposes the existing SRE Agent
+`investigate-alert` and `verify-alert-evidence` commands as one stdio MCP tool,
+`sre_alert_observation`. The only tool arguments are `{}`. It does not create a
+new collector, model, runtime, money-spending API or remotely listening service.
+The local operator supplies the existing trusted SRE CLI binary, the Alertmanager
+notification and canonical plan, their SHA-256 pins, a fixed Kubernetes
+namespace/Deployment, a fixed PromQL, read-only ServiceAccount token file,
+CA file and numeric loopback endpoints. The Kubernetes endpoint must be HTTPS;
+the Prometheus endpoint is an isolated loopback HTTP(S) endpoint.
+
+The subprocess does not inherit the model's environment, proxy or credentials.
+The adapter captures the pinned alert/plan bytes and reserves a private,
+create-only output attempt before making any source request. The existing
+collector reads Kubernetes and Prometheus, then a separate invocation of the
+existing evidence verifier must confirm exact structural linkage. The bundle is
+stored in an operator-owned directory (mode 0700), in a file with mode 0600.
+The MCP response only contains evidence digests and a structural review status,
+never raw alert contents, metric samples, Kubernetes payloads, token or path.
+
+Example MCP server configuration (adapt the paths and **independently review**
+the endpoint, scope, query, binary and input pins; no default activation):
+
+```json
+{
+  "command": "/absolute/venv/bin/python",
+  "args": [
+    "/absolute/agent-control-panel/experiments/agentgateway-standalone/sre_observation_mcp.py",
+    "--binary", "/absolute/sre-agent",
+    "--alert-file", "/absolute/private/alert.json",
+    "--alert-sha256", "<64 lowercase hex digits>",
+    "--plan", "/absolute/private/plan.json",
+    "--plan-sha256", "<64 lowercase hex digits>",
+    "--cluster", "golden-aiops",
+    "--namespace", "golden-demo",
+    "--deployment", "checkout-api",
+    "--kube-api", "https://127.0.0.1:6443",
+    "--prometheus", "http://127.0.0.1:9090",
+    "--kube-token-file", "/absolute/private/reader.token",
+    "--ca-file", "/absolute/private/ca.pem",
+    "--query", "max(checkout_request_latency_seconds)",
+    "--output", "/absolute/private/evidence.json"
+  ]
+}
+```
+
+Use the documented `mcp==1.29.0` environment. A trusted operator's MCP client
+can initialize, list the tool and call it once with an empty object. If the
+response is lost, **do not remove the attempt marker or repeat the source
+request**. Independently inspect the existing private bundle, if any, using
+the existing SRE CLI `verify-alert-evidence` with the original pinned alert,
+plan, target and expected query. A marker without a bundle means the local
+attempt is unresolved; a fresh explicitly authorized observation must use a
+new output path. The marker is a local filesystem reservation, not a
+distributed exactly-once guarantee or a durable ACP Run ledger.
+
+Do not expose this tool to an untrusted model or remote client. It is not an
+EngageGuard Permit endpoint, does not bind the local operator to a current
+ACP Run/Attempt/Turn, and does not implement production egress or result
+publication. The source token provides genuine Kubernetes RBAC, but
+`STRUCTURALLY_LINKED` is not a source-origin attestation, policy approval,
+root-cause proof or recovery verification. It does not claim that access to
+both Kubernetes and Prometheus is implied by an ACP `sre.metrics.read` grant.
+
+#### Reproducible native-source acceptance
+
+Use a clean SRE Agent checkout at
+`88f8b062210f7aa720dcbe7f367449bce7a33aeb`, build its existing
+`./cmd/sre-agent` using Go 1.27.5, and supply verified official native
+Linux amd64 executables. Local acceptance used:
+
+* [controller-tools envtest v1.36.2](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.36.2):
+  archive SHA-256 `5e99f4eef3d6f9d4dd063730299f708c98da8801f2f14d8fc762cb354f30c332`,
+  Kubernetes 1.36.2 and etcd 3.6.8.
+* [Prometheus v3.17.0](https://github.com/prometheus/prometheus/releases/tag/v3.17.0):
+  Linux amd64 archive SHA-256 `9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427`.
+
+Run without Python optimization on a disposable Linux host with OpenSSL and
+loopback networking, from the ACP checkout. The work directory must not exist.
+
+```sh
+python -B -m unittest discover -s experiments/agentgateway-standalone \
+  -p test_sre_observation_mcp.py -v
+python -B experiments/agentgateway-standalone/sre_observation_live.py \
+  --work-dir /absolute/new-private-lab \
+  --sre-agent-bin /absolute/sre-agent \
+  --kube-apiserver /absolute/kube-apiserver \
+  --etcd /absolute/etcd \
+  --prometheus-bin /absolute/prometheus
+```
+
+The live test starts genuine Kubernetes API/etcd and Prometheus processes, creates
+only disposable synthetic Deployment and Pod state (no kubelet or controller
+execution), uses a real TokenRequest and RBAC grants, serves a synthetic metric
+for actual Prometheus scraping and queries, and calls the stdio MCP tool with
+the official SDK. It independently checks two observations against the
+provisioned state, rejects a caller-selected query, and uses the Kubernetes
+audit log to prove exactly one Deployment GET and one Pod LIST per successful
+attempt. Revoking the reader RoleBinding must deny the actual API read with no
+bundle; after restoring the RBAC grant, another process must refuse the reserved
+output with zero API calls. A new explicit output then succeeds. The lab
+directory contains disposable credentials and data, so keep it private and
+remove it after collecting non-secret evidence. It is not a production
+diagnostic, actual Pod execution, complete same-Run ACP/Runtime/Guard
+authorization, or full business delivery.
