@@ -27,6 +27,7 @@ func TestDevelopmentLifecycleReader(t *testing.T) {
 	scope := InspectRequest{TenantID: intent.TenantID, RunIntentID: intent.ID, RequestDigest: intent.RequestDigest}
 	good := fmt.Sprintf(`{"status":"FOUND","tenant_id":%q,"run_intent_id":%q,"request_digest":%q,"run_id":%q,"workflow_id":%q,"created":false,"run_status":"RUNNING"}`,
 		intent.TenantID, intent.ID, intent.RequestDigest, intent.RunID, intent.WorkflowID)
+	known := strings.TrimSuffix(strings.Replace(good, "RUNNING", "SUCCEEDED", 1), "}") + `,"known_read_result":{"operation_id":"11111111-2222-4333-8444-555555555555","attempt_id":"11111111-2222-4333-8444-555555555556","evidence_digest":"` + strings.Repeat("a", 64) + `","value":"0.075","observed_at":"2026-12-23T12:00:00Z"}}`
 	for _, tc := range []struct {
 		name, body string
 		want       string
@@ -35,6 +36,11 @@ func TestDevelopmentLifecycleReader(t *testing.T) {
 		{"queued", strings.Replace(good, "RUNNING", "QUEUED", 1), "QUEUED", nil},
 		{"running", good, "RUNNING", nil},
 		{"succeeded", strings.Replace(good, "RUNNING", "SUCCEEDED", 1), "SUCCEEDED", nil},
+		{"known success", known, "SUCCEEDED", nil},
+		{"known result before success", strings.Replace(known, "SUCCEEDED", "RUNNING", 1), "", ErrInvalidResponse},
+		{"malformed known value", strings.Replace(known, "0.075", "NaN", 1), "", ErrInvalidResponse},
+		{"duplicate result digest", strings.Replace(known, `"value":`, `"evidence_digest":"x","value":`, 1), "", ErrInvalidResponse},
+
 		{"failed", strings.Replace(good, "RUNNING", "FAILED", 1), "FAILED", nil},
 		{"cancelled", strings.Replace(good, "RUNNING", "CANCELLED", 1), "CANCELLED", nil},
 		{"unknown status", strings.Replace(good, "RUNNING", "UNKNOWN", 1), "", ErrInvalidResponse},
@@ -77,6 +83,9 @@ func TestDevelopmentLifecycleReader(t *testing.T) {
 			}
 			if tc.wantErr == nil && (got.Status != Found || got.RunID != intent.RunID || got.WorkflowID != intent.WorkflowID) {
 				t.Fatalf("lifecycle observation changed accepted identity: %+v", got)
+			}
+			if tc.name == "known success" && (got.KnownReadResult == nil || got.KnownReadResult.Value != "0.075") {
+				t.Fatal("known result unavailable")
 			}
 			if tc.wantErr != nil && got != (LifecycleInspection{}) {
 				t.Fatalf("partial evidence on failure: %+v", got)

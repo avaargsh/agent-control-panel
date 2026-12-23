@@ -239,16 +239,17 @@ func runAcceptance(args []string, getenv func(string) string, out io.Writer) err
 			runtimeinspect.SREOperation(args[0]), fmt.Sprintf("acp-devctl-%x", owner[:]), 45*time.Second)
 		if result.Intent.ID != "" {
 			response := struct {
-				Schema        string                   `json:"schema"`
-				RunIntentID   string                   `json:"run_intent_id"`
-				RequestDigest string                   `json:"request_digest"`
-				Status        string                   `json:"status"`
-				RunID         string                   `json:"run_id,omitempty"`
-				WorkflowID    string                   `json:"workflow_id,omitempty"`
-				ExecutionID   string                   `json:"execution_id,omitempty"`
-				RunStatus     runtimeinspect.RunStatus `json:"run_status,omitempty"`
+				Schema          string                          `json:"schema"`
+				RunIntentID     string                          `json:"run_intent_id"`
+				RequestDigest   string                          `json:"request_digest"`
+				Status          string                          `json:"status"`
+				RunID           string                          `json:"run_id,omitempty"`
+				WorkflowID      string                          `json:"workflow_id,omitempty"`
+				ExecutionID     string                          `json:"execution_id,omitempty"`
+				RunStatus       runtimeinspect.RunStatus        `json:"run_status,omitempty"`
+				KnownReadResult *runtimeinspect.KnownReadResult `json:"known_read_result,omitempty"`
 			}{"acp.dev.sre-reference/v1", result.Intent.ID, result.Intent.RequestDigest, string(result.Intent.Status),
-				result.Intent.RunID, result.Intent.WorkflowID, result.ExecutionID, result.RunStatus}
+				result.Intent.RunID, result.Intent.WorkflowID, result.ExecutionID, result.RunStatus, result.KnownReadResult}
 			if json.NewEncoder(out).Encode(response) != nil {
 				return errors.New("could not write authorized SRE receipt")
 			}

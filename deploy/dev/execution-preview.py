@@ -22,8 +22,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "54ebfde3220bc7f1fbfe009e49dd592104bf6598"
-RUNTIME_SCHEMA_VERSION = 24
+RUNTIME_SHA = "348c80fc809af63bdf2cfdfff60467eb9f5c7cdf"
+RUNTIME_SCHEMA_VERSION = 25
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"
 REFERENCE_SERVER_IDENTITY = "spiffe://acp-preview.local/runtime"
@@ -58,7 +58,7 @@ def file_sha256(path):
 
 
 def verify_runtime_ledger(raw):
-    """The exact pinned candidate must have every migration through v24."""
+    """The exact pinned candidate must have every migration through v25."""
     try:
         versions = [json.loads(line)["version"] for line in raw.splitlines()]
     except (ValueError, KeyError, TypeError) as exc:
