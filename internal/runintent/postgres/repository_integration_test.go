@@ -287,36 +287,39 @@ func TestConcurrentIdempotencyClaimsCreateOneRecordAndEvent(t *testing.T) {
 	}
 }
 
-func TestPrimaryKeyCollisionCannotBecomeScopedReplay(t *testing.T) {
+func TestRunIntentPrimaryKeyCollisionFailsClosed(t *testing.T) {
 	repository, pool := testRepository(t)
 	ctx := context.Background()
-	intent := testIntent(4100)
-	if _, inserted, err := repository.Create(ctx, intent, testEvent(intent, 1, 4101, eventCreated)); err != nil || !inserted {
-		t.Fatalf("create: inserted=%v err=%v", inserted, err)
+	original := testIntent(9550)
+	persisted, inserted, err := repository.Create(ctx, original, testEvent(original, 1, 9551, eventCreated))
+	if err != nil || !inserted {
+		t.Fatalf("original create: inserted=%v err=%v", inserted, err)
 	}
 	for _, tc := range []struct {
 		name   string
 		change func(*runintent.Intent)
 	}{
-		{"different key", func(i *runintent.Intent) { i.IdempotencyKey = "other-key" }},
-		{"different principal", func(i *runintent.Intent) { i.PrincipalID = "other-principal" }},
-		{"different tenant", func(i *runintent.Intent) { i.TenantID = "other-tenant" }},
+		{"different key", func(i *runintent.Intent) { i.IdempotencyKey = "different-key" }},
+		{"different principal", func(i *runintent.Intent) { i.PrincipalID = "another-principal" }},
+		{"different tenant", func(i *runintent.Intent) { i.TenantID = "another-tenant" }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			candidate := intent
-			tc.change(&candidate)
-			if err := candidate.Validate(); err != nil {
-				t.Fatalf("invalid collision fixture: %v", err)
-			}
-			got, inserted, err := repository.Create(ctx, candidate, testEvent(candidate, 1, 4102, eventCreated))
-			if err == nil || inserted || got.ID != "" {
-				t.Fatalf("foreign identity collision was exposed or accepted: inserted=%v err=%v", inserted, err)
-			}
-		})
+		conflict := original
+		tc.change(&conflict)
+		if err := conflict.Validate(); err != nil {
+			t.Fatalf("invalid %s fixture: %v", tc.name, err)
+		}
+		got, inserted, err := repository.Create(ctx, conflict, testEvent(conflict, 1, 9552, eventCreated))
+		if !errors.Is(err, ErrIdempotencyConflict) || inserted || got.ID != "" {
+			t.Fatalf("collision disclosed identity or wrong result: inserted=%v err=%v", inserted, err)
+		}
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM run_intents").Scan(&rows); err != nil || rows != 1 || countOutbox(t, pool, intent.ID) != 1 {
-		t.Fatalf("identity collision changed persistence: rows=%d error=%v", rows, err)
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM run_intents").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("collision changed persisted row count: %d err=%v", rows, err)
+	}
+	again, inserted, err := repository.Create(ctx, original, testEvent(original, 1, 9553, eventCreated))
+	if err != nil || inserted || again.ID != persisted.ID || countOutbox(t, pool, original.ID) != 1 {
+		t.Fatalf("original replay: inserted=%v err=%v", inserted, err)
 	}
 }
 

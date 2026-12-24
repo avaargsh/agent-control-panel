@@ -148,6 +148,10 @@ func pids() {
 }
 
 func memory() {
+	// This isolated canary can hit its small cgroup limit almost immediately.
+	// Give the container manager a bounded startup observation interval before
+	// pressure. The host must still observe an actual daemon OOM and exit 137.
+	time.Sleep(time.Second)
 	fmt.Println("OCI_MEMORY_PRESSURE_BEGIN")
 	// At most 128 MiB, allocated and physically dirtied in 4 MiB increments.
 	// This PID 1 must be killed by the 64 MiB cgroup, not exit normally.
