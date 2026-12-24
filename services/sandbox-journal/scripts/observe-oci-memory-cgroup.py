@@ -1,4 +1,5 @@
 """Best-effort read-only host cgroup v2 evidence; never an OCI verdict."""
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ PROC = Path("/proc")
 KEYS = (b"max", b"oom", b"oom_kill")
 LIMIT = 4096
 UNAVAILABLE = "OCI_MEMORY_CGROUP unavailable history_may_be_incomplete=1"
+KERNEL_UNAVAILABLE = "OCI_MEMORY_KERNEL unavailable_or_no_match history_may_be_incomplete=1"
+CONTAINER_NAME = r"acp-sandbox-oci-memory-[a-z0-9]{1,40}"
 
 
 def parse_events(raw):
@@ -110,7 +113,7 @@ def find_events(container, deadline):
 
 
 def observe(container):
-    if not re.fullmatch(r"acp-sandbox-oci-memory-[a-z0-9]{1,40}", container):
+    if not re.fullmatch(CONTAINER_NAME, container):
         return UNAVAILABLE
     found = find_events(container, time.monotonic() + 8)
     if found is None:
@@ -150,6 +153,110 @@ def observe(container):
             "history_may_be_incomplete=1")
 
 
+def unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+
+def exact_leaf(path, cid):
+    if not isinstance(path, str) or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", path):
+        return False
+    components = path[1:].split("/")
+    return (all(p not in ("", ".", "..") for p in components)
+            and components[-1] in (cid, f"docker-{cid}.scope"))
+
+
+def classify_kernel_record(message, cid):
+    """Classify only a kernel selection record naming this exact victim leaf."""
+    if not isinstance(message, str) or not message.startswith("oom-kill:constraint="):
+        return "unclassified"
+    fields = {}
+    flags = set()
+    for part in message.removeprefix("oom-kill:").split(","):
+        key, sep, value = part.partition("=")
+        if key in fields or key in flags:
+            return "unclassified"
+        if sep:
+            fields[key] = value
+        else:
+            flags.add(key)
+    task = fields.get("task_memcg")
+    if not exact_leaf(task, cid):
+        return "unclassified"
+    limit = fields.get("oom_memcg")
+    if fields.get("constraint") == "CONSTRAINT_MEMCG":
+        if exact_leaf(limit, cid) and limit == task:
+            return "leaf_memcg"
+        if (isinstance(limit, str) and re.fullmatch(r"/[a-zA-Z0-9_./-]+", limit)
+                and all(p not in ("", ".", "..") for p in limit[1:].split("/"))
+                and task.startswith(limit + "/")):
+            return "ancestor_memcg"
+    if "global_oom" in flags and fields.get("constraint") in (
+            "CONSTRAINT_NONE", "CONSTRAINT_CPUSET", "CONSTRAINT_MEMORY_POLICY"):
+        if limit is None or limit == "(null)":
+            return "global_oom"
+    return "unclassified"
+
+
+def kernel_summary(raw, cid, start, end):
+    if not raw or len(raw) > 65536:
+        return KERNEL_UNAVAILABLE
+    lines = raw.splitlines()
+    if len(lines) > 32:
+        return KERNEL_UNAVAILABLE
+    counts = dict.fromkeys(("leaf_memcg", "ancestor_memcg", "global_oom", "unclassified"), 0)
+    try:
+        for line in lines:
+            entry = json.loads(line, object_pairs_hook=unique_pairs)
+            stamp = entry.get("__REALTIME_TIMESTAMP")
+            if (not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{1,20}", stamp)
+                    or not start * 10**6 <= int(stamp) < end * 10**6
+                    or entry.get("_TRANSPORT") != "kernel"):
+                return KERNEL_UNAVAILABLE
+            message = entry.get("MESSAGE")
+            if not isinstance(message, str) or cid not in message:
+                return KERNEL_UNAVAILABLE
+            counts[classify_kernel_record(message, cid)] += 1
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return KERNEL_UNAVAILABLE
+    return ("OCI_MEMORY_KERNEL " + " ".join(f"{k}={v}" for k, v in counts.items())
+            + " history_may_be_incomplete=1")
+
+
+def observe_kernel(container, since):
+    """Read only permitted kernel records for this precise disposable ID/window."""
+    if not re.fullmatch(CONTAINER_NAME, container) or not re.fullmatch(r"[0-9]{1,12}", since):
+        return KERNEL_UNAVAILABLE
+    start, end = int(since), int(time.time()) + 1
+    if not 0 < start < end <= start + 90:
+        return KERNEL_UNAVAILABLE
+    try:
+        raw_id = subprocess.check_output(
+            ["docker", "inspect", "--format", "{{.Id}}", container],
+            stderr=subprocess.DEVNULL, timeout=2).strip()
+        if not re.fullmatch(rb"[0-9a-f]{64}", raw_id):
+            return KERNEL_UNAVAILABLE
+        cid = raw_id.decode("ascii")
+        # Journal-side filter first, no broad host logs or elevated permissions.
+        # Empty/denied/rate-limited records cannot prove the absence of OOM.
+        raw = subprocess.check_output(
+            ["journalctl", "--kernel", "--no-pager", "--quiet",
+             f"--since=@{start}", f"--until=@{end}", "--lines=32",
+             "--output=json", "--output-fields=MESSAGE,_TRANSPORT",
+             "--case-sensitive=yes", f"--grep=oom-kill:constraint=.*{cid}"],
+            stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return KERNEL_UNAVAILABLE
+    return kernel_summary(raw, cid, start, end)
+
+
 if __name__ == "__main__":
     # No raw Docker response, PID, path, environment or fixture data is logged.
-    print(observe(sys.argv[1]) if len(sys.argv) == 2 else UNAVAILABLE)
+    if len(sys.argv) == 4 and sys.argv[1] == "--kernel":
+        print(observe_kernel(sys.argv[2], sys.argv[3]))
+    else:
+        print(observe(sys.argv[1]) if len(sys.argv) == 2 else UNAVAILABLE)

@@ -112,6 +112,14 @@ if [[ "$observer_rc" == 0 && "$(wc -l < "$temp/memory-cgroup.log")" == 1 ]] &&
 else
   echo 'OCI_MEMORY_CGROUP unavailable history_may_be_incomplete=1'
 fi
+# Kernel records are queried only after the original verifier has failed.
+# The exact-ID window is bounded and does not require or request privilege.
+if [[ "$memory_verdict" != 0 ]]; then
+  python3 -I -B "$root/scripts/observe-oci-memory-cgroup.py" --kernel "$memory" "$memory_since" > "$temp/memory-kernel.log" 2>/dev/null || true
+  if ! grep -Ex 'OCI_MEMORY_KERNEL (unavailable_or_no_match|leaf_memcg=[0-9]{1,2} ancestor_memcg=[0-9]{1,2} global_oom=[0-9]{1,2} unclassified=[0-9]{1,2}) history_may_be_incomplete=1' "$temp/memory-kernel.log"; then
+    echo 'OCI_MEMORY_KERNEL unavailable_or_no_match history_may_be_incomplete=1'
+  fi
+fi
 # A kernel sample can explain daemon disagreement but can never excuse it.
 test "$memory_verdict" = 0
 cat "$temp/memory.log"
