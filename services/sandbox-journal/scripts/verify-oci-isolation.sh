@@ -24,9 +24,14 @@ memory="acp-sandbox-oci-memory-${suffix}"
 negative="acp-sandbox-oci-negative-${suffix}"
 credential_negative="acp-sandbox-oci-credential-negative-${suffix}"
 network_probe="acp-sandbox-oci-network-${suffix}"
+memory_observer=""
 cleanup() {
   local rc=$?
   trap - EXIT
+  if [[ -n "$memory_observer" ]]; then
+    kill "$memory_observer" 2>/dev/null || true
+    wait "$memory_observer" 2>/dev/null || true
+  fi
   # The unique names originate from our private mktemp directory.
   for container in "$primary" "$memory" "$negative" "$credential_negative" "$network_probe"; do
     if docker container inspect "$container" >/dev/null 2>&1; then
@@ -48,6 +53,7 @@ printf '%s\n' 'synthetic-private-data' > "$temp/owner-private/fixture"
 chmod 0700 "$temp/owner-private"
 cd "$root"
 python3 -I -B "$root/scripts/test-verify-oci-memory.py"
+python3 -I -B "$root/scripts/test-observe-oci-memory-cgroup.py"
 CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -o "$temp/build/probe" ./scripts/oci-canary
 # The scratch image runs as UID 65532 even when the builder uses umask 077.
 chmod 0555 "$temp/build/probe"
@@ -86,12 +92,28 @@ for marker in OCI_KERNEL_PROFILE_PASS OCI_FILESYSTEM_WRITE_DENIED_PASS OCI_SYNTH
   grep -Fxq "$marker" "$temp/primary.log"
 done
 memory_since="$(date +%s)"
+# Independent host observation, not an alternate acceptance signal. Run the
+# existing Docker probe and verifier unchanged; do not wait before its verdict.
+timeout 40s python3 -I -B "$root/scripts/observe-oci-memory-cgroup.py" "$memory" > "$temp/memory-cgroup.log" 2>/dev/null &
+memory_observer=$!
 set +e
 timeout 30s docker run --name "$memory" "${flags[@]}" --cpus=0.25 "$image" memory > "$temp/memory.log" 2>&1
 code=$?
 set -e
 scan_fixture_log "$temp/memory.log"
-python3 -I -B "$root/scripts/verify-oci-memory.py" "$temp" "$memory" "$code" "$memory_since"
+memory_verdict=0
+python3 -I -B "$root/scripts/verify-oci-memory.py" "$temp" "$memory" "$code" "$memory_since" || memory_verdict=$?
+observer_rc=0
+wait "$memory_observer" || observer_rc=$?
+memory_observer=""
+if [[ "$observer_rc" == 0 && "$(wc -l < "$temp/memory-cgroup.log")" == 1 ]] &&
+   grep -Ex 'OCI_MEMORY_CGROUP (unavailable|samples=[0-9]{1,4} first_max=[0-9]{1,19} last_max=[0-9]{1,19} first_oom=[0-9]{1,19} last_oom=[0-9]{1,19} first_oom_kill=[0-9]{1,19} last_oom_kill=[0-9]{1,19}) history_may_be_incomplete=1' "$temp/memory-cgroup.log"; then
+  :
+else
+  echo 'OCI_MEMORY_CGROUP unavailable history_may_be_incomplete=1'
+fi
+# A kernel sample can explain daemon disagreement but can never excuse it.
+test "$memory_verdict" = 0
 cat "$temp/memory.log"
 echo "OCI_MEMORY_OOM_PASS"
 # Negative control: a wrong CPU quota must be denied before pressure starts.
