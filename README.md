@@ -10,6 +10,8 @@ A RunIntent records ACP's acceptance of an execution request. Agent Runtime crea
 
 [ACP use skill](skills/acp/SKILL.md) · [Offline preview](docs/operations/OFFLINE-PREVIEW.md)
 
+**Verified offline preview:** [Linux/amd64 archive + checksum](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024/artifacts/17740861643), source `d23f34067660b11b832945c5bca73188e25cb2a0`. GitHub Actions downloads require signed-in repository access and expire 2026-12-31 UTC; the local demo itself needs no credentials. [Verify the exact artifact or use the pinned source fallback](docs/operations/OFFLINE-PREVIEW.md#verified-source-and-download).
+
 This first experience is intentionally read-only and offline: Goal preparation
 is not RunIntent admission or a completed Run. ACP retains its role as the
 single upper control plane and does not duplicate Runtime or EngageGuard.

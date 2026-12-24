@@ -22,11 +22,11 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "495375a171a597216db12eeff3cf2b7cefaf4976"
+RUNTIME_SHA = "32df55a7cf4d512e257efe6d07ee58f01c6da0ed"
 # Local Guard is packaged but never started by this launcher. The exact
 # source pin must be updated to the accepted main before building.
-GUARD_SHA = "b8c5772e4c9d21308e15fdea90818deea0839b7a"
-GUARD_TREE = "89957c1b7085726d384ce77bec4f736c49ab0297"
+GUARD_SHA = "7a3973cafbe1ec470839fa8896d302cd8e8b803a"
+GUARD_TREE = "de27f0e8dccb376d10f0892e1a72c92cc8b83d5a"
 DECISION_SHA = "ad1bf24994bcf086e450c73d205a9c695bec0734"
 DECISION_TREE = "a7b3c36018b06118dd64673f92a97ff7b9877a4a"
 RUNTIME_SCHEMA_VERSION = 25
