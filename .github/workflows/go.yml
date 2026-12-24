@@ -379,15 +379,15 @@ jobs:
           test -n "$PGTEST_DSN"
           log="$RUNNER_TEMP/reviewer-authority-source.log"
           go test -race -count=1 -v -run '^TestReviewer(GrantV15ForwardMigration|GrantV15RejectsDrift|RevocationV16RejectsCatalogDrift)$' ./internal/runintent/postgres | tee "$log"
-          go test -race -count=1 -v -run '^TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)$' ./cmd/acp-authority-api | tee -a "$log"
+          go test -race -count=1 -v -run '^(TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)|TestLocalReviewerProfileIndependentDASMigration)$' ./cmd/acp-authority-api | tee -a "$log"
           base=TestReviewerWriterTenantRLSPrototype
           v18=$base/versioned_catalog_lock_activation
           v19=$v18/versioned_owner_audit_ledger
           v20=$v19/versioned_audit_writer_activation
-          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction"; do
+          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction" TestLocalReviewerProfileIndependentDASMigration TestLocalReviewerProfileIndependentDASMigration/unknown_version TestLocalReviewerProfileIndependentDASMigration/DAS_checksum_drift; do
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
-          if grep -E -- '--- SKIP: TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)' "$log"; then
+          if grep -E -- '--- SKIP: (TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)|TestLocalReviewerProfileIndependentDASMigration)' "$log"; then
             echo 'Required reviewer security probe skipped' >&2
             exit 1
           fi

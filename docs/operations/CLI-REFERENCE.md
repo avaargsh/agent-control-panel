@@ -255,7 +255,7 @@ Related: [G01–G05 evidence package](../implementation/G01-G05-EVIDENCE-PACKAGE
 
 Prepares and inspects immutable Issue Goal input, then optionally submits it
 for non-dispatch RunIntent admission over explicit loopback TLS. No command
-dispatches Runtime work, writes GitHub, or grants tool effects.
+dispatches Runtime work, writes GitHub, or grants tool effects. The non-production reviewer commands recover or record an explicit Guard approval decision; they do not execute the approved action.
 
 ```sh
 go run ./cmd/acp-goal -h
@@ -281,6 +281,11 @@ Commands:
   inspect --file PATH
   submit --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
   status --file PATH --url URL --token-file PATH --ca-file PATH [--hold-record PATH]
+  approval-status --operation-id ID --url URL --ca-file PATH --cert-file PATH --key-file PATH
+    --reviewer-spiffe URI --server-spiffe URI (read-only; non-production)
+  approval-decide --operation-id ID --approval-id ID --decision-id ID --outcome APPROVED|REJECTED
+    --expected-revision N --confirm "DECIDE OUTCOME OPERATION APPROVAL" --url URL --ca-file PATH
+    --cert-file PATH --key-file PATH --reviewer-spiffe URI --server-spiffe URI (non-production)
 
 Use - as the file path to read JSON from stdin.
 Run acp-goal <command> --help for command-specific options.
@@ -357,6 +362,28 @@ Usage of status:
 | `status` | `-token-file` | `string` | omitted (`""`) | private OAuth bearer token file |
 | `status` | `-ca-file` | `string` | omitted (`""`) | explicit TLS CA trust bundle |
 | `status` | `-hold-record` | `string` | omitted (`""`) | optional existing private UNKNOWN/HOLD attempt file to correlate before lookup |
+
+The non-production reviewer commands additionally accept these options;
+`approval-status --help` and `approval-decide --help` print their flag blocks.
+
+| Command | Flag | Meaning |
+| --- | --- | --- |
+| Both | `-operation-id` | Exact previously known operation ID |
+| Both | `-url` | Direct loopback HTTPS Guard endpoint: /internal/v1/approvals:query-operation or /internal/v1/approvals:decide |
+| Both | `-ca-file` | Explicit Guard TLS CA bundle |
+| Both | `-cert-file` | Independently provisioned reviewer client certificate PEM |
+| Both | `-key-file` | Reviewer private regular key file (0600) |
+| Both | `-reviewer-spiffe` | Exact reviewer SPIFFE URI, not a workload identity |
+| Both | `-server-spiffe` | Exact Guard server workload SPIFFE URI |
+| `approval-decide` | `-approval-id` | Exact recovered approval identifier |
+| `approval-decide` | `-decision-id` | Stable caller-generated ID; reuse unchanged after ambiguity |
+| `approval-decide` | `-outcome` | APPROVED or REJECTED |
+| `approval-decide` | `-expected-revision` | Exact current revision, unsigned integer, for compare-and-swap |
+| `approval-decide` | `-confirm` | Exact confirmation: DECIDE OUTCOME OPERATION APPROVAL |
+
+All reviewer strings default to empty and the expected revision to zero.
+Recover status before deciding; an ambiguous response does not authorize a
+different decision ID or a repeated business action.
 
 The top-level usage prints the same names with a second dash: `--file`,
 `--issue-url`, `--url`, `--token-file`, `--ca-file`, and `--hold-record`.
