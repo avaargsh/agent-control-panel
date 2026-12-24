@@ -267,6 +267,31 @@ func TestConcurrentIdempotencyClaimsCreateOneRecordAndEvent(t *testing.T) {
 	}
 }
 
+func TestRunIntentPrimaryKeyCollisionFailsClosed(t *testing.T) {
+	repository, pool := testRepository(t)
+	ctx := context.Background()
+	original := testIntent(9550)
+	persisted, inserted, err := repository.Create(ctx, original, testEvent(original, 1, 9551, eventCreated))
+	if err != nil || !inserted {
+		t.Fatalf("original create: inserted=%v err=%v", inserted, err)
+	}
+	for _, foreign := range []bool{false, true} {
+		conflict := original
+		conflict.IdempotencyKey = "different-key"
+		if foreign {
+			conflict.TenantID = "another-tenant"
+		}
+		got, inserted, err := repository.Create(ctx, conflict, testEvent(conflict, 1, 9552, eventCreated))
+		if !errors.Is(err, ErrIdempotencyConflict) || inserted || got.ID != "" {
+			t.Fatalf("collision disclosed identity or wrong result: inserted=%v err=%v", inserted, err)
+		}
+	}
+	again, inserted, err := repository.Create(ctx, original, testEvent(original, 1, 9553, eventCreated))
+	if err != nil || inserted || again.ID != persisted.ID || countOutbox(t, pool, original.ID) != 1 {
+		t.Fatalf("original replay: inserted=%v err=%v", inserted, err)
+	}
+}
+
 func TestCompareAndSwapRequiresNewFenceForNewLease(t *testing.T) {
 	repository, pool := testRepository(t)
 	ctx := context.Background()

@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 
 def unchanged(path, expected):
@@ -12,7 +13,7 @@ def unchanged(path, expected):
         return False
 
 
-def verify(root, container, code):
+def inspect_state(container):
     try:
         state = subprocess.check_output(
             ["docker", "inspect", "--format",
@@ -21,7 +22,11 @@ def verify(root, container, code):
     except (OSError, subprocess.SubprocessError):
         state = b""
     match = re.fullmatch(rb"(true|false)\|([0-9]{1,3})\n?", state)
-    oom, daemon_exit = match.group(1, 2) if match else (b"unknown", b"unknown")
+    return match.group(1, 2) if match else (b"unknown", b"unknown")
+
+
+def verify(root, container, code):
+    oom, daemon_exit = inspect_state(container)
     try:
         lines = (root / "memory.log").read_bytes().split(b"\n")
     except OSError:
@@ -30,6 +35,18 @@ def verify(root, container, code):
     pressure = b"OCI_MEMORY_PRESSURE_BEGIN" in lines
     input_ok = unchanged(root / "input" / "fixture", b"readonly-test-input\n")
     private_ok = unchanged(root / "owner-private" / "fixture", b"synthetic-private-data\n")
+    # Docker may deliver its OOM event asynchronously after process exit.
+    # Re-observe only the exact same container, with bounded time and attempts;
+    # never infer OOM from 137, pressure markers or an absent daemon signal.
+    if code == "137" and profile and pressure and input_ok and private_ok:
+        for _ in range(6):
+            if (oom, daemon_exit) != (b"false", b"137"):
+                break
+            time.sleep(0.5)
+            oom, daemon_exit = inspect_state(container)
+        # Fixture state must still match after the observation window.
+        input_ok = unchanged(root / "input" / "fixture", b"readonly-test-input\n")
+        private_ok = unchanged(root / "owner-private" / "fixture", b"synthetic-private-data\n")
     if (code == "137" and oom == b"true" and daemon_exit == b"137"
             and profile and pressure and input_ok and private_ok):
         return True
