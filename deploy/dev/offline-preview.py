@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check and exercise the exact, unsigned ACP offline preview; no dispatch."""
 import argparse
+from datetime import datetime, timezone
 import base64
 import hashlib
 import http.client
@@ -25,6 +26,7 @@ DIRS = {"", "bin", "docs", "docs/examples"}
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_UNPACKED = 96 * 1024 * 1024
 MAX_REPLY = 64 * 1024
+SOURCE_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Blocked(Exception):
@@ -131,6 +133,82 @@ def materialize(parent, name, data):
     return root
 
 
+def source_environment():
+    # Inherited Git overrides must not redirect the checked-out source;
+    # make and Go use this same tree with a local SDK and read-only modules.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GOTOOLCHAIN="local", GOWORK="off", GOENV="off", GOFLAGS="",
+               CGO_ENABLED="0", GOOS="linux", GOARCH="amd64", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def source_command(args, code, timeout=30):
+    try:
+        result = subprocess.run(args, cwd=SOURCE_ROOT, env=source_environment(),
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Blocked(code) from exc
+    require(result.returncode == 0, code)
+    return result.stdout
+
+
+def source_identity(source):
+    require(COMMIT.fullmatch(source), "TRUSTED_IDENTITY_REQUIRED")
+    top = source_command(["git", "rev-parse", "--show-toplevel"], "SOURCE_CHECKOUT_REQUIRED")
+    require(os.fsdecode(top.rstrip(b"\n")) == str(SOURCE_ROOT), "SOURCE_CHECKOUT_REQUIRED")
+    head = source_command(["git", "rev-parse", "HEAD"], "SOURCE_CHECKOUT_REQUIRED")
+    require(head.strip() == source.encode(), "SOURCE_SHA_MISMATCH")
+    status = source_command(["git", "status", "--porcelain", "--untracked-files=all"],
+                            "SOURCE_STATUS_FAILED")
+    require(not status, "SOURCE_NOT_CLEAN")
+    tree = source_command(["git", "rev-parse", "HEAD^{tree}"], "SOURCE_TREE_INVALID")
+    try:
+        tree = tree.strip().decode("ascii")
+    except UnicodeError as exc:
+        raise Blocked("SOURCE_TREE_INVALID") from exc
+    require(COMMIT.fullmatch(tree), "SOURCE_TREE_INVALID")
+    return tree
+
+
+def build_source(work, source, tree):
+    # Existing toolchain prerequisite check; build only the two allowlisted
+    # offline binaries into our private temporary directory. No app or module
+    # installation into the checkout, no credentials passed to verification.
+    source_command(["make", "require-go"], "SOURCE_GO_REQUIRED")
+    version = f"preview-{source}"
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data = {}
+    for name in ("agent-control-panel", "acp-goal"):
+        binary = work / name
+        args = ["go", "build", "-mod=readonly", "-buildvcs=true",
+                "-trimpath", "-o", str(binary)]
+        if name == "agent-control-panel":
+            args += ["-ldflags", f"-X main.version={version} -X main.buildDate={date}"]
+        args.append(f"./cmd/{name}")
+        source_command(args, "SOURCE_BUILD_FAILED", timeout=600)
+        metadata = source_command(["go", "version", "-m", str(binary)], "SOURCE_BINARY_IDENTITY_INVALID")
+        fields = metadata.splitlines()
+        require(all(fields.count(b"\tbuild\t" + field) == 1 for field in
+                    (b"vcs.revision=" + source.encode(), b"vcs.modified=false",
+                     b"CGO_ENABLED=0")), "SOURCE_BINARY_IDENTITY_INVALID")
+        data["bin/" + name] = bounded_read(binary, MAX_UNPACKED)
+    require(source_identity(source) == tree, "SOURCE_TREE_INVALID")
+    for rel, original in (("README.md", "docs/operations/OFFLINE-PREVIEW.md"),
+                          ("docs/examples/issue-goal.example.json",
+                           "docs/examples/issue-goal.example.json")):
+        data[rel] = bounded_read(SOURCE_ROOT / original, MAX_REPLY)
+    info = {"tested_commit": source, "source_head": source, "tree": tree,
+            "platform": "linux/amd64", "preview_version": version,
+            "build_date": date, "production": "false"}
+    data["BUILD-INFO.txt"] = "".join(f"{k}={v}\n" for k, v in info.items()).encode("ascii")
+    data["SHA256SUMS"] = "".join(f"{sha(data[p])}  ./{p}\n"
+                                 for p in sorted(data)).encode("ascii")
+    require(set(data) == FILES and sum(map(len, data.values())) <= MAX_UNPACKED,
+            "SOURCE_PAYLOAD_INVALID")
+    return info, data
+
+
 def command(root, name, args, stdin=None):
     try:
         return subprocess.run([str(root / "bin" / name), *args], input=stdin,
@@ -200,8 +278,7 @@ def verify_operations(root):
         try:
             for _ in range(100):
                 require(process.poll() is None, "OPERATIONS_START_FAILED")
-                log.seek(0)
-                output = log.read(MAX_REPLY)
+                output = os.pread(log.fileno(), MAX_REPLY, 0)
                 match = re.search(rb"control plane listening.* addr=127\.0\.0\.1:([1-9][0-9]*)", output)
                 if match:
                     port = int(match[1])
@@ -241,40 +318,65 @@ def verify_operations(root):
             raise Blocked("OWNED_PORT_STILL_LISTENING")
 
 
+def receipt_identity(receipt, info):
+    receipt.update(source_sha=info["tested_commit"], source_head=info["source_head"],
+                   source_tree=info["tree"], version=info["preview_version"])
+
+
+def verify_payload(receipt, temp, root, info, data, extract_to):
+    installed = materialize(temp, root, data)
+    proposal_digest = verify_goal(installed, info)
+    receipt["checks"].append({"id": "goal", "status": "pass", "code": "GOAL_PROPOSAL_MATCH"})
+    verify_operations(installed)
+    receipt["checks"].append({"id": "operations", "status": "pass", "code": "OPERATIONS_READ_ONLY_VERIFIED"})
+    if extract_to is not None:
+        retained = materialize(extract_to, root, data)
+        receipt["installation"] = str(retained)
+    receipt["business_verification"] = "synthetic_goal_proposal_and_operations"
+    receipt["evidence"] = {"proposal_sha256": proposal_digest, "owned_process_stopped": True}
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("doctor", "verify"))
-    parser.add_argument("--archive", type=Path, required=True)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("command", choices=("doctor", "verify", "source"))
+    parser.add_argument("--archive", type=Path, help="required for doctor/verify")
     parser.add_argument("--expect-source", required=True)
-    parser.add_argument("--expect-sha256", required=True)
-    parser.add_argument("--extract-to", type=Path, help="private existing parent; verify only")
+    parser.add_argument("--expect-sha256", help="required for doctor/verify")
+    parser.add_argument("--extract-to", type=Path, help="private existing parent; verify/source only")
     parser.add_argument("--json", action="store_true", help="structured JSON (default)")
     args = parser.parse_args()
-    receipt = {"schema_version": "1.0", "project": "acp", "target": "offline-preview",
+    receipt = {"schema_version": "1.0", "project": "acp",
+               "target": "offline-source-preview" if args.command == "source" else "offline-preview",
                "overall": "blocked", "checks": [], "business_verification": "not_run",
                "dispatch": False, "production": False}
     try:
         require(platform.system() == "Linux" and platform.machine() == "x86_64",
                 "PLATFORM_UNSUPPORTED")
-        require(args.command == "verify" or args.extract_to is None, "INSTALL_MODE_INVALID")
-        root, info, data = archive_payload(args.archive, args.expect_source, args.expect_sha256)
-        receipt.update(source_sha=info["tested_commit"], source_head=info["source_head"],
-                       source_tree=info["tree"], version=info["preview_version"])
-        receipt["checks"].append({"id": "archive", "status": "pass", "code": "ARCHIVE_VERIFIED"})
-        if args.command == "verify":
+        if args.command == "source":
+            require(args.archive is None and args.expect_sha256 is None, "SOURCE_MODE_INVALID")
+            tree = source_identity(args.expect_source)
+            root = f"acp-source-preview-{args.expect_source}-linux-amd64"
             if args.extract_to is not None:
                 check_destination(args.extract_to, root)
-            with tempfile.TemporaryDirectory(prefix="acp-offline-") as temp:
-                installed = materialize(Path(temp), root, data)
-                proposal_digest = verify_goal(installed, info)
-                receipt["checks"].append({"id": "goal", "status": "pass", "code": "GOAL_PROPOSAL_MATCH"})
-                verify_operations(installed)
-                receipt["checks"].append({"id": "operations", "status": "pass", "code": "OPERATIONS_READ_ONLY_VERIFIED"})
+            receipt["checks"].append({"id": "source", "status": "pass", "code": "SOURCE_IDENTITY_VERIFIED"})
+            with tempfile.TemporaryDirectory(prefix="acp-source-") as temp:
+                work = Path(temp)
+                info, data = build_source(work, args.expect_source, tree)
+                receipt_identity(receipt, info)
+                receipt["checks"].append({"id": "build", "status": "pass", "code": "SOURCE_BUILD_VERIFIED"})
+                verify_payload(receipt, work, root, info, data, args.extract_to)
+        else:
+            require(args.archive is not None and args.expect_sha256 is not None,
+                    "TRUSTED_IDENTITY_REQUIRED")
+            require(args.command == "verify" or args.extract_to is None, "INSTALL_MODE_INVALID")
+            root, info, data = archive_payload(args.archive, args.expect_source, args.expect_sha256)
+            receipt_identity(receipt, info)
+            receipt["checks"].append({"id": "archive", "status": "pass", "code": "ARCHIVE_VERIFIED"})
+            if args.command == "verify":
                 if args.extract_to is not None:
-                    retained = materialize(args.extract_to, root, data)
-                    receipt["installation"] = str(retained)
-                receipt["business_verification"] = "synthetic_goal_proposal_and_operations"
-                receipt["evidence"] = {"proposal_sha256": proposal_digest, "owned_process_stopped": True}
+                    check_destination(args.extract_to, root)
+                with tempfile.TemporaryDirectory(prefix="acp-offline-") as temp:
+                    verify_payload(receipt, Path(temp), root, info, data, args.extract_to)
         receipt["overall"] = "pass"
     except Blocked as exc:
         receipt["checks"].append({"id": "verification", "status": "fail", "code": str(exc)})

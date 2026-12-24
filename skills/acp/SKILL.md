@@ -16,6 +16,16 @@ offline preparation or a separately authorized real execution environment.
 3. Change `doctor` to `verify` with the same arguments. It safely extracts the archive, verifies the manifest, runs the actual Goal prepare/file/stdin comparison and read-only Operations process, rejects invalid inputs, then stops the owned process. Report source, version, stable status and receipt digest. It does not admit or execute a Run.
 4. To keep a verified copy, use `--extract-to` with a fresh operator-owned private parent. It refuses overwrite. Start Operations on the printed or chosen loopback address only if the user wants an interactive instance; stop only the process you started.
 
+## Source first run without an artifact account
+
+From a clean trusted public checkout containing the source command, use
+`python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source_sha" --json`.
+Provide the independently selected full commit; it builds only Operations
+and Goal CLI and runs the same offline verification, without admitting a Run.
+If interactive use is requested, include `--extract-to` with a new private
+existing parent; use the returned path and stop only your own process.
+See [source first run](../../docs/operations/OFFLINE-PREVIEW.md#source-first-run).
+
 ## Diagnose and use
 
 - `ARCHIVE_DIGEST_MISMATCH`, `ARCHIVE_SIDECAR_MISMATCH` or `ARCHIVE_LAYOUT_INVALID`: do not execute. Re-obtain trusted bytes and independent digest; never alter the verifier to accept an unexpected package.

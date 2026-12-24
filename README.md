@@ -10,6 +10,23 @@ A RunIntent records ACP's acceptance of an execution request. Agent Runtime crea
 
 [ACP use skill](skills/acp/SKILL.md) · [Offline preview](docs/operations/OFFLINE-PREVIEW.md)
 
+**No artifact download account?** From a clean public checkout of a trusted
+full commit containing the source command, run it once to build only
+Operations and the Goal CLI, verify the synthetic proposal and real read-only
+HTTP process, and stop the owned listener:
+
+```bash
+python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source_sha" --json
+```
+
+Requires Linux/amd64, Python 3.9+, Git, make, and a local Go SDK satisfying
+`go.mod` (Go 1.27.5 in CI); dependency downloads may need network access.
+The checked-out full SHA must equal the independently selected trusted SHA.
+Use `--extract-to` with a new private existing parent if you want to keep the
+verified two-binary installation. No GitHub account, database, Runtime,
+model/tool calls or dispatch is needed for this synthetic first experience.
+See [source first run](docs/operations/OFFLINE-PREVIEW.md#source-first-run).
+
 **Verified offline preview:** [Linux/amd64 archive + checksum](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024/artifacts/17740861643), source `d23f34067660b11b832945c5bca73188e25cb2a0`. GitHub Actions downloads require signed-in repository access and expire 2026-12-31 UTC; the local demo itself needs no credentials. [Verify the exact artifact or use the pinned source fallback](docs/operations/OFFLINE-PREVIEW.md#verified-source-and-download).
 
 This first experience is intentionally read-only and offline: Goal preparation
