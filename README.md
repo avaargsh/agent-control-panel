@@ -14,6 +14,15 @@ This first experience is intentionally read-only and offline: Goal preparation
 is not RunIntent admission or a completed Run. ACP retains its role as the
 single upper control plane and does not duplicate Runtime or EngageGuard.
 
+## Product preview / 产品预览
+
+ACP 是自托管 Agent 工作负载的控制面。首次体验从本地只读 Operations
+和合成 Goal 提案开始；真正的任务受理、运行、保护操作须经过对应的授权路径。
+
+![Actual ACP Operations page, local read-only preview](docs/operations/screenshots/operations-light-1440.png)
+
+Actual installed-preview Chromium capture from [source 2759c73](https://github.com/avaargsh/agent-control-panel/actions/runs/51504600804) (read-only local process, not a Run dashboard). [Dark theme](docs/operations/screenshots/operations-dark-1440.png) · [Mobile](docs/operations/screenshots/operations-light-390.png). The workflow checks six viewport widths, theme contrast, keyboard navigation and read-only behavior.
+
 ## What this repository implements
 
 | Component | Implementation |

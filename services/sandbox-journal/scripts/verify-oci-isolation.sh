@@ -85,12 +85,13 @@ test "$primary_code" = 0
 for marker in OCI_KERNEL_PROFILE_PASS OCI_FILESYSTEM_WRITE_DENIED_PASS OCI_SYNTHETIC_CREDENTIAL_ISOLATION_PASS OCI_CPU_THROTTLE_PASS OCI_PID_LIMIT_PASS; do
   grep -Fxq "$marker" "$temp/primary.log"
 done
+memory_since="$(date +%s)"
 set +e
 timeout 30s docker run --name "$memory" "${flags[@]}" --cpus=0.25 "$image" memory > "$temp/memory.log" 2>&1
 code=$?
 set -e
 scan_fixture_log "$temp/memory.log"
-python3 -I -B "$root/scripts/verify-oci-memory.py" "$temp" "$memory" "$code"
+python3 -I -B "$root/scripts/verify-oci-memory.py" "$temp" "$memory" "$code" "$memory_since"
 cat "$temp/memory.log"
 echo "OCI_MEMORY_OOM_PASS"
 # Negative control: a wrong CPU quota must be denied before pressure starts.

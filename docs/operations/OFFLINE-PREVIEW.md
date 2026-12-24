@@ -62,7 +62,11 @@ No Go SDK or source checkout is required. Start Operations on loopback:
 LISTEN_ADDR=127.0.0.1:8080 bin/agent-control-panel
 ```
 
-Open http://127.0.0.1:8080/operations. In a second terminal, run
+Open http://127.0.0.1:8080/operations. Choose System, Light or Dark appearance;
+the request-local choice is not stored in cookies or browser storage. The page
+shows real process readiness and explicitly identifies disconnected or unchecked
+capabilities. The synthetic Goal instructions are CLI guidance, not a button
+that submits or starts a task. In a second terminal, run
 `curl --fail --silent http://127.0.0.1:8080/api/v1/meta`. Readiness is for this
 HTTP process only. Stop it with Ctrl-C. Do not expose it on a public interface.
 

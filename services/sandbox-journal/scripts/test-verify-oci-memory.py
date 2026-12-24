@@ -105,6 +105,63 @@ class MemoryEvidenceTest(unittest.TestCase):
         (self.root / "input" / "fixture").unlink()
         self.check_hold("input_ok=0 private_ok=0")
 
+    def test_diagnostics_never_override_false_oom(self):
+        cid = b"a" * 64
+        raw = (b"100000000000|start|" + cid + b"||\n"
+               b"102000000000|die|" + cid + b"|137|\n"
+               b"103000000000|oom|" + cid + b"||\n")
+        self.inspect.side_effect = [b"false|137\n"] * 7 + [cid+b"\n", raw]
+        with patch.object(probe.time, "time", return_value=104):
+            output = io.StringIO()
+            with redirect_stderr(output):
+                self.assertFalse(probe.verify(self.root, "test-container", "137", "99"))
+        self.assertIn("oom=false", output.getvalue())
+        self.assertIn("oom=1 kill=0 die=1 die137=1", output.getvalue())
+        self.assertIn("oom_order=after", output.getvalue())
+        self.assertNotIn(cid.decode(), output.getvalue())
+
+    def test_sigkill_events_without_oom(self):
+        cid = b"a" * 64
+        raw = (b"100000000000|start|" + cid + b"||\n"
+               b"101000000000|kill|" + cid + b"||9\n"
+               b"102000000000|die|" + cid + b"|137|\n")
+        self.inspect.side_effect = [cid,raw]
+        with patch.object(probe.time, "time", return_value=104):
+            result=probe.diagnose_events("test-container", "99")
+        self.assertIn("oom=0 kill=1 die=1 die137=1 kill9=1", result)
+        self.assertIn("history_may_be_incomplete=1", result)
+        args=self.inspect.call_args.args[0]
+        self.assertIn("container="+cid.decode(),args)
+        self.assertIn("type=container",args)
+        self.assertEqual(self.inspect.call_args.kwargs["timeout"],5)
+
+    def test_diagnostics_foreign_event_or_malformed_refused(self):
+        cid = b"a" * 64
+        for raw in (b"100000000000|oom|"+b"b"*64+b"||\n", b"sensitive\n",
+                    b"90000000000|die|"+cid+b"|137|\n", b"x"*65537):
+            self.inspect.side_effect=[cid,raw]
+            with patch.object(probe.time,"time",return_value=104):
+                self.assertEqual(probe.diagnose_events("test-container","99"),
+                                 "OCI_MEMORY_EVENTS unavailable")
+        self.inspect.side_effect=[b"not-an-id"]
+        with patch.object(probe.time,"time",return_value=104):
+            self.assertEqual(probe.diagnose_events("test-container","99"),
+                             "OCI_MEMORY_EVENTS unavailable")
+
+    def test_diagnostics_unavailable_and_invalid_window(self):
+        with patch.object(probe.time,"time",return_value=104):
+            self.inspect.side_effect=subprocess.TimeoutExpired("sensitive",5)
+            self.assertEqual(probe.diagnose_events("test-container","99"),
+                             "OCI_MEMORY_EVENTS unavailable")
+            self.assertEqual(probe.diagnose_events("test-container","invalid"),
+                             "OCI_MEMORY_EVENTS unavailable")
+            self.assertEqual(probe.diagnose_events("test-container","1"),
+                             "OCI_MEMORY_EVENTS unavailable")
+
+    def test_pass_does_not_run_diagnostics(self):
+        self.assertTrue(probe.verify(self.root,"test-container","137","99"))
+        self.assertEqual(self.inspect.call_count,1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
