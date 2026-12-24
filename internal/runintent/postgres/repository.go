@@ -122,7 +122,10 @@ func (r *Repository) create(ctx context.Context, intent runintent.Intent, event 
 		"admission_issuer, admission_external_subject, admission_client_id) " +
 		"VALUES ($1::uuid, $2, $3, '" + operationCreate + "', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, " +
 		"$15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27) " +
-		"ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING " +
+		// The same request may conflict on both the scoped key and primary ID.
+		// A single conflict target can raise a non-arbiter uniqueness error
+		// under concurrent speculative inserts. Resolve only the scoped key below.
+		"ON CONFLICT DO NOTHING " +
 		"RETURNING " + selectIntentColumns
 
 	persisted, err := scanIntent(tx.QueryRow(ctx, query,
@@ -141,6 +144,10 @@ func (r *Repository) create(ctx context.Context, intent runintent.Intent, event 
 			"SELECT "+selectIntentColumns+" FROM run_intents WHERE tenant_id = $1 AND principal_id = $2 AND operation = $3 AND idempotency_key = $4",
 			intent.TenantID, intent.PrincipalID, operationCreate, intent.IdempotencyKey,
 		))
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			// A conflicting ID alone is not a replay of this principal's key.
+			return runintent.Intent{}, false, errors.New("insert RunIntent: unique identity conflict without scoped replay")
+		}
 		if lookupErr != nil {
 			return runintent.Intent{}, false, fmt.Errorf("load idempotency replay: %w", lookupErr)
 		}

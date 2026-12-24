@@ -225,45 +225,98 @@ func TestCompareAndSwapRejectsMislabelledOutboxEvidence(t *testing.T) {
 }
 
 func TestConcurrentIdempotencyClaimsCreateOneRecordAndEvent(t *testing.T) {
+	for _, distinctIDs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("distinct_proposed_ids=%t", distinctIDs), func(t *testing.T) {
+			repository, pool := testRepository(t)
+			ctx := context.Background()
+			intent := testIntent(4)
+			const workers = 24
+			start := make(chan struct{})
+			type result struct {
+				intent   runintent.Intent
+				inserted bool
+				err      error
+			}
+			results := make(chan result, workers)
+			var wait sync.WaitGroup
+			for worker := 0; worker < workers; worker++ {
+				wait.Add(1)
+				go func(worker int) {
+					defer wait.Done()
+					requested := intent
+					if distinctIDs {
+						requested.ID = testIntent(1000 + worker).ID
+					}
+					<-start
+					persisted, inserted, err := repository.Create(ctx, requested,
+						testEvent(requested, 1, 400+worker, eventCreated))
+					results <- result{persisted, inserted, err}
+				}(worker)
+			}
+			close(start)
+			wait.Wait()
+			close(results)
+			var id string
+			createdCount := 0
+			for r := range results {
+				if r.err != nil {
+					t.Errorf("concurrent Create failed: %v", r.err)
+					continue
+				}
+				if id == "" {
+					id = r.intent.ID
+				}
+				if r.intent.ID != id || id == "" || !sameCreationIdentity(r.intent, intent) {
+					t.Errorf("replay returned a different or invalid persisted identity: %+v", r.intent)
+				}
+				if r.inserted {
+					createdCount++
+				}
+			}
+			if createdCount != 1 {
+				t.Fatalf("concurrent inserts created %d rows, want exactly 1", createdCount)
+			}
+			var rows int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM run_intents").Scan(&rows); err != nil || rows != 1 {
+				t.Fatalf("persisted RunIntents=%d, err=%v", rows, err)
+			}
+			if got := countOutbox(t, pool, id); got != 1 {
+				t.Fatalf("concurrent idempotency claim created %d Outbox events, want 1", got)
+			}
+		})
+	}
+}
+
+func TestPrimaryKeyCollisionCannotBecomeScopedReplay(t *testing.T) {
 	repository, pool := testRepository(t)
 	ctx := context.Background()
-	intent := testIntent(4)
-	const workers = 12
-	var wait sync.WaitGroup
-	created := make(chan bool, workers)
-	errs := make(chan error, workers)
-
-	for worker := 0; worker < workers; worker++ {
-		worker := worker
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			_, inserted, err := repository.Create(ctx, intent,
-				testEvent(intent, 1, 400+worker, eventCreated))
-			if err != nil {
-				errs <- err
-				return
+	intent := testIntent(4100)
+	if _, inserted, err := repository.Create(ctx, intent, testEvent(intent, 1, 4101, eventCreated)); err != nil || !inserted {
+		t.Fatalf("create: inserted=%v err=%v", inserted, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*runintent.Intent)
+	}{
+		{"different key", func(i *runintent.Intent) { i.IdempotencyKey = "other-key" }},
+		{"different principal", func(i *runintent.Intent) { i.PrincipalID = "other-principal" }},
+		{"different tenant", func(i *runintent.Intent) { i.TenantID = "other-tenant" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := intent
+			tc.change(&candidate)
+			if err := candidate.Validate(); err != nil {
+				t.Fatalf("invalid collision fixture: %v", err)
 			}
-			created <- inserted
-		}()
+			got, inserted, err := repository.Create(ctx, candidate, testEvent(candidate, 1, 4102, eventCreated))
+			if err == nil || inserted || got.ID != "" {
+				t.Fatalf("foreign identity collision was exposed or accepted: inserted=%v err=%v", inserted, err)
+			}
+		})
 	}
-	wait.Wait()
-	close(created)
-	close(errs)
-	for err := range errs {
-		t.Errorf("concurrent Create failed: %v", err)
-	}
-	createdCount := 0
-	for inserted := range created {
-		if inserted {
-			createdCount++
-		}
-	}
-	if createdCount != 1 {
-		t.Fatalf("concurrent inserts created %d rows, want exactly 1", createdCount)
-	}
-	if got := countOutbox(t, pool, intent.ID); got != 1 {
-		t.Fatalf("concurrent idempotency claim created %d Outbox events, want 1", got)
+	var rows int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM run_intents").Scan(&rows); err != nil || rows != 1 || countOutbox(t, pool, intent.ID) != 1 {
+		t.Fatalf("identity collision changed persistence: rows=%d error=%v", rows, err)
 	}
 }
 
