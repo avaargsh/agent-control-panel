@@ -28,6 +28,9 @@ class MemoryEvidenceTest(unittest.TestCase):
         inspect = patch.object(probe.subprocess, "check_output", return_value=b"true|137\n")
         self.inspect = inspect.start()
         self.addCleanup(inspect.stop)
+        sleep = patch.object(probe.time, "sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
 
     def check_hold(self, reason, code="137"):
         output = io.StringIO()
@@ -48,12 +51,35 @@ class MemoryEvidenceTest(unittest.TestCase):
                           "{{.State.OOMKilled}}|{{.State.ExitCode}}", "test-container"])
         self.assertEqual(self.inspect.call_args.kwargs["stderr"], subprocess.DEVNULL)
 
+    def test_late_daemon_oom_metadata(self):
+        self.inspect.side_effect = [b"false|137\n", b"false|137\n", b"true|137\n"]
+        self.assertTrue(probe.verify(self.root, "test-container", "137"))
+        self.assertEqual(self.inspect.call_count, 3)
+
+    def test_no_retry_without_real_pressure(self):
+        self.log.write_bytes(b"OCI_KERNEL_PROFILE_PASS\n")
+        self.inspect.return_value = b"false|137\n"
+        self.check_hold("pressure=0")
+        self.assertEqual(self.inspect.call_count, 1)
+
     def test_timeout_is_not_oom(self):
         self.check_hold("run_exit=124", "124")
+        self.sleep.assert_not_called()
 
     def test_sigkill_without_daemon_oom(self):
         self.inspect.return_value = b"false|137\n"
         self.check_hold("oom=false daemon_exit=137")
+        self.assertEqual(self.inspect.call_count, 7)
+        self.assertEqual(self.sleep.call_count, 6)
+
+    def test_delayed_metadata_does_not_excuse_fixture_drift(self):
+        def delayed(*args, **kwargs):
+            if self.inspect.call_count == 1:
+                return b"false|137\n"
+            (self.root / "input" / "fixture").write_bytes(b"drift")
+            return b"true|137\n"
+        self.inspect.side_effect = delayed
+        self.check_hold("input_ok=0")
 
     def test_daemon_exit_mismatch(self):
         self.inspect.return_value = b"true|1\n"
