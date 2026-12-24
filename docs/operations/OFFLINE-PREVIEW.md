@@ -50,7 +50,9 @@ python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source
 
 Only the two allowlisted offline binaries are built in private temporary
 storage, with local SDK and read-only modules; dependency downloads can
-require network access. Go VCS metadata must match the exact clean checkout.
+require network access. Use a fresh checkout without untracked or ignored files;
+the verifier compares every tracked regular file's bytes and executable bit
+to the pinned Git tree before and after building, in addition to Go VCS metadata.
 The JSON receipt reports source/tree, version, Goal proposal SHA and
 `owned_process_stopped=true` only after the existing independent checks.
 No admission, Runtime, database, model or tool call is made. This is not

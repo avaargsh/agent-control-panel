@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
 from pathlib import Path
 import tarfile
 import tempfile
@@ -118,11 +119,19 @@ class ArchiveTests(unittest.TestCase):
 class SourceTests(unittest.TestCase):
     def command_result(self, status=b"", head=SOURCE):
         return [str(offline.SOURCE_ROOT).encode()+b"\n", head.encode()+b"\n",
-                status, b"b"*40+b"\n"]
+                status, b"b"*40+b"\n", b"100644 blob "+b"c"*40+b"\tfixture\0"]
 
     def test_source_identity_and_fail_closed(self):
-        with patch.object(offline, "source_command", side_effect=self.command_result()):
-            self.assertEqual(offline.source_identity(SOURCE), "b"*40)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            content = b"pinned fixture"
+            (root / "fixture").write_bytes(content)
+            entries = b"100644 blob "+hashlib.sha1(b"blob "+str(len(content)).encode()+b"\0"+content).hexdigest().encode()+b"\tfixture\0"
+            with patch.object(offline, "SOURCE_ROOT", root):
+                values = self.command_result()
+                values[-1] = entries
+                with patch.object(offline, "source_command", side_effect=values):
+                    self.assertEqual(offline.source_identity(SOURCE), "b"*40)
         with patch.object(offline, "source_command") as command:
             with self.assertRaisesRegex(offline.Blocked, "TRUSTED_IDENTITY_REQUIRED"):
                 offline.source_identity("main")
@@ -135,6 +144,34 @@ class SourceTests(unittest.TestCase):
             with self.subTest(code=code), patch.object(offline, "source_command", side_effect=values):
                 with self.assertRaisesRegex(offline.Blocked, code):
                     offline.source_identity(SOURCE)
+
+    def test_source_rejects_ignored_and_hidden_tracked_inputs(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root,
+                                               env=offline.source_environment())
+            git("init", "-q")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Fixture")
+            (root / "main.go").write_text("package main\n")
+            git("add", "main.go")
+            git("commit", "-qm", "fixture")
+            source = git("rev-parse", "HEAD").strip().decode()
+            with patch.object(offline, "SOURCE_ROOT", root):
+                self.assertEqual(offline.source_identity(source),
+                                 git("rev-parse", "HEAD^{tree}").strip().decode())
+                (root / ".git/info/exclude").write_text("hidden.go\n")
+                (root / "hidden.go").write_text("package main\n")
+                self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), b"")
+                with self.assertRaisesRegex(offline.Blocked, "SOURCE_NOT_CLEAN"):
+                    offline.source_identity(source)
+                (root / "hidden.go").unlink()
+                git("update-index", "--assume-unchanged", "main.go")
+                (root / "main.go").write_text("package main // local divergence\n")
+                self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), b"")
+                with self.assertRaisesRegex(offline.Blocked, "SOURCE_NOT_CLEAN"):
+                    offline.source_identity(source)
 
     def test_source_environment_prevents_checkout_override(self):
         with patch.dict(offline.os.environ, {"GIT_DIR": "/other", "GOFLAGS": "-buildvcs=false",

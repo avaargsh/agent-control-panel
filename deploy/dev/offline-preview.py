@@ -159,7 +159,8 @@ def source_identity(source):
     require(os.fsdecode(top.rstrip(b"\n")) == str(SOURCE_ROOT), "SOURCE_CHECKOUT_REQUIRED")
     head = source_command(["git", "rev-parse", "HEAD"], "SOURCE_CHECKOUT_REQUIRED")
     require(head.strip() == source.encode(), "SOURCE_SHA_MISMATCH")
-    status = source_command(["git", "status", "--porcelain", "--untracked-files=all"],
+    status = source_command(["git", "status", "--porcelain", "--untracked-files=all",
+                             "--ignored=matching"],
                             "SOURCE_STATUS_FAILED")
     require(not status, "SOURCE_NOT_CLEAN")
     tree = source_command(["git", "rev-parse", "HEAD^{tree}"], "SOURCE_TREE_INVALID")
@@ -168,6 +169,33 @@ def source_identity(source):
     except UnicodeError as exc:
         raise Blocked("SOURCE_TREE_INVALID") from exc
     require(COMMIT.fullmatch(tree), "SOURCE_TREE_INVALID")
+    # A Git-clean status and Go vcs.modified=false do not attest bytes when
+    # ignored inputs, index hints or checkout filters hide worktree changes.
+    entries = source_command(["git", "ls-tree", "-r", "-z", tree], "SOURCE_TREE_INVALID")
+    try:
+        for entry in entries.rstrip(b"\0").split(b"\0"):
+            meta, raw_path = entry.split(b"\t", 1)
+            mode, kind, expected = meta.split(b" ")
+            require(kind == b"blob" and mode in (b"100644", b"100755"),
+                    "SOURCE_TREE_INVALID")
+            rel = Path(os.fsdecode(raw_path))
+            require(not rel.is_absolute() and ".." not in rel.parts, "SOURCE_TREE_INVALID")
+            path = SOURCE_ROOT / rel
+            require(path.resolve(strict=True) == path and path.is_file(),
+                    "SOURCE_NOT_CLEAN")
+            st = path.stat()
+            require(stat.S_ISREG(st.st_mode) and bool(st.st_mode & stat.S_IXUSR) == (mode == b"100755"),
+                    "SOURCE_NOT_CLEAN")
+            digest = hashlib.sha1(b"blob " + str(st.st_size).encode() + b"\0")
+            read = 0
+            with path.open("rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+                    read += len(block)
+            require(read == st.st_size and digest.hexdigest().encode() == expected,
+                    "SOURCE_NOT_CLEAN")
+    except (OSError, ValueError) as exc:
+        raise Blocked("SOURCE_TREE_INVALID") from exc
     return tree
 
 
