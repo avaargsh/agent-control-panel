@@ -6,6 +6,31 @@ Operations executable, Goal CLI, a synthetic manifest, this guide and build
 metadata/checksums. It does not install a database, identity provider, Runtime,
 Gateway, Guard, or executor.
 
+## Agent-assisted verification (Python 3.9+ on Linux/amd64)
+
+Use the trusted checkout’s `deploy/dev/offline-preview.py` to check the
+exact archive before executing it. Record the full tested commit and trusted
+archive SHA-256 from the verified GitHub artifact; the outer ZIP must first
+match its digest in GitHub. The verifier refuses unexpected layout, links,
+wrong source/digest, mismatched checksums, and existing extraction directories.
+
+```sh
+# Set these three values from the trusted artifact, not from an untrusted archive.
+python3 -B deploy/dev/offline-preview.py doctor --archive "$archive" \
+  --expect-source "$tested_commit" --expect-sha256 "$archive_sha256" --json
+python3 -B deploy/dev/offline-preview.py verify --archive "$archive" \
+  --expect-source "$tested_commit" --expect-sha256 "$archive_sha256" --json
+```
+
+`doctor` reads the verified package and platform without executing binaries.
+`verify` extracts privately, runs the actual synthetic Goal proposal and
+Operations health/metadata/read-only boundary, rejects an invalid Goal,
+terminates only its own process, and confirms the listener stopped. It returns
+one JSON object with stable check codes and `business_verification`,
+`dispatch=false`, `production=false`. No Runtime or protected effect is invoked.
+Use `--extract-to` with a new, existing, operator-owned private parent to retain
+an installation after verification; it will not overwrite an existing package.
+
 ## Verify and open the preview
 
 Download both the archive and matching checksum from the same successful CI

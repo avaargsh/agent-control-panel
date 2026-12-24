@@ -89,12 +89,7 @@ jobs:
           preview_version="preview-$revision"
           [[ "$ACP_PREVIEW_BUILD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
           demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
-          service_pid=
           cleanup() {
-            if [[ -n "$service_pid" ]]; then
-              kill -KILL "$service_pid" 2>/dev/null || true
-              wait "$service_pid" 2>/dev/null || true
-            fi
             rm -rf -- "$demo"
           }
           trap cleanup EXIT
@@ -120,77 +115,22 @@ jobs:
           (cd "$payload"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
           tar -C "$demo" -czf "$output/$root.tar.gz" "$root"
           (cd "$output"; sha256sum "$root.tar.gz" > "$root.tar.gz.sha256"; sha256sum -c "$root.tar.gz.sha256")
-          mkdir "$demo/unpacked"
-          tar -C "$demo/unpacked" -xzf "$output/$root.tar.gz"
-          cd "$demo/unpacked/$root"
-          sha256sum -c SHA256SUMS
-          test "$(find . -type f | wc -l)" -eq 6
-          test "$(find bin -type f | wc -l)" -eq 2
-          grep -Fx "tested_commit=$revision" BUILD-INFO.txt
-          grep -Fx "preview_version=$preview_version" BUILD-INFO.txt
-          grep -Fx "build_date=$ACP_PREVIEW_BUILD_DATE" BUILD-INFO.txt
-          expected_version="$(printf 'agent-control-panel version %s\ncommit: %s\nbuild date: %s\nmodified: false\n' \
-            "$preview_version" "$revision" "$ACP_PREVIEW_BUILD_DATE")"
-          for flag in -version --version; do
-            actual_version="$(env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel "$flag")"
-            test "$actual_version" = "$expected_version"
-          done
+          # Run the same fail-closed user-facing verifier against the real
+          # packaged bytes. It validates the independent known fixture,
+          # read-only HTTP boundary and owned process shutdown.
+          python3 -B deploy/dev/test-offline-preview.py
+          digest="$(sha256sum "$output/$root.tar.gz" | cut -d ' ' -f1)"
+          python3 -B deploy/dev/offline-preview.py doctor --archive "$output/$root.tar.gz" \
+            --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/doctor.json"
+          jq -e '.overall=="pass" and .business_verification=="not_run" and .dispatch==false and .production==false' "$demo/doctor.json"
+          python3 -B deploy/dev/offline-preview.py verify --archive "$output/$root.tar.gz" \
+            --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/verification.json"
+          jq -e --arg revision "$revision" --arg head "$SOURCE_HEAD_SHA" --arg tree "$(git rev-parse HEAD^{tree})" '.overall=="pass" and .source_sha==$revision and .source_head==$head and .source_tree==$tree and .business_verification=="synthetic_goal_proposal_and_operations" and .evidence.owned_process_stopped==true and .dispatch==false and .production==false' "$demo/verification.json"
           printf 'ACP_PREVIEW_METADATA_PASS tested_commit=%s preview_version=%s build_date=%s\n' \
             "$revision" "$preview_version" "$ACP_PREVIEW_BUILD_DATE"
-          manifest=docs/examples/issue-goal.example.json
-          env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
-          env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"
-          cmp "$demo/proposal.json" "$demo/stdin.json"
-          python3 - "$manifest" "$demo/proposal.json" <<'PY'
-          import base64, json, sys
-          from pathlib import Path
-          manifest, proposal = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
-          assert set(proposal) == {"schema", "target", "idempotency_key", "request_digest", "execution_input_base64"}
-          assert proposal["schema"] == "acp.issue-goal-submission/v1"
-          assert proposal["target"] == manifest["target"]
-          assert proposal["idempotency_key"] == manifest["idempotency_key"]
-          assert isinstance(proposal["request_digest"], str) and proposal["request_digest"]
-          expected = {k: v for k, v in manifest.items() if k not in {"schema_version", "target", "idempotency_key"}}
-          expected["kind"] = "github.issue.fix.v1"
-          assert json.loads(base64.b64decode(proposal["execution_input_base64"], validate=True)) == expected
-          PY
-          if printf '%s\n' '{}' | env -i PATH="$PATH" ./bin/acp-goal prepare --file - > "$demo/rejected.json" 2> "$demo/rejected.err"; then
-            echo 'invalid offline manifest was accepted' >&2
-            exit 1
-          fi
-          test ! -s "$demo/rejected.json"
           echo ACP_OFFLINE_GOAL_DEMO_PASS
-          env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 ./bin/agent-control-panel > "$demo/operations.log" 2>&1 &
-          service_pid=$!
-          addr=
-          for ((attempt=0; attempt<100; attempt++)); do
-            addr="$(sed -nE 's/.*control plane listening.* addr=(127\.0\.0\.1:[1-9][0-9]*).*/\1/p' "$demo/operations.log")"
-            [[ -z "$addr" ]] || break
-            kill -0 "$service_pid" 2>/dev/null || { cat "$demo/operations.log" >&2; exit 1; }
-            sleep 0.1
-          done
-          [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
-          base="http://$addr"
-          http=(curl --noproxy '*' --silent --show-error --max-time 3)
-          [[ "$("${http[@]}" --fail "$base/livez")" == ok ]]
-          [[ "$("${http[@]}" --fail "$base/readyz")" == ready ]]
-          "${http[@]}" --fail "$base/api/v1/meta" | jq -e '. == {"service":"agent-control-panel","api_version":"v1"}' >/dev/null
-          "${http[@]}" --fail "$base/operations" > "$demo/operations.html"
-          grep -F 'No task admission or execution' "$demo/operations.html"
-          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/operations")" == 405 ]]
-          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/run-intents")" == 404 ]]
-          kill -TERM "$service_pid"
-          for ((attempt=0; attempt<200; attempt++)); do
-            kill -0 "$service_pid" 2>/dev/null || break
-            sleep 0.1
-          done
-          if kill -0 "$service_pid" 2>/dev/null; then
-            echo 'installed Operations did not exit after SIGTERM' >&2
-            exit 1
-          fi
-          wait "$service_pid"
-          service_pid=
-          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' "$revision" "$SOURCE_HEAD_SHA"
+          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA"
       - name: Reject a linked Makefile output directory
         run: |
           make clean
