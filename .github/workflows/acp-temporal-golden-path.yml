@@ -24,26 +24,12 @@ env:
 
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         known_read: ["0", "1"]
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: postgres
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: acp-test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -90,6 +76,36 @@ jobs:
           cache: false
       - name: Verify patched toolchain
         run: test "$(go env GOVERSION)" = "go1.27.5"
+      - name: Start a native loopback-only PostgreSQL 16 fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse the native install workflow's supported PG major. A Docker
+          # bridge publishes a host loopback port but inet_server_addr() in
+          # PostgreSQL is the container IP. Guard correctly refuses that DB.
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          pg=/usr/lib/postgresql/16/bin
+          work="$RUNNER_TEMP/acp-golden-pg"
+          umask 077
+          mkdir "$work"
+          printf '%s\n' acp-test-only > "$work/password"
+          "$pg/initdb" -D "$work/data" -U postgres --pwfile="$work/password" \
+            --auth-local=scram-sha-256 --auth-host=scram-sha-256 --no-locale --encoding=UTF8 > "$work/init.log"
+          rm -- "$work/password"
+          # Do not stop or use a system PostgreSQL instance. Bind an unused
+          # loopback port and fail if another process wins that port.
+          port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          [[ "$port" =~ ^[0-9]+$ ]]
+          "$pg/pg_ctl" -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -p $port -k ''" -w start
+          address=$(PGPASSWORD=acp-test-only "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+            -c "SELECT inet_server_addr()::text || ':' || current_setting('server_version_num')")
+          [[ "$address" =~ ^127\.0\.0\.1/32:16[0-9]{4}$ || "$address" =~ ^127\.0\.0\.1:16[0-9]{4}$ ]]
+          printf 'ACP_GOLDEN_PG_PORT=%s\nPGPORT=%s\n' "$port" "$port" >> "$GITHUB_ENV"
+          printf '%s\n' "$pg" >> "$GITHUB_PATH"
+          printf 'ACP_GOLDEN_NATIVE_LOOPBACK_PASS server=%s\n' "$address"
       - name: Create separate authoritative databases
         env:
           PGPASSWORD: acp-test-only
@@ -177,7 +193,6 @@ jobs:
           ACP_LIVE_FORMAL_REVIEWER_GRANT: '1'
           GUARD_BOUND_ORCHESTRATION_WORKDIR: ${{ github.workspace }}/acp
           GUARD_BOUND_ORCHESTRATION_SCRIPT: ${{ github.workspace }}/acp/scripts/test-real-oidc-admission.sh
-          GUARD_PG_DSN: postgres://postgres:acp-test-only@127.0.0.1:5432/guard_ci?sslmode=disable
           ACP_CROSS_SERVICE: '1'
           ACP_LIVE_DECISION: '1'
           ACP_LIVE_GUARD_STEP: '1'
@@ -195,17 +210,19 @@ jobs:
           ACP_LIVE_SLI_PROM_BIN: ${{ runner.temp }}/prometheus-3.17.0.linux-amd64/prometheus
           ACP_DECISION_LIVE_CORE_BIN: ${{ runner.temp }}/live-decision-core
           TMPDIR: ${{ runner.temp }}/temporal-sdk-cache
-          ACP_DECISION_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/decision_source_golden?sslmode=disable
           ACP_AUTHORITY_API_BIN: ${{ runner.temp }}/acp-authority-api
           ACP_DECISION_PUBLICATION_TEST_BIN: ${{ runner.temp }}/decision-publication-verifier
-          ACP_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/acp_golden_bound?sslmode=disable
-          ACP_RUNTIME_DATABASE_URL: postgres://postgres:acp-test-only@127.0.0.1:5432/runtime_golden?sslmode=disable
           ACP_RUNTIME_API_BIN: ${{ runner.temp }}/acp-runtime-api
           ACP_RUNTIME_TEMPORAL_TEST_BIN: ${{ runner.temp }}/runtime-temporal-acceptance
-          PGTEST_DSN: postgres://postgres:acp-test-only@127.0.0.1:5432/acp_golden_bound?sslmode=disable
         shell: bash
         run: |
           set -euo pipefail
+          port="${ACP_GOLDEN_PG_PORT:?isolated PostgreSQL port missing}"
+          export GUARD_PG_DSN="postgres://postgres:acp-test-only@127.0.0.1:$port/guard_ci?sslmode=disable"
+          export ACP_DECISION_DATABASE_URL="postgres://postgres:acp-test-only@127.0.0.1:$port/decision_source_golden?sslmode=disable"
+          export ACP_DATABASE_URL="postgres://postgres:acp-test-only@127.0.0.1:$port/acp_golden_bound?sslmode=disable"
+          export ACP_RUNTIME_DATABASE_URL="postgres://postgres:acp-test-only@127.0.0.1:$port/runtime_golden?sslmode=disable"
+          export PGTEST_DSN="$ACP_DATABASE_URL"
           if [[ "$GUARD_EXTERNAL_KNOWN_READ" == 1 ]]; then
             umask 077
             export ACP_INSTALLED_DEVCTL="$RUNNER_TEMP/acp-devctl"
@@ -232,10 +249,10 @@ jobs:
           REVOKE TEMP ON DATABASE acp_dev FROM PUBLIC;
           CREATE DATABASE runtime_dev OWNER runtime_dev;
           SQL
-            export ACP_DATABASE_URL=postgres://postgres:acp-test-only@127.0.0.1:5432/acp_dev?sslmode=disable
+            export ACP_DATABASE_URL="postgres://postgres:acp-test-only@127.0.0.1:$port/acp_dev?sslmode=disable"
             export PGTEST_DSN="$ACP_DATABASE_URL"
-            export ACP_RUNTIME_DATABASE_URL=postgres://postgres:acp-test-only@127.0.0.1:5432/runtime_dev?sslmode=disable
-            ACP_DEV_PG_ADDRESS=127.0.0.1:5432 ACP_DEV_PG_PASSWORD_FILE="$ACP_INSTALLED_ACP_PASSWORD_FILE" "$ACP_INSTALLED_DEVCTL" migrate
+            export ACP_RUNTIME_DATABASE_URL="postgres://postgres:acp-test-only@127.0.0.1:$port/runtime_dev?sslmode=disable"
+            ACP_DEV_PG_ADDRESS="127.0.0.1:$port" ACP_DEV_PG_PASSWORD_FILE="$ACP_INSTALLED_ACP_PASSWORD_FILE" "$ACP_INSTALLED_DEVCTL" migrate
           fi
           "$RUNNER_TEMP/live-guard-client" -test.v -test.count=1 -test.timeout=15m \
             -test.run '^TestExternalLiveBoundAdmissionController$' | tee "$RUNNER_TEMP/acp-bound-guard.log"
@@ -343,6 +360,17 @@ jobs:
             exit 1
           fi
           "$RUNNER_TEMP/acp-evidence-verify" --package "$package" --expected "$expected" --trust-dir "$trust"
+
+      - name: Stop only the isolated native PostgreSQL fixture
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg=/usr/lib/postgresql/16/bin/pg_ctl
+          data="$RUNNER_TEMP/acp-golden-pg/data"
+          if [[ -x "$pg" && -f "$data/PG_VERSION" ]] && "$pg" -D "$data" status >/dev/null 2>&1; then
+            "$pg" -D "$data" -m fast -w stop
+          fi
 
 
 # One pinned Runtime candidate provides v12 API and business driver.
