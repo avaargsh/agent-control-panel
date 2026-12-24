@@ -17,12 +17,31 @@ on:
       - 'migrations/**'
       - 'go.mod'
       - 'go.sum'
+  push:
+    branches: [main]
+    paths:
+      - '.dockerignore'
+      - 'Makefile'
+      - '.github/workflows/acp-dev-compose.yml'
+      - 'deploy/dev/**'
+      - 'scripts/test-real-oidc-admission.sh'
+      - 'cmd/acp-goal/**'
+      - 'cmd/acp-goal-api/**'
+      - 'experiments/agentgateway-standalone/prepare_native_assets.py'
+      - 'cmd/acp-devctl/**'
+      - 'cmd/agent-control-panel/**'
+      - 'internal/**'
+      - 'migrations/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   dev-compose:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -119,6 +138,7 @@ jobs:
           echo ACP_COMPOSE_CLEANUP_PASS
 
   native-execution-preview:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -129,13 +149,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: 495375a171a597216db12eeff3cf2b7cefaf4976
+          ref: 32df55a7cf4d512e257efe6d07ee58f01c6da0ed
           path: runtime-source
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/EngageGuard
-          ref: b8c5772e4c9d21308e15fdea90818deea0839b7a
+          ref: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
           path: guard-source
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -199,6 +219,8 @@ jobs:
           tar --no-same-owner -xzf "$package/execution-install.tar.gz" -C "$install"
           (cd "$install"; sha256sum --check --strict SHA256SUMS)
           grep -Fxq "acp_commit=$GITHUB_SHA" "$install/BUILD-INFO.txt"
+          "$install/bin/acp-devctl" --help
+          "$install/bin/acp-devctl" version --json | jq -e --arg sha "$GITHUB_SHA" '.schema_version=="1.0" and .command=="acp-devctl" and .source_sha==$sha and .modified==false'
           grep -Fxq "acp_tree=$(git rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
           grep -Fxq "guard_commit=$(git -C ../guard-source rev-parse HEAD)" "$install/BUILD-INFO.txt"
           grep -Fxq "guard_tree=$(git -C ../guard-source rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
@@ -321,7 +343,7 @@ jobs:
     permissions:
       actions: read
     env:
-      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       MERGE_SHA: ${{ github.sha }}
     steps:
       - name: Download exact accepted package and verify the remote ZIP digest
@@ -403,6 +425,8 @@ jobs:
           PYTHON
           (cd install; sha256sum --check --strict SHA256SUMS)
           grep -Fxq "acp_commit=$MERGE_SHA" install/BUILD-INFO.txt
+          env -i PATH="/usr/bin:/bin" HOME="$HOME" install/bin/acp-devctl --help
+          env -i PATH="/usr/bin:/bin" HOME="$HOME" install/bin/acp-devctl version --json | jq -e --arg sha "$MERGE_SHA" '.schema_version=="1.0" and .source_sha==$sha and .modified==false'
           if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
             sudo apt-get update
             sudo apt-get install -y postgresql-16

@@ -113,16 +113,17 @@ make build
 ./bin/acp-devctl probe
 ```
 
-This binary defines no flags. `-h`, `--help`, `-help`, and `help` are not
-help switches. Each prints the usage line below to stderr and exits 1,
-without opening a database or an HTTP connection. The same line is printed
-for invalid arguments, including `migrate -h`. The acceptance commands require exactly two file arguments.
+`-h`, `--help`, `-help`, and `help` as the sole argument print help to
+stdout and exit 0 without opening databases, credentials or HTTP connections.
+`version` (or `-version`/`--version`) prints the build version, VCS revision,
+modified state and Go version. `version --json` returns a structured report
+(`schema_version=1.0`, `project=acp`, `command=acp-devctl`, `version`,
+`source_sha`, `modified`, `go_version`). Unstamped source identity is
+`unknown` and unknown modification state is JSON null, never a release claim.
+Invalid arguments still exit 1, including command-specific `migrate -h`.
+The acceptance commands require exactly two private file arguments.
 
-```text
-acp-devctl: usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE
-```
-
-Subcommands, as that line prints them:
+Operational subcommands:
 
 | Subcommand | What the code does |
 | --- | --- |

@@ -33,6 +33,18 @@ sha256sum --check --strict SHA256SUMS
 cat BUILD-INFO.txt
 ```
 
+Before starting, inspect the installed operator without using any credentials:
+
+```sh
+bin/acp-devctl --help
+bin/acp-devctl version --json
+```
+
+`source_sha` must equal `acp_commit` in BUILD-INFO and `modified` must be false.
+A `devel` binary version is not a signed release. The native package is built
+and independently consumed on eligible main push runs of the same workflow;
+source-pin or artifact expiry requires a fresh verified build, not a stale link.
+
 Check the ACP commit/tree and pinned Runtime, Decision and Guard commits in BUILD-INFO against
 the accepted CI checkout. Keep this directory unchanged; the launcher
 checks the exact file layout, inner digests, platform and metadata before

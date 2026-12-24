@@ -23,3 +23,20 @@ offline preparation or a separately authorized real execution environment.
 - `INSTALL_EXISTS`: use a fresh parent. Do not delete an existing installation automatically.
 - `GOAL_PROPOSAL_MISMATCH` or `OPERATIONS_*`: record the actual error, verify source and local environment; do not infer actual Runtime health from Operations readiness.
 - For a real authorized Goal or Run, follow the existing [native installation guide](../../deploy/dev/EXECUTION-INSTALL.md) and its explicit local acceptance scope. Runtime owns canonical execution; EngageGuard owns protected effects. Never treat offline proposal, readiness or test credentials as production authority. Do not dispatch, grant permits, or modify production without explicit authorization.
+
+## Authorized native reference workflow
+
+For the existing [native installation](../../deploy/dev/EXECUTION-INSTALL.md),
+obtain its accepted fixed main artifact and verify its outer GitHub digest,
+archive and file checksums, and BUILD-INFO source pins. `bin/acp-devctl --help`
+and `bin/acp-devctl version --json` do not load credentials. Require `source_sha`
+to equal the ACP build commit and `modified=false`. Run the documented isolated
+launcher `--check` for actual startup and stop, not for completed business execution.
+
+For a separately provisioned reference-only SRE Run, follow the actual
+[reference workflow](../../deploy/dev/EXECUTION-INSTALL.md#reference-only-sre-execution-preview).
+`status-sre SRE_MANIFEST BEARER_FILE` returns only currently authorized Run
+identity/status and, when independently committed and verified, `known_read_result`.
+An absent result is not zero or success. Do not replay or start anything implicitly;
+UNKNOWN requires explicit reconciliation and current authorization. No new approval,
+credentials or production scope may be inferred from the returned receipt.
