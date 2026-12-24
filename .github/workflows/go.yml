@@ -122,6 +122,8 @@ jobs:
           # packaged bytes. It validates the independent known fixture,
           # read-only HTTP boundary and owned process shutdown.
           python3 -B deploy/dev/test-offline-preview.py
+          python3 -B deploy/dev/offline-preview.py source --expect-source "$revision" --json | tee "$demo/source-verification.json"
+          jq -e --arg revision "$revision" --arg tree "$(git rev-parse HEAD^{tree})" '.overall=="pass" and .target=="offline-source-preview" and .source_sha==$revision and .source_tree==$tree and .business_verification=="synthetic_goal_proposal_and_operations" and .evidence.owned_process_stopped==true and .dispatch==false and .production==false' "$demo/source-verification.json"
           digest="$(sha256sum "$output/$root.tar.gz" | cut -d ' ' -f1)"
           python3 -B deploy/dev/offline-preview.py doctor --archive "$output/$root.tar.gz" \
             --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/doctor.json"

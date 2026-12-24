@@ -36,6 +36,41 @@ The source build is not byte-identical to the CI archive. Verify its revision,
 actual read-only endpoints and synthetic proposal; stop using Ctrl-C. It does
 not provide the native Runtime or a completed Run.
 
+## Source first run
+
+When a trusted clean public checkout contains the `source` command, the
+local first-run path uses the same Goal and Operations verifiers as the
+downloaded archive. Use your independently selected full Git SHA, not a
+moving branch name. It requires Linux/amd64, Python 3.9+, Git, make, and the
+local Go SDK satisfying `go.mod` (CI pins Go 1.27.5).
+
+```sh
+python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source_sha" --json
+```
+
+Only the two allowlisted offline binaries are built in private temporary
+storage, with local SDK and read-only modules; dependency downloads can
+require network access. Go VCS metadata must match the exact clean checkout.
+The JSON receipt reports source/tree, version, Goal proposal SHA and
+`owned_process_stopped=true` only after the existing independent checks.
+No admission, Runtime, database, model or tool call is made. This is not
+a signed release or a byte-identical download.
+
+To retain only the verified offline payload in a separate directory:
+
+```sh
+parent="$(mktemp -d)"
+python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source_sha" \
+  --extract-to "$parent" --json
+```
+
+Use the reported installation path to start its Operations binary with
+`LISTEN_ADDR=127.0.0.1:0 bin/agent-control-panel` and stop it with Ctrl-C.
+Existing target directories are rejected instead of overwritten. Source or
+toolchain failures are structured diagnostics; fix the identified
+prerequisites rather than changing permissions or skipping identity checks.
+The default command verifies and discards its temporary copy.
+
 ## Agent-assisted verification (Python 3.9+ on Linux/amd64)
 
 Use the trusted checkout’s `deploy/dev/offline-preview.py` to check the
