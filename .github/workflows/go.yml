@@ -75,6 +75,9 @@ jobs:
             test -x "bin/$command"
           done
           test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0 immutable commit
+        with:
+          node-version: '22'
       - name: Verify the extracted offline preview using built executables
         shell: bash
         env:
@@ -123,12 +126,19 @@ jobs:
           python3 -B deploy/dev/offline-preview.py doctor --archive "$output/$root.tar.gz" \
             --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/doctor.json"
           jq -e '.overall=="pass" and .business_verification=="not_run" and .dispatch==false and .production==false' "$demo/doctor.json"
+          mkdir -m 0700 "$demo/browser-install"
           python3 -B deploy/dev/offline-preview.py verify --archive "$output/$root.tar.gz" \
-            --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/verification.json"
+            --expect-source "$revision" --expect-sha256 "$digest" --extract-to "$demo/browser-install" --json | tee "$demo/verification.json"
           jq -e --arg revision "$revision" --arg head "$SOURCE_HEAD_SHA" --arg tree "$(git rev-parse HEAD^{tree})" '.overall=="pass" and .source_sha==$revision and .source_head==$head and .source_tree==$tree and .business_verification=="synthetic_goal_proposal_and_operations" and .evidence.owned_process_stopped==true and .dispatch==false and .production==false' "$demo/verification.json"
           printf 'ACP_PREVIEW_METADATA_PASS tested_commit=%s preview_version=%s build_date=%s\n' \
             "$revision" "$preview_version" "$ACP_PREVIEW_BUILD_DATE"
           echo ACP_OFFLINE_GOAL_DEMO_PASS
+          chrome="$(command -v google-chrome || command -v chromium)"
+          test -x "$chrome"
+          "$chrome" --version
+          node --check deploy/dev/test-operations-browser.mjs
+          timeout 150s node deploy/dev/test-operations-browser.mjs "$chrome" \
+            "$demo/browser-install/$root/bin/agent-control-panel" "$RUNNER_TEMP/acp-operations-browser" "$revision"
           printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' \
             "$revision" "$SOURCE_HEAD_SHA"
       - name: Reject a linked Makefile output directory
@@ -348,6 +358,13 @@ jobs:
           fi
           echo "REVIEWER_AUTHORITY_EXACT_SOURCE_PASS=$EXPECTED_SOURCE_SHA"
       # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store actual Operations browser evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-operations-browser-${{ github.sha }}
+          path: ${{ runner.temp }}/acp-operations-browser/
+          if-no-files-found: error
+          retention-days: 7
       - name: Store verified offline preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
         with:
