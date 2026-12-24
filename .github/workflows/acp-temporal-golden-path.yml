@@ -30,20 +30,6 @@ jobs:
       fail-fast: false
       matrix:
         known_read: ["0", "1"]
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: postgres
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: acp-test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -90,6 +76,33 @@ jobs:
           cache: false
       - name: Verify patched toolchain
         run: test "$(go env GOVERSION)" = "go1.27.5"
+      - name: Start digest-pinned PostgreSQL on the actual loopback
+        # The Guard owner fixture explicitly checks inet_server_addr()=127.0.0.1.
+        # A port published from a Docker bridge does not satisfy that server-side
+        # identity. Keep the Guard check intact: use the hosted Linux runner
+        # network namespace, bind only loopback, and assert the observed address.
+        env:
+          PGPASSWORD: acp-test-only
+        run: |
+          set -euo pipefail
+          name="acp-golden-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+            echo 'unexpected pre-existing PostgreSQL listener' >&2
+            exit 1
+          fi
+          docker run --detach --rm --network host --name "$name" \
+            --env POSTGRES_DB=postgres --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD=acp-test-only \
+            postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93 \
+            -c listen_addresses=127.0.0.1
+          for attempt in $(seq 1 60); do
+            if psql -XAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          test "$(psql -XAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT inet_server_addr()='127.0.0.1'::inet AND current_setting('server_version_num')::int BETWEEN 160000 AND 169999")" = t
+          echo 'GOLDEN_PG_ACTUAL_LOOPBACK_PASS'
       - name: Create separate authoritative databases
         env:
           PGPASSWORD: acp-test-only
@@ -343,6 +356,15 @@ jobs:
             exit 1
           fi
           "$RUNNER_TEMP/acp-evidence-verify" --package "$package" --expected "$expected" --trust-dir "$trust"
+
+      - name: Stop disposable loopback PostgreSQL
+        if: always()
+        run: |
+          set -euo pipefail
+          name="acp-golden-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if docker container inspect "$name" >/dev/null 2>&1; then
+            docker rm -f "$name"
+          fi
 
 
 # One pinned Runtime candidate provides v12 API and business driver.
