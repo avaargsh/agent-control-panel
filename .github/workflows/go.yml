@@ -92,7 +92,11 @@ jobs:
           preview_version="preview-$revision"
           [[ "$ACP_PREVIEW_BUILD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
           demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
+          source_checkout="$demo/source"
           cleanup() {
+            if [[ -d "$source_checkout" ]]; then
+              git worktree remove --force "$source_checkout"
+            fi
             rm -rf -- "$demo"
           }
           trap cleanup EXIT
@@ -122,7 +126,12 @@ jobs:
           # packaged bytes. It validates the independent known fixture,
           # read-only HTTP boundary and owned process shutdown.
           python3 -B deploy/dev/test-offline-preview.py
-          python3 -B deploy/dev/offline-preview.py source --expect-source "$revision" --json | tee "$demo/source-verification.json"
+          # make build intentionally leaves ignored bin/ artifacts in this
+          # checkout. Validate the same exact revision in a clean worktree,
+          # instead of weakening source identity to admit ignored inputs.
+          git worktree add --detach "$source_checkout" "$revision"
+          (cd "$source_checkout"; python3 -B deploy/dev/offline-preview.py source --expect-source "$revision" --json) | tee "$demo/source-verification.json"
+          git worktree remove "$source_checkout"
           jq -e --arg revision "$revision" --arg tree "$(git rev-parse HEAD^{tree})" '.overall=="pass" and .target=="offline-source-preview" and .source_sha==$revision and .source_tree==$tree and .business_verification=="synthetic_goal_proposal_and_operations" and .evidence.owned_process_stopped==true and .dispatch==false and .production==false' "$demo/source-verification.json"
           digest="$(sha256sum "$output/$root.tar.gz" | cut -d ' ' -f1)"
           python3 -B deploy/dev/offline-preview.py doctor --archive "$output/$root.tar.gz" \
