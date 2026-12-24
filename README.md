@@ -4,6 +4,25 @@ Agent Control Panel (ACP) is the control plane for self-hosted agent workloads. 
 
 A RunIntent records ACP's acceptance of an execution request. Agent Runtime creates the canonical Run and Workflow IDs and owns execution, retries, and recovery. ACP can retain verified references to Runtime records. EngageGuard owns approvals and protected effects. External query executors retain authority over query execution. Sandbox and compute providers manage execution infrastructure.
 
+## Install with an AI Coding Agent / 一句话体验
+
+> From `https://github.com/avaargsh/agent-control-panel`, follow the ACP use skill. Verify a trusted fixed offline preview, check prerequisites, run the local Operations and synthetic Goal preparation, return the version, verification evidence and stop method. Do not submit or dispatch a Goal or modify permissions.
+
+[ACP use skill](skills/acp/SKILL.md) · [Offline preview](docs/operations/OFFLINE-PREVIEW.md)
+
+This first experience is intentionally read-only and offline: Goal preparation
+is not RunIntent admission or a completed Run. ACP retains its role as the
+single upper control plane and does not duplicate Runtime or EngageGuard.
+
+## Product preview / 产品预览
+
+ACP 是自托管 Agent 工作负载的控制面。首次体验从本地只读 Operations
+和合成 Goal 提案开始；真正的任务受理、运行、保护操作须经过对应的授权路径。
+
+![Actual ACP Operations page, local read-only preview](docs/operations/screenshots/operations-light-1440.png)
+
+Actual installed-preview Chromium capture from [source 2759c73](https://github.com/avaargsh/agent-control-panel/actions/runs/51504600804) (read-only local process, not a Run dashboard). [Dark theme](docs/operations/screenshots/operations-dark-1440.png) · [Mobile](docs/operations/screenshots/operations-light-390.png). The workflow checks six viewport widths, theme contrast, keyboard navigation and read-only behavior.
+
 ## What this repository implements
 
 | Component | Implementation |
@@ -44,8 +63,12 @@ each prebuilt package. This produces a proposal, not an accepted RunIntent or
 a completed Run. For a native install without Git or Go, follow the prebuilt
 guide above; the native source-build instructions below are an alternative.
 The native package still requires local infrastructure and separate operator
-configuration for optional Goal admission. No preview provides a complete
-authorized business execution stack.
+configuration for optional Goal admission. A deliberately separate local
+operator command can request bounded Runtime acceptance/reconciliation of an
+already admitted Goal under the original current OAuth/catalog authority and
+independently provisioned mTLS. See [explicit local acceptance](deploy/dev/EXECUTION-INSTALL.md#explicit-local-acceptance).
+Default startup and Goal HTTP admission do not dispatch, and no preview
+provides a complete authorized business execution stack.
 
 ## Local development
 
@@ -115,7 +138,7 @@ make run
 make clean
 ```
 
-`make lint` requires `gofmt -l .` to be empty, then runs `go vet ./...` and `go mod verify`. `make build` compiles each main package under `./cmd` into `bin/<name>`: `agent-control-panel`, `acp-authority-api`, `acp-goal-api`, `acp-goal`, `acp-evidence-verify`, `acp-postfault-verify`, and `acp-devctl`. `make run` builds and runs only `bin/agent-control-panel`, honoring `LISTEN_ADDR` the same way as the binary below. `make clean` deletes `bin/` only and does not clear the Go build cache.
+`make lint` requires `gofmt -l .` to be empty, then runs `go vet ./...` and `go mod verify`. `make build` compiles each main package under `./cmd` into `bin/<name>`: `agent-control-panel`, `acp-authority-api`, `acp-goal-api`, `acp-goal`, `acp-evidence-verify`, `acp-postfault-verify`, and `acp-devctl`. `make run` builds and runs only `bin/agent-control-panel`, honoring `LISTEN_ADDR` the same way as the binary below. `make clean` deletes `bin/` only and does not clear the Go build cache. Flags, subcommands, and environment variables for each of those programs are in the [command-line reference](docs/operations/CLI-REFERENCE.md).
 
 `make lint`, `make test`, `make build`, and `make run` do not start PostgreSQL or JetStream. `make test` runs `go test -race -count=1 ./...`. PostgreSQL tests skip when `PGTEST_DSN` is unset, so a passing `make test` is not the full [Go and PostgreSQL workflow](.github/workflows/go.yml). These helpers are for a local checkout. They are not a production deployment, and they do not show database connectivity or end-to-end execution readiness.
 
@@ -164,6 +187,9 @@ Use the [PR evidence template](.github/PULL_REQUEST_TEMPLATE.md) to record the b
 
 ## Documentation
 
+Security reports and contribution steps: [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+- [Command-line reference](docs/operations/CLI-REFERENCE.md)
 - [Local Compose development stack](deploy/dev/README.md)
 
 - [Domain ownership](docs/architecture/DOMAIN-OWNERSHIP.md)

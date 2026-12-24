@@ -10,20 +10,20 @@ import (
 
 func TestDASEntitlementMigration(t *testing.T) {
 	ctx := context.Background()
-	t.Run("v14_upgrade_and_reapply", func(t *testing.T) {
+	t.Run("v16_upgrade_and_reapply", func(t *testing.T) {
 		_, pool := testRepository(t)
 		for _, stmt := range []string{
 			"DROP TABLE das_entitlement_revocations",
 			"DROP TABLE das_entitlements",
 			"DROP FUNCTION reject_das_entitlement_mutation()",
-			"DELETE FROM schema_migrations WHERE version=15",
+			"DELETE FROM schema_migrations WHERE version=21",
 		} {
 			if _, err := pool.Exec(ctx, stmt); err != nil {
 				t.Fatal(err)
 			}
 		}
 		var oldChecksum string
-		if err := pool.QueryRow(ctx, "SELECT checksum FROM schema_migrations WHERE version=14").Scan(&oldChecksum); err != nil {
+		if err := pool.QueryRow(ctx, "SELECT checksum FROM schema_migrations WHERE version=16").Scan(&oldChecksum); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
@@ -35,9 +35,11 @@ func TestDASEntitlementMigration(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT
 			(SELECT count(*)=0 FROM das_entitlements) AND
 			(SELECT count(*)=0 FROM das_entitlement_revocations) AND
-			(SELECT count(*)=1 FROM schema_migrations WHERE version=15 AND name='0015_das_entitlements.sql') AND
-			(SELECT checksum=$1 FROM schema_migrations WHERE version=14)`, oldChecksum).Scan(&empty); err != nil || !empty {
-			t.Fatalf("v15 changed historical migration or seeded entitlement: %v", err)
+			(SELECT count(*)=1 FROM schema_migrations WHERE version=21 AND name='0021_das_entitlements.sql') AND
+			(SELECT checksum=$1 FROM schema_migrations WHERE version=16) AND
+			NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version BETWEEN 17 AND 20) AND
+			NOT EXISTS (SELECT 1 FROM admission_reviewer_grants)`, oldChecksum).Scan(&empty); err != nil || !empty {
+			t.Fatalf("v21 changed historical migration or seeded entitlement: %v", err)
 		}
 	})
 	for _, tc := range []struct{ name, sql string }{
@@ -57,7 +59,7 @@ func TestDASEntitlementMigration(t *testing.T) {
 			}
 		})
 	}
-	t.Log("DAS_ENTITLEMENT_MIGRATION_PASS: empty_v14_upgrade durable_ledger weakened_schema_denied")
+	t.Log("DAS_ENTITLEMENT_MIGRATION_PASS: empty_v16_upgrade durable_ledger weakened_schema_denied")
 }
 
 func TestDASEntitlementRestrictedReader(t *testing.T) {

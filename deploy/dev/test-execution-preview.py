@@ -15,6 +15,32 @@ spec.loader.exec_module(preview)
 
 
 class PreviewContracts(unittest.TestCase):
+    def test_reference_authority_config_private_and_pinned_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "operator.json"
+            path.write_bytes(b'{"schema":"runtime.reference-authority.v1"}')
+            path.chmod(0o600)
+            data = preview.reference_authority_bytes(path)
+            preview.retain_reference_authority(root, data, fresh=True)
+            self.assertEqual((root / "reference-authority.json").stat().st_mode & 0o777, 0o600)
+            preview.retain_reference_authority(root, data, fresh=False)
+            for changed in (None, b"changed"):
+                with self.assertRaisesRegex(RuntimeError, "config changed"):
+                    preview.retain_reference_authority(root, changed, fresh=False)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                preview.reference_authority_bytes(path)
+            alias = root / "alias"
+            alias.symlink_to(path)
+            with self.assertRaises(OSError):
+                preview.reference_authority_bytes(alias)
+            old = root / "old"
+            old.mkdir()
+            preview.retain_reference_authority(old, None, fresh=False)
+            with self.assertRaisesRegex(RuntimeError, "opt-in changed"):
+                preview.retain_reference_authority(old, data, fresh=False)
+
     def test_preview_allocates_distinct_ports_while_all_sockets_are_held(self):
         real_socket = preview.socket.socket
         allocated = []
@@ -51,16 +77,18 @@ class PreviewContracts(unittest.TestCase):
         self.assertEqual(len(allocated), 2)
         self.assertTrue(all(sock.fileno() == -1 for sock in allocated))
 
-    def test_runtime_ledger_requires_exact_v22(self):
+    def test_runtime_ledger_requires_exact_v25(self):
         def ledger(versions):
             return "\n".join(json.dumps({"version": version}) for version in versions)
-        preview.verify_runtime_ledger(ledger(range(1, 23)))
-        for versions in (range(1, 22), range(1, 24), [*range(1, 21), 22],
-                         [*range(1, 22), 22, 22], [True, *range(2, 23)]):
+        preview.verify_runtime_ledger(ledger(range(1, 26)))
+        # The previous preview and intervening v23 are not this install.
+        for versions in (range(1, 23), range(1, 24), range(1, 25), range(1, 27),
+                         [*range(1, 23), 24], [*range(1, 24), 23, 24],
+                         [True, *range(2, 26)]):
             with self.subTest(versions=versions), self.assertRaises(RuntimeError):
                 preview.verify_runtime_ledger(ledger(versions))
         with self.assertRaises(RuntimeError):
-            preview.verify_runtime_ledger('{"unexpected": 22}')
+            preview.verify_runtime_ledger('{"unexpected": 24}')
 
     def test_stale_poller_is_not_ready(self):
         response = {"pollers": [{"identity": "42@old@"}, {"identity": "1234@host@"}]}
@@ -91,6 +119,7 @@ class PreviewContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             (state / "acp-password").write_text("disposable-owner")
+            (state / "bootstrap-password").write_text("disposable-bootstrap")
             instance = preview.Preview(state, state)
             with patch.object(preview, "run") as provision, patch.object(instance, "psql", return_value="t") as probe:
                 password = instance.goal_database_password()
@@ -108,6 +137,7 @@ class PreviewContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             (state / "acp-password").write_text("disposable-owner")
+            (state / "bootstrap-password").write_text("disposable-bootstrap")
             instance = preview.Preview(state, state)
             with patch.object(preview, "run", side_effect=RuntimeError("fixture failure")) as provision:
                 with self.assertRaisesRegex(RuntimeError, "fixture failure"):
@@ -115,6 +145,34 @@ class PreviewContracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "initialization incomplete"):
                     instance.goal_database_password()
                 provision.assert_called_once()
+
+    def test_review_profile_requires_exact_owner_dsn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            path = state / "profile.json"
+            body = {"schema_version": "acp.local-reviewer-profile.v1", "schema": "public",
+                    "database_url_file": str(state / "acp-owner-dsn")}
+            path.write_text(json.dumps(body))
+            path.chmod(0o600)
+            self.assertEqual(json.loads(preview.reviewer_profile_bytes(path, state)), body)
+            body["database_url_file"] = "/private/other-database"
+            path.write_text(json.dumps(body))
+            with self.assertRaisesRegex(RuntimeError, "owner DSN"):
+                preview.reviewer_profile_bytes(path, state)
+
+    def test_preview_ports_reused_and_reject_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            path = state / "ports.json"
+            ports = [15001, 15002, 15003, 15004, 15005]
+            path.write_text(json.dumps(ports))
+            path.chmod(0o600)
+            instance = preview.Preview(state, state)
+            self.assertEqual([instance.pg_port, instance.temporal_port, instance.runtime_port,
+                              instance.ops_port, instance.goal_port], ports)
+            path.write_text(json.dumps([15001] * 5))
+            with self.assertRaisesRegex(RuntimeError, "port state"):
+                preview.Preview(state, state)
 
     def fixture_install(self, root):
         for name in preview.INSTALL_FILES:
@@ -158,6 +216,35 @@ class PreviewContracts(unittest.TestCase):
             self.fixture_install(root)
             (root / required[0]).chmod(0o600)
             with self.assertRaisesRegex(RuntimeError, "missing permission"):
+                preview.verify_install(root)
+
+    def test_installed_guard_delivery_is_explicit_and_required(self):
+        required = ("bin/guard-local-reference", "bin/guard-risk-authority",
+                    "docs/guard/local-reference-install.md")
+        self.assertTrue(set(required).issubset(preview.INSTALL_FILES))
+        # Source-mode preview still builds only existing ACP/Runtime programs;
+        # ordinary launcher startup does not auto-run Guard.
+        self.assertNotIn(("guard", "local-reference", "guard-local-reference"),
+                         preview.BUILD_TARGETS)
+        for name in required:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.fixture_install(root)
+                path = root / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, "layout"):
+                    preview.verify_install(root)
+                path.write_bytes(original + b"tampered")
+                with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                    preview.verify_install(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture_install(root)
+            info = root / "BUILD-INFO.txt"
+            info.write_text(info.read_text().replace(preview.GUARD_SHA, "0" * 40))
+            self.rehash(root)
+            with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
                 preview.verify_install(root)
 
     def test_installed_manifest_validates_exact_bytes(self):

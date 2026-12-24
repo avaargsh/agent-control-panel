@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,19 +65,33 @@ func TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture(t *testing.T) {
 	}))
 	defer model.Close()
 	t.Setenv("ACP_DISPOSABLE_ISSUE_MODEL_URL", model.URL+"/v1/chat/completions")
-	testCrossServiceLostACKMode(t, true, true)
+	testCrossServiceLostACKMode(t, true, true, true)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("expected one independent model HTTP request, got %d", n)
 	}
 	t.Log("ACP_SAME_RUN_SYNTHETIC_HTTP_PASS: one independent HTTP request; no duplicate")
 }
 
-func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
-	t.Helper()
-	testCrossServiceLostACKMode(t, issueGoal, false)
+// This is a local test with synthetic admission source and genuine CPU model.
+// It proves same-Run observation and recovery, not user authentication, live
+// public source admission, model-tool selection or business execution.
+func TestCrossServiceSameRunCPUModelRecoveryWithLocalGateway(t *testing.T) {
+	if os.Getenv("ACP_SAME_RUN_CPU_MODEL_FIXTURE") != "1" {
+		t.Skip("requires disposable databases, exact Runtime binary and local CPU Gateway")
+	}
+	if os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL") == "" || os.Getenv("ACP_GOLDEN_PATH") == "1" ||
+		os.Getenv("ACP_DISPOSABLE_ISSUE_MCP_URL") != "" {
+		t.Fatal("CPU model lane requires isolated local Gateway and no MCP dispatch")
+	}
+	testCrossServiceLostACKMode(t, true, true, false)
 }
 
-func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
+func testCrossServiceLostACK(t *testing.T, issueGoal bool) {
+	t.Helper()
+	testCrossServiceLostACKMode(t, issueGoal, false, false)
+}
+
+func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticSource, fixedHTTPModel bool) {
 	t.Helper()
 	if os.Getenv("ACP_CROSS_SERVICE") != "1" {
 		if issueGoal {
@@ -89,6 +104,10 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		t.Fatal("two independent databases and pinned Runtime executable are required")
 	}
 	golden := os.Getenv("ACP_GOLDEN_PATH") == "1"
+	installedGolden := os.Getenv("ACP_INSTALLED_DEVCTL") != ""
+	if installedGolden && !golden {
+		t.Fatal("installed consumer requires Golden Path")
+	}
 	modelEndpoint := os.Getenv("ACP_DISPOSABLE_ISSUE_MODEL_URL")
 	issueDriver := "TestExternalIssueAdmissionTemporalRecovery"
 	if modelEndpoint != "" {
@@ -106,7 +125,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		if golden {
 			t.Fatal("public Issue recovery must not enable workflow execution")
 		}
-		if syntheticModel {
+		if syntheticSource {
 			requireDisposableIssueDatabases(t, acpDSN, runtimeDSN)
 			if modelEndpoint == "" {
 				t.Fatal("synthetic model lane requires its local fixture")
@@ -136,7 +155,24 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if err := runpg.Migrate(ctx, pool); err != nil {
+	migrationPool := pool
+	if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+		u, err := url.Parse(acpDSN)
+		if err != nil || u.Path != "/acp_dev" || u.Hostname() != "127.0.0.1" {
+			t.Fatal("installed ACP database rejected")
+		}
+		password, err := os.ReadFile(os.Getenv("ACP_INSTALLED_ACP_PASSWORD_FILE"))
+		if err != nil {
+			t.Fatal("installed ACP password unavailable")
+		}
+		u.User = url.UserPassword("acp_dev", strings.TrimSpace(string(password)))
+		migrationPool, err = pgxpool.New(ctx, u.String())
+		if err != nil {
+			t.Fatal("installed owner migration pool unavailable")
+		}
+		defer migrationPool.Close()
+	}
+	if err := runpg.Migrate(ctx, migrationPool); err != nil {
 		t.Fatal(err)
 	}
 	repo := runpg.New(pool)
@@ -191,7 +227,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		}
 	}
 	input := []byte(`{ "message": "replay", "number": 9007199254740993 }`)
-	if syntheticModel {
+	if syntheticSource {
 		// Exact Runtime disposable input shape, no source read or source
 		// authorization assertion. The fixture uses only the fixed greeting.
 		input = []byte(`{"kind":"github.issue.fix.v1","issue_url":"https://github.com/avaargsh/tmp/issues/1","issue_snapshot_digest":"sha256:1dbe66a090f87fe6e19af59c00956346b6bfeed8907c31cfe58eb6196addfaad","target_branch":"main","experiment_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","integration_baseline_sha":"c40b13960956eab74c5061e1cac8887194a70d3f","acceptance_rules_digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333","budget":{"max_tokens":1000,"max_runtime_seconds":600,"max_sandbox_seconds":300}}`)
@@ -206,17 +242,16 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		t.Fatal(err)
 	}
 	var goalProcess *disposableGoalProcess
-	if issueGoal && !syntheticModel {
+	if issueGoal && !syntheticSource {
 		intent, input, goalProcess = admitDisposableGitHubIssue(t, ctx, pool, repo, intent)
-	} else if golden {
+	} else if golden && !installedGolden {
 		intent = admitGoldenPathWithLiveIssuer(t, ctx, pool, repo, intent, input)
-	} else {
+	} else if !installedGolden {
 		created, inserted, err := repo.CreateWithInput(ctx, intent, event(1, 1, "agent.run-intent.created"), input)
 		if err != nil || !inserted || created.ID != intent.ID {
 			t.Fatalf("ACP Create: inserted=%v %+v %v", inserted, created, err)
 		}
 	}
-	assertACPOutbox(intent.TenantID, intent.ID, "1:agent.run-intent.created")
 
 	roots, serverCert, acpCert := testSPIFFECertificates(t)
 	dir := t.TempDir()
@@ -259,6 +294,10 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 	addr := listener.Addr().String()
 	_ = listener.Close()
 	origin := "https://" + addr
+	if installedGolden {
+		intent = admitInstalledGolden(t, ctx, pool, repo, intent, input, origin, caFile, acpCertFile, acpKeyFile)
+	}
+	assertACPOutbox(intent.TenantID, intent.ID, "1:agent.run-intent.created")
 	inspector, err := NewClient(origin, "spiffe://example.org/runtime", roots, acpCert)
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +315,19 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 	}
 	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil}, Timeout: 10 * time.Second}
 	defer httpClient.CloseIdleConnections()
+	runtimeProcessDSN := runtimeDSN
+	if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+		u, err := url.Parse(runtimeDSN)
+		if err != nil || u.Path != "/runtime_dev" || u.Hostname() != "127.0.0.1" {
+			t.Fatal("installed Runtime database rejected")
+		}
+		password, err := os.ReadFile(os.Getenv("ACP_INSTALLED_RUNTIME_PASSWORD_FILE"))
+		if err != nil {
+			t.Fatal("installed Runtime password unavailable")
+		}
+		u.User = url.UserPassword("runtime_dev", strings.TrimSpace(string(password)))
+		runtimeProcessDSN = u.String()
+	}
 	start := func() *exec.Cmd {
 		cmd := exec.Command(binary)
 		log, err := os.OpenFile(filepath.Join(dir, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -284,7 +336,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		}
 		cmd.Stdout, cmd.Stderr = log, log
 		cmd.Env = append(goldenPathChildEnvironment(),
-			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_DATABASE_URL="+runtimeProcessDSN,
 			"RUNTIME_TLS_CERT="+certFile,
 			"RUNTIME_TLS_KEY="+keyFile,
 			"RUNTIME_CLIENT_CA="+caFile,
@@ -333,7 +385,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		safetyOrigin = "https://" + safetyAddress
 		safety := exec.Command(binary)
 		safety.Env = append(goldenPathChildEnvironment(),
-			"RUNTIME_DATABASE_URL="+runtimeDSN,
+			"RUNTIME_DATABASE_URL="+runtimeProcessDSN,
 			"RUNTIME_TLS_CERT="+safetyServerCertFile,
 			"RUNTIME_TLS_KEY="+safetyServerKeyFile,
 			"RUNTIME_CLIENT_CA="+guardSafetyCAFile,
@@ -686,7 +738,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 			// A durable model observation is not permission to execute a
 			// subsequent business tool. Verify current catalog binding on
 			// the live-issuer lane only, never on synthetic admission.
-			liveModel := modelEndpoint != "" && !syntheticModel
+			liveModel := modelEndpoint != "" && !syntheticSource
 			ref := runpg.ExecutionAuthorityRef{TenantID: intent.TenantID, RunIntentID: intent.ID,
 				RequestDigest: intent.RequestDigest, RunID: runID}
 			if liveModel {
@@ -741,7 +793,7 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 					runID, intent.TenantID, intent.ID, intent.RequestDigest).Scan(&digest, &tokens); err != nil {
 					t.Fatal("independent same-Run receipt read failed")
 				}
-				if err := verifySameRunReceiptEvidence(output, runID, digest, tokens, syntheticModel); err != nil {
+				if err := verifySameRunReceiptEvidence(output, runID, digest, tokens, fixedHTTPModel); err != nil {
 					t.Fatal(err)
 				}
 				t.Log("ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding, persisted tokens and Worker observation agree")
@@ -819,8 +871,22 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		if err != nil || authority.Ref != ref || authority.Snapshot != intent.PrincipalSnapshot {
 			t.Fatalf("live OAuth accepted Run lost catalog authority: %+v %v", authority, err)
 		}
-		readAuthority, liveEnv := newLiveExecutionAuthorityReader(t, pool, acpDSN, runtimeDSN, runpg.New(pool), ref, intent, releaseArtifact)
+		readAuthority, liveEnv, formalReviewer := newLiveExecutionAuthorityReader(t, pool, acpDSN, runtimeDSN, runpg.New(pool), ref, intent, releaseArtifact)
+		var guardExecutionRole string
 		if composed {
+			executionEnv, quotedRole := startLiveRuntimeGuardExecutionAuthority(t, runtimeDSN, dir, intent.TenantID)
+			guardExecutionRole = quotedRole
+			liveEnv = append(liveEnv, executionEnv...)
+			subject, actor := intent.PrincipalSnapshot.SubjectID, intent.PrincipalSnapshot.ActorID
+			if os.Getenv("ACP_GUARD_BOUND_CONFIG") != "" {
+				// The incoming Runtime mTLS transport fixture is independently
+				// mapped, never the original OAuth admission subject/actor.
+				liveEnv = append(liveEnv,
+					"DECISION_LIVE_GUARD_BOUND_EXPECTED_ACP_SUBJECT="+subject,
+					"DECISION_LIVE_GUARD_BOUND_EXPECTED_ACP_ACTOR="+actor)
+				subject, actor = "runtime-transport-subject", "runtime-transport-actor"
+			}
+			liveEnv = append(liveEnv, "DECISION_LIVE_GUARD_COMPOSED_SUBJECT="+subject, "DECISION_LIVE_GUARD_COMPOSED_ACTOR="+actor, "DECISION_LIVE_GUARD_COMPOSED_WORKLOAD=runtime-worker")
 			liveEnv = append(liveEnv,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_ORIGIN="+safetyOrigin,
 				"DECISION_LIVE_GUARD_COMPOSED_RUNTIME_PEER=spiffe://example.org/ns/runtime/sa/agent-runtime",
@@ -871,88 +937,127 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 		if os.Getenv("ACP_LIVE_CONTINUATION") == "1" {
 			temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_LIVE_CONTINUATION=1")
 		}
-		// A disposable ACP test controller, not Guard or Decision, changes the
-		// *actual Runtime PostgreSQL breaker generation* only after both
-		// Decision and ACP have positively verified the same Run. The Guard
-		// subprocess then makes its final real Runtime safety mTLS read.
-		// Restore the synthetic fault before the later source revocation
-		// assertions. This is never a production breaker transition API.
+		// Test-only controller withdraws SELECT from the separate Runtime
+		// execution reader after the actual ACP capability read; restore only
+		// that specific ACL. No Run/breaker state or production grant changes.
 		var postflightDone chan error
+		var formalReviewerDone chan error
 		if composed {
 			syncDir := t.TempDir()
 			temporal.Env = append(temporal.Env, "DECISION_LIVE_GUARD_COMPOSED_SYNC_DIR="+syncDir)
-			postflightDone = make(chan error, 1)
-			go func() {
-				waitFile := func(filename string) error {
-					deadline := time.Now().Add(3 * time.Minute)
-					for time.Now().Before(deadline) {
-						raw, err := os.ReadFile(filepath.Join(syncDir, filename))
-						if err == nil && string(raw) == runID {
-							return nil
-						}
-						if err != nil && !os.IsNotExist(err) {
-							return fmt.Errorf("%s: %w", filename, err)
-						}
-						select {
-						case <-ctx.Done():
-							return ctx.Err()
-						case <-time.After(40 * time.Millisecond):
-						}
+			if formalReviewer != nil {
+				temporal.Env = append(temporal.Env, "DECISION_LIVE_FORMAL_REVIEWER_GRANT=1")
+				formalReviewerDone = make(chan error, 1)
+				go func() {
+					err := formalReviewer.coordinate(ctx, syncDir)
+					if err != nil {
+						t.Logf("actual formal reviewer controller failed: %v", err)
+						_ = os.WriteFile(filepath.Join(syncDir, "formal-review-failed"), []byte("failed"), 0600)
 					}
-					return fmt.Errorf("missing independent Guard postflight marker %s", filename)
-				}
-				if err := waitFile("postflight-capability-verified"); err != nil {
-					postflightDone <- err
-					return
-				}
-				var original int64
-				err := runtimePool.QueryRow(ctx, `
-					SELECT version FROM runtime_circuit_breakers
-					WHERE scope_kind='RUN' AND scope_id=$1
-				`, runID).Scan(&original)
-				if err != nil || original < 1 {
-					postflightDone <- fmt.Errorf("original Runtime breaker unavailable: %w", err)
-					return
-				}
-				change, err := runtimePool.Exec(ctx, `
-					UPDATE runtime_circuit_breakers
-					SET version=version+1, updated_at=clock_timestamp()
-					WHERE scope_kind='RUN' AND scope_id=$1 AND version=$2
-				`, runID, original)
-				if err != nil || change.RowsAffected() != 1 {
-					postflightDone <- fmt.Errorf("failed isolated breaker CAS: %v", err)
-					return
-				}
-				if err := os.WriteFile(filepath.Join(syncDir, "postflight-breaker-changed"), []byte(runID), 0600); err != nil {
-					postflightDone <- err
-					return
-				}
-				deniedErr := waitFile("postflight-denied")
-				// Even after a test failure, restore only the exact fixture
-				// value that this controller changed and never overwrite a
-				// concurrent unrelated breaker generation.
-				restore, restoreErr := runtimePool.Exec(ctx, `
-					UPDATE runtime_circuit_breakers
-					SET version=$2,updated_at=clock_timestamp()
-					WHERE scope_kind='RUN' AND scope_id=$1 AND version=$3
-				`, runID, original, original+1)
-				if restoreErr != nil || restore.RowsAffected() != 1 {
-					postflightDone <- fmt.Errorf("failed isolated breaker cleanup: %v; postflight: %v", restoreErr, deniedErr)
-					return
-				}
-				if deniedErr != nil {
-					postflightDone <- deniedErr
-					return
-				}
-				if err := os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600); err != nil {
-					postflightDone <- err
-					return
-				}
-				postflightDone <- nil
-			}()
+					formalReviewerDone <- err
+				}()
+			}
+			if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" {
+				postflightDone = make(chan error, 1)
+				go func() {
+					waitFile := func(filename string) error {
+						deadline := time.Now().Add(3 * time.Minute)
+						for time.Now().Before(deadline) {
+							raw, err := os.ReadFile(filepath.Join(syncDir, filename))
+							if err == nil && string(raw) == runID {
+								return nil
+							}
+							if err != nil && !os.IsNotExist(err) {
+								return err
+							}
+							select {
+							case <-ctx.Done():
+								return ctx.Err()
+							case <-time.After(40 * time.Millisecond):
+							}
+						}
+						return fmt.Errorf("missing independent Guard marker %s", filename)
+					}
+					if err := waitFile("postflight-capability-verified"); err != nil {
+						postflightDone <- err
+						return
+					}
+					if _, err := runtimePool.Exec(ctx, "REVOKE SELECT ON runtime_current_attempts FROM "+guardExecutionRole); err != nil {
+						postflightDone <- fmt.Errorf("isolated execution reader revoke: %w", err)
+						return
+					}
+					restore := func() error {
+						_, err := runtimePool.Exec(context.Background(), "GRANT SELECT ON runtime_current_attempts TO "+guardExecutionRole)
+						return err
+					}
+					if err := os.WriteFile(filepath.Join(syncDir, "postflight-execution-acl-revoked"), []byte(runID), 0600); err != nil {
+						_ = restore()
+						postflightDone <- err
+						return
+					}
+					deniedErr := waitFile("postflight-denied")
+					if err := restore(); err != nil {
+						postflightDone <- fmt.Errorf("restore isolated execution ACL: %w", err)
+						return
+					}
+					if deniedErr != nil {
+						postflightDone <- deniedErr
+						return
+					}
+					postflightDone <- os.WriteFile(filepath.Join(syncDir, "postflight-restored"), []byte(runID), 0600)
+				}()
+			}
 		}
-		out, runErr := temporal.CombinedOutput()
-		if composed {
+		var out []byte
+		var runErr error
+		if os.Getenv("ACP_INSTALLED_DEVCTL") != "" {
+			if !composed || os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" {
+				t.Fatal("installed consumer requires composed known read Golden Path")
+			}
+			statusDir := t.TempDir()
+			temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_INSTALLED_STATUS_DIR="+statusDir)
+			if os.Getenv("ACP_SRE_MODEL_READBACK_PYTHON") != "" {
+				temporal.Env = append(temporal.Env, "RUNTIME_EXTERNAL_INSTALLED_MODEL_READBACK=1")
+			}
+			if literal := os.Getenv("ACP_INSTALLED_LITERAL_WORKER"); literal != "" {
+				temporal.Env = append(temporal.Env, "RUNTIME_LITERAL_COMPOSED_WORKER="+literal, "RUNTIME_LITERAL_COMPOSED_PASSWORD_FILE="+os.Getenv("ACP_INSTALLED_RUNTIME_PASSWORD_FILE"))
+			}
+			var logs bytes.Buffer
+			stream := io.MultiWriter(&logs, os.Stdout)
+			temporal.Stdout, temporal.Stderr = stream, stream
+			if e := temporal.Start(); e != nil {
+				t.Fatal(e)
+			}
+			done := make(chan error, 1)
+			exited := make(chan struct{})
+			go func() { done <- temporal.Wait(); close(exited) }()
+			waited := false
+			defer func() {
+				if !waited {
+					_ = temporal.Process.Kill()
+					<-done
+					t.Logf("actual Runtime driver evidence: %s", logs.Bytes())
+				}
+			}()
+			verifyInstalledGoldenStatus(t, ctx, pool, runtimePool, accepted, statusDir, certFile, keyFile, caFile, acpCertFile, acpKeyFile, exited)
+			runErr = <-done
+			waited = true
+			out = logs.Bytes()
+		} else {
+			out, runErr = temporal.CombinedOutput()
+		}
+		if formalReviewerDone != nil {
+			select {
+			case err := <-formalReviewerDone:
+				if err != nil {
+					t.Fatalf("formal reviewer coordinator: %v %s", err, out)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("missing formal reviewer grant completion: %s", out)
+			}
+			t.Log("ACP_FORMAL_REVIEWER_SAME_OPERATION_PASS real_oidc=true exact_action_mtls=true issue=1 audit=2 revoked=true")
+		}
+		if postflightDone != nil {
 			select {
 			case err := <-postflightDone:
 				if err != nil {
@@ -970,9 +1075,18 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 				!bytes.Contains(out, []byte("actual same-Run DecisionRecord "))) {
 			t.Fatal("missing actual independently verified DecisionRecord PASS evidence")
 		}
+		if os.Getenv("ACP_DECISION_TRUSTED_TURN_BIN") != "" &&
+			(!bytes.Contains(out, []byte("TRUSTED_DECISION_PROCESS_RESTART_PASS")) ||
+				!bytes.Contains(out, []byte("TRUSTED_DECISION_ATTESTOR_ACL_DRIFT_DENIED"))) {
+			t.Fatal("missing real trusted Decision process restart and attestor drift evidence")
+		}
+		continuationPhase := "DECISION_ACCEPTED"
+		if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") == "1" {
+			continuationPhase = "KNOWN_READ_COMMITTED"
+		}
 		if os.Getenv("ACP_LIVE_CONTINUATION") == "1" &&
 			(!bytes.Contains(out, []byte("actual Runtime continuation SIGKILL recovered Run "+runID)) ||
-				!bytes.Contains(out, []byte("DECISION_ACCEPTED; live source revocation denied"))) {
+				!bytes.Contains(out, []byte(continuationPhase+"; live source revocation denied"))) {
 			t.Fatal("missing actual post-acceptance Worker SIGKILL and source revocation evidence")
 		}
 		if os.Getenv("ACP_LIVE_GUARD_STEP") == "1" &&
@@ -985,10 +1099,13 @@ func testCrossServiceLostACKMode(t *testing.T, issueGoal, syntheticModel bool) {
 			t.Fatal("missing independently compiled EngageGuard client positive and revoked negative evidence")
 		}
 		if composed &&
-			(!bytes.Contains(out, []byte("real ComposedRunVerifier verified three authorities on same-Run "+runID)) ||
-				!bytes.Contains(out, []byte("real ComposedRunVerifier denied live postflight breaker drift same-Run "+runID)) ||
-				!bytes.Contains(out, []byte("real ComposedRunVerifier denied revoked source same-Run "+runID))) {
-			t.Fatal("missing independently authenticated triple-authority and postflight breaker-denial evidence")
+			(!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=verified run="+runID)) ||
+				(os.Getenv("GUARD_EXTERNAL_KNOWN_READ") != "1" && !bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=postflight run="+runID))) ||
+				!bytes.Contains(out, []byte("GUARD_LIVE_FOUR_AUTHORITY_CANDIDATE_PASS phase=revoked run="+runID))) {
+			t.Fatal("missing independently authenticated four-authority and postflight ACL-denial evidence")
+		}
+		if os.Getenv("GUARD_EXTERNAL_KNOWN_READ") == "1" && (!bytes.Contains(out, []byte("RUNTIME_KNOWN_READ_WORKFLOW_PASS run="+runID)) || !bytes.Contains(out, []byte("GUARD_KNOWN_READ_RESULT_PASS run="+runID))) {
+			t.Fatal("missing actual known read terminal evidence")
 		}
 		t.Logf("same-Run Temporal evidence:\n%s", out)
 		if id := assertOne(); id != runID {

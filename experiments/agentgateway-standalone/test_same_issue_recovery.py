@@ -109,6 +109,37 @@ class SameIssueRecoveryTest(unittest.TestCase):
             with self.subTest(suffix=suffix):
                 self.assertEqual(stage.failure_stage(prefix + cause + suffix), expected)
 
+    def test_same_cpu_fixture_only_forwards_local_fixture_configuration(self):
+        output = (
+            f'ACP_SAME_RUN_MODEL_RECOVERY_PASS: {self.run_id}\n'
+            f'EXTERNAL_ISSUE_MODEL_RECOVERY_PASS: same Run {self.run_id}; one request and receipt; business state unchanged\n'
+            'ACP_SAME_RUN_RECEIPT_READBACK_PASS: exact binding\n'
+            'Replacement Worker reused one durable v20 model receipt (19 generated tokens); business Run remains QUEUED.\n'
+            '--- PASS: TestCrossServiceSameRunCPUModelRecoveryWithLocalGateway (1.0s)\n')
+        self.env['ACP_REAL_IDP_SECRET'] = 'never-forward'
+        endpoint = 'http://127.0.0.1:12345/v1/chat/completions'
+        def invoke():
+            return stage.run_same_cpu_fixture(pathlib.Path('/tmp/acp.test'), endpoint, self.env)
+        with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')) as run:
+            self.assertEqual(invoke(), (self.run_id, 19))
+        forwarded = run.call_args.kwargs['env']
+        self.assertEqual(forwarded['ACP_SAME_RUN_CPU_MODEL_FIXTURE'], '1')
+        self.assertNotIn('ACP_REAL_IDP_SECRET', forwarded)
+        self.assertNotIn('ACP_DISPOSABLE_ISSUE_GOAL_API_BIN', forwarded)
+        self.assertNotIn('ACP_DISPOSABLE_ISSUE_MCP_URL', forwarded)
+        for invalid in (output.replace('--- PASS:', '--- SKIP:'),
+                        output.replace('ACP_SAME_RUN_RECEIPT_READBACK_PASS:', 'missing'),
+                        output.replace('(19 ', '(25 '),
+                        output.replace('same Run '+self.run_id, 'same Run '+ '0'*36),
+                        output+output, output+self.binding, output+self.tool_binding):
+            with self.subTest(invalid=invalid), patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, invalid, '')):
+                with self.assertRaises(RuntimeError):
+                    invoke()
+        with patch.object(stage.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                stage.run_same_cpu_fixture(pathlib.Path('/tmp/acp.test'), 'https://example.invalid/v1/chat/completions', self.env)
+            run.assert_not_called()
+
     def test_one_gateway_record(self):
         good = 'http.path=/v1/chat/completions http.status=200 gen_ai.usage.output_tokens=19 duration=0.1'
         self.assertTrue(stage.single_model_record([good], 19))

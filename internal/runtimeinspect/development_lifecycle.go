@@ -5,7 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
+	"regexp"
+	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avaargsh/agent-control-panel/internal/runintent"
@@ -17,7 +21,8 @@ type RunStatus string
 
 type LifecycleInspection struct {
 	Inspection
-	RunStatus RunStatus
+	RunStatus       RunStatus
+	KnownReadResult *KnownReadResult
 }
 
 // DevelopmentLifecycleReader is an opt-in, read-only adapter. It is not a
@@ -98,12 +103,26 @@ func (r *DevelopmentLifecycleReader) Read(ctx context.Context, scope InspectRequ
 		return LifecycleInspection{}, ErrUnavailable
 	}
 	status, ok := stringField(fields, "run_status")
-	if !ok || len(fields) != 8 || string(fields["created"]) != "false" {
+	if !ok || (len(fields) != 8 && len(fields) != 9) || string(fields["created"]) != "false" {
 		return LifecycleInspection{}, ErrInvalidResponse
 	}
 	switch status {
 	case "QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED":
 	default:
+		return LifecycleInspection{}, ErrInvalidResponse
+	}
+	var result *KnownReadResult
+	if data, exists := fields["known_read_result"]; exists {
+		if status != "SUCCEEDED" || len(fields) != 9 {
+			return LifecycleInspection{}, ErrInvalidResponse
+		}
+		var e error
+		result, e = parseKnownReadResult(data)
+		if e != nil {
+			return LifecycleInspection{}, e
+		}
+		delete(fields, "known_read_result")
+	} else if len(fields) != 8 {
 		return LifecycleInspection{}, ErrInvalidResponse
 	}
 	delete(fields, "run_status")
@@ -115,5 +134,36 @@ func (r *DevelopmentLifecycleReader) Read(ctx context.Context, scope InspectRequ
 	if err != nil || found.Status != Found || found.RunID != intent.RunID || found.WorkflowID != intent.WorkflowID {
 		return LifecycleInspection{}, ErrInvalidResponse
 	}
-	return LifecycleInspection{Inspection: found, RunStatus: RunStatus(status)}, nil
+	return LifecycleInspection{Inspection: found, RunStatus: RunStatus(status), KnownReadResult: result}, nil
+}
+
+type KnownReadResult struct {
+	OperationID    string    `json:"operation_id"`
+	AttemptID      string    `json:"attempt_id"`
+	EvidenceDigest string    `json:"evidence_digest"`
+	Value          string    `json:"value"`
+	ObservedAt     time.Time `json:"observed_at"`
+}
+
+var knownReadDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func parseKnownReadResult(raw []byte) (*KnownReadResult, error) {
+	fields, e := uniqueObject(raw)
+	if e != nil || len(fields) != 5 {
+		return nil, ErrInvalidResponse
+	}
+	for _, k := range []string{"operation_id", "attempt_id", "evidence_digest", "value", "observed_at"} {
+		if _, ok := stringField(fields, k); !ok {
+			return nil, ErrInvalidResponse
+		}
+	}
+	var r KnownReadResult
+	if json.Unmarshal(raw, &r) != nil || !canonicalUUID.MatchString(r.OperationID) || !canonicalUUID.MatchString(r.AttemptID) || r.OperationID == "00000000-0000-0000-0000-000000000000" || r.AttemptID == "00000000-0000-0000-0000-000000000000" || !knownReadDigest.MatchString(r.EvidenceDigest) || r.ObservedAt.IsZero() {
+		return nil, ErrInvalidResponse
+	}
+	value, e := strconv.ParseFloat(r.Value, 64)
+	if e != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || strconv.FormatFloat(value, 'g', -1, 64) != r.Value {
+		return nil, ErrInvalidResponse
+	}
+	return &r, nil
 }

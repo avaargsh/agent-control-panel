@@ -75,6 +75,9 @@ jobs:
             test -x "bin/$command"
           done
           test "$(find bin -maxdepth 1 -type f | wc -l)" -eq 7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0 immutable commit
+        with:
+          node-version: '22'
       - name: Verify the extracted offline preview using built executables
         shell: bash
         env:
@@ -89,12 +92,7 @@ jobs:
           preview_version="preview-$revision"
           [[ "$ACP_PREVIEW_BUILD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
           demo=$(mktemp -d "$RUNNER_TEMP/acp-goal-demo.XXXXXX")
-          service_pid=
           cleanup() {
-            if [[ -n "$service_pid" ]]; then
-              kill -KILL "$service_pid" 2>/dev/null || true
-              wait "$service_pid" 2>/dev/null || true
-            fi
             rm -rf -- "$demo"
           }
           trap cleanup EXIT
@@ -120,77 +118,29 @@ jobs:
           (cd "$payload"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
           tar -C "$demo" -czf "$output/$root.tar.gz" "$root"
           (cd "$output"; sha256sum "$root.tar.gz" > "$root.tar.gz.sha256"; sha256sum -c "$root.tar.gz.sha256")
-          mkdir "$demo/unpacked"
-          tar -C "$demo/unpacked" -xzf "$output/$root.tar.gz"
-          cd "$demo/unpacked/$root"
-          sha256sum -c SHA256SUMS
-          test "$(find . -type f | wc -l)" -eq 6
-          test "$(find bin -type f | wc -l)" -eq 2
-          grep -Fx "tested_commit=$revision" BUILD-INFO.txt
-          grep -Fx "preview_version=$preview_version" BUILD-INFO.txt
-          grep -Fx "build_date=$ACP_PREVIEW_BUILD_DATE" BUILD-INFO.txt
-          expected_version="$(printf 'agent-control-panel version %s\ncommit: %s\nbuild date: %s\nmodified: false\n' \
-            "$preview_version" "$revision" "$ACP_PREVIEW_BUILD_DATE")"
-          for flag in -version --version; do
-            actual_version="$(env -i PATH="$PATH" LISTEN_ADDR=invalid ./bin/agent-control-panel "$flag")"
-            test "$actual_version" = "$expected_version"
-          done
+          # Run the same fail-closed user-facing verifier against the real
+          # packaged bytes. It validates the independent known fixture,
+          # read-only HTTP boundary and owned process shutdown.
+          python3 -B deploy/dev/test-offline-preview.py
+          digest="$(sha256sum "$output/$root.tar.gz" | cut -d ' ' -f1)"
+          python3 -B deploy/dev/offline-preview.py doctor --archive "$output/$root.tar.gz" \
+            --expect-source "$revision" --expect-sha256 "$digest" --json | tee "$demo/doctor.json"
+          jq -e '.overall=="pass" and .business_verification=="not_run" and .dispatch==false and .production==false' "$demo/doctor.json"
+          mkdir -m 0700 "$demo/browser-install"
+          python3 -B deploy/dev/offline-preview.py verify --archive "$output/$root.tar.gz" \
+            --expect-source "$revision" --expect-sha256 "$digest" --extract-to "$demo/browser-install" --json | tee "$demo/verification.json"
+          jq -e --arg revision "$revision" --arg head "$SOURCE_HEAD_SHA" --arg tree "$(git rev-parse HEAD^{tree})" '.overall=="pass" and .source_sha==$revision and .source_head==$head and .source_tree==$tree and .business_verification=="synthetic_goal_proposal_and_operations" and .evidence.owned_process_stopped==true and .dispatch==false and .production==false' "$demo/verification.json"
           printf 'ACP_PREVIEW_METADATA_PASS tested_commit=%s preview_version=%s build_date=%s\n' \
             "$revision" "$preview_version" "$ACP_PREVIEW_BUILD_DATE"
-          manifest=docs/examples/issue-goal.example.json
-          env -i PATH="$PATH" ./bin/acp-goal prepare --file "$manifest" > "$demo/proposal.json"
-          env -i PATH="$PATH" ./bin/acp-goal prepare --file - < "$manifest" > "$demo/stdin.json"
-          cmp "$demo/proposal.json" "$demo/stdin.json"
-          python3 - "$manifest" "$demo/proposal.json" <<'PY'
-          import base64, json, sys
-          from pathlib import Path
-          manifest, proposal = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
-          assert set(proposal) == {"schema", "target", "idempotency_key", "request_digest", "execution_input_base64"}
-          assert proposal["schema"] == "acp.issue-goal-submission/v1"
-          assert proposal["target"] == manifest["target"]
-          assert proposal["idempotency_key"] == manifest["idempotency_key"]
-          assert isinstance(proposal["request_digest"], str) and proposal["request_digest"]
-          expected = {k: v for k, v in manifest.items() if k not in {"schema_version", "target", "idempotency_key"}}
-          expected["kind"] = "github.issue.fix.v1"
-          assert json.loads(base64.b64decode(proposal["execution_input_base64"], validate=True)) == expected
-          PY
-          if printf '%s\n' '{}' | env -i PATH="$PATH" ./bin/acp-goal prepare --file - > "$demo/rejected.json" 2> "$demo/rejected.err"; then
-            echo 'invalid offline manifest was accepted' >&2
-            exit 1
-          fi
-          test ! -s "$demo/rejected.json"
           echo ACP_OFFLINE_GOAL_DEMO_PASS
-          env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 ./bin/agent-control-panel > "$demo/operations.log" 2>&1 &
-          service_pid=$!
-          addr=
-          for ((attempt=0; attempt<100; attempt++)); do
-            addr="$(sed -nE 's/.*control plane listening.* addr=(127\.0\.0\.1:[1-9][0-9]*).*/\1/p' "$demo/operations.log")"
-            [[ -z "$addr" ]] || break
-            kill -0 "$service_pid" 2>/dev/null || { cat "$demo/operations.log" >&2; exit 1; }
-            sleep 0.1
-          done
-          [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]
-          base="http://$addr"
-          http=(curl --noproxy '*' --silent --show-error --max-time 3)
-          [[ "$("${http[@]}" --fail "$base/livez")" == ok ]]
-          [[ "$("${http[@]}" --fail "$base/readyz")" == ready ]]
-          "${http[@]}" --fail "$base/api/v1/meta" | jq -e '. == {"service":"agent-control-panel","api_version":"v1"}' >/dev/null
-          "${http[@]}" --fail "$base/operations" > "$demo/operations.html"
-          grep -F 'No task admission or execution' "$demo/operations.html"
-          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/operations")" == 405 ]]
-          [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/run-intents")" == 404 ]]
-          kill -TERM "$service_pid"
-          for ((attempt=0; attempt<200; attempt++)); do
-            kill -0 "$service_pid" 2>/dev/null || break
-            sleep 0.1
-          done
-          if kill -0 "$service_pid" 2>/dev/null; then
-            echo 'installed Operations did not exit after SIGTERM' >&2
-            exit 1
-          fi
-          wait "$service_pid"
-          service_pid=
-          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' "$revision" "$SOURCE_HEAD_SHA"
+          chrome="$(command -v google-chrome || command -v chromium)"
+          test -x "$chrome"
+          "$chrome" --version
+          node --check deploy/dev/test-operations-browser.mjs
+          timeout 150s node deploy/dev/test-operations-browser.mjs "$chrome" \
+            "$demo/browser-install/$root/bin/agent-control-panel" "$RUNNER_TEMP/acp-operations-browser" "$revision"
+          printf 'ACP_OFFLINE_PREVIEW_PASS tested_commit=%s source_head=%s operations=real_process goal=offline dispatch=false production=false\n' \
+            "$revision" "$SOURCE_HEAD_SHA"
       - name: Reject a linked Makefile output directory
         run: |
           make clean
@@ -311,6 +261,25 @@ jobs:
           grep -Fq 'WORKSPACE_PINNED_EVIDENCE_PASS: historical=2 denied_before_provider=18 corrupt_missing_cancelled=denied; no mutation' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
+      - name: Require real PostgreSQL Workspace context and reference regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/workspace-context-pg.log"
+          go test -race -count=1 -v -run '^(TestWorkspaceContextSizeLimitBeforeProviderRead|TestWorkspaceContextReadBoundToPersistentManifest|TestWorkspaceContextArtifactRef|TestWorkspaceContextReadFromArtifactRef)$' ./internal/runintent/postgres | tee "$log"
+          for probe in TestWorkspaceContextSizeLimitBeforeProviderRead TestWorkspaceContextReadBoundToPersistentManifest TestWorkspaceContextArtifactRef TestWorkspaceContextReadFromArtifactRef; do
+            grep -Fq -- "--- PASS: $probe (" "$log"
+          done
+          for leaf in empty oversize authority duplicate content digest; do
+            grep -Fq -- "--- PASS: TestWorkspaceContextArtifactRef/$leaf (" "$log"
+          done
+          for leaf in empty oversize authority duplicate other_asset; do
+            grep -Fq -- "--- PASS: TestWorkspaceContextReadFromArtifactRef/$leaf (" "$log"
+          done
+          if grep -E -- '--- SKIP: TestWorkspaceContext(SizeLimitBeforeProviderRead|ReadBoundToPersistentManifest|ArtifactRef|ReadFromArtifactRef)(/| )' "$log"; then
+            exit 1
+          fi
       # The regular PR checkout above tests GitHub's synthetic merge commit.
       # Security approval additionally needs the literal immutable PR source:
       # do not pass synthetic-merge tests off as source HEAD evidence.
@@ -341,7 +310,7 @@ jobs:
           go test -race -count=1 -v -run '^(TestDASEntitlementMigration|TestDASEntitlementRestrictedReader)$' ./internal/runintent/postgres | tee "$das_log"
           grep -Fq -- '--- PASS: TestDASEntitlementMigration (' "$das_log"
           grep -Fq -- '--- PASS: TestDASEntitlementRestrictedReader (' "$das_log"
-          grep -Fq 'DAS_ENTITLEMENT_MIGRATION_PASS: empty_v14_upgrade durable_ledger weakened_schema_denied' "$das_log"
+          grep -Fq 'DAS_ENTITLEMENT_MIGRATION_PASS: empty_v16_upgrade durable_ledger weakened_schema_denied' "$das_log"
           grep -Fq 'DAS_ENTITLEMENT_RESTRICTED_READER_PASS: tenant_scope read_only no_cross_tenant' "$das_log"
       - name: Verify literal source HEAD security regression and race
         if: github.event_name == 'pull_request'
@@ -372,6 +341,14 @@ jobs:
             echo 'source HEAD trace-read catalog test was skipped' >&2
             exit 1
           fi
+          test -n "$PGTEST_DSN"
+          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee source-preapproval-workspace.log
+          grep -F -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' source-preapproval-workspace.log
+          grep -F 'ACP_PREAPPROVAL_WORKSPACE_PG_FILE_PASS' source-preapproval-workspace.log
+          grep -F 'ACP_PREAPPROVAL_WORKSPACE_ROLE_PASS' source-preapproval-workspace.log
+          if grep -F -- '--- SKIP: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease' source-preapproval-workspace.log; then
+            exit 1
+          fi
           go test -race -count=1 ./cmd/acp-authority-api
           test -n "$PGTEST_DSN"
           go test -race -count=1 -v -run '^TestAuthorityCutoverPostgres(DrainPrimitive|GenerationCAS|StoreContract|Migration|LedgerACL)$' ./cmd/acp-authority-api | tee cutover-probes.log
@@ -391,7 +368,38 @@ jobs:
             echo 'Guard cancellation regression skipped' >&2
             exit 1
           fi
+      - name: Require exact-source Reviewer Authority migration and recovery evidence
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/reviewer-authority-source.log"
+          go test -race -count=1 -v -run '^TestReviewer(GrantV15ForwardMigration|GrantV15RejectsDrift|RevocationV16RejectsCatalogDrift)$' ./internal/runintent/postgres | tee "$log"
+          go test -race -count=1 -v -run '^TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)$' ./cmd/acp-authority-api | tee -a "$log"
+          base=TestReviewerWriterTenantRLSPrototype
+          v18=$base/versioned_catalog_lock_activation
+          v19=$v18/versioned_owner_audit_ledger
+          v20=$v19/versioned_audit_writer_activation
+          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction"; do
+            grep -Fq -- "--- PASS: $probe (" "$log"
+          done
+          if grep -E -- '--- SKIP: TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)' "$log"; then
+            echo 'Required reviewer security probe skipped' >&2
+            exit 1
+          fi
+          echo "REVIEWER_AUTHORITY_EXACT_SOURCE_PASS=$EXPECTED_SOURCE_SHA"
       # Keep the tested archive only after the existing merge/source gates pass.
+      - name: Store actual Operations browser evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
+        with:
+          name: acp-operations-browser-${{ github.sha }}
+          path: ${{ runner.temp }}/acp-operations-browser/
+          if-no-files-found: error
+          retention-days: 7
       - name: Store verified offline preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
         with:
@@ -403,11 +411,90 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  protected-compute-observation:
+    name: Source-pinned Guard protected compute observation (non-production)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      PGTEST_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
+      ACP_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      GUARD_SOURCE_SHA: 08167d8797bab5d3545652a6839b93f8a72f1156
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: acp
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/EngageGuard
+          ref: 08167d8797bab5d3545652a6839b93f8a72f1156
+          path: guard
+          persist-credentials: false
+      - name: Verify independent source pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C acp rev-parse HEAD)" = "$ACP_SOURCE_SHA"
+          test "$(git -C guard rev-parse HEAD)" = "$GUARD_SOURCE_SHA"
+          printf 'acp=%s guard=%s production=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Compile independent Guard consumer
+        working-directory: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.26.12
+          go mod verify
+          go test -race -c -o "$RUNNER_TEMP/guard-compute-observation.test" ./internal/admission
+          test -x "$RUNNER_TEMP/guard-compute-observation.test"
+          "$RUNNER_TEMP/guard-compute-observation.test" -test.list '^TestExternalACPProtectedComputeCandidateObservation$' | grep -Fx TestExternalACPProtectedComputeCandidateObservation
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Require real PostgreSQL and independent Guard mTLS observation
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.5
+          test -n "$PGTEST_DSN"
+          test "$(git rev-parse HEAD)" = "$ACP_SOURCE_SHA"
+          test "$(git -C ../guard rev-parse HEAD)" = "$GUARD_SOURCE_SHA"
+          go mod verify
+          export ACP_GUARD_COMPUTE_TEST_BIN="$RUNNER_TEMP/guard-compute-observation.test"
+          log="$RUNNER_TEMP/protected-compute-observation.log"
+          go test -race -count=1 -v -run '^TestPreApprovalWorkspaceLivePostgresAndPinnedRelease$' ./internal/authorityhttp | tee "$log"
+          grep -Fq -- '--- PASS: TestPreApprovalWorkspaceLivePostgresAndPinnedRelease (' "$log"
+          grep -Fq 'ACP_PROTECTED_COMPUTE_LIVE_PG_FILE_PASS' "$log"
+          grep -Fq 'ACP_PROTECTED_COMPUTE_UNPROVEN_OWNER_DENIED cases=3 direct_run=observed production=false permit=false' "$log"
+          grep -Fq 'ACP_GUARD_PROTECTED_COMPUTE_EXTERNAL_CANDIDATE_PASS phases=4 pg=real mtls=real production=false permit=false' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          printf 'ACP_GUARD_COMPUTE_OBSERVATION_SOURCE_PASS acp=%s guard=%s production=false permit=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
+
   approval-recovery:
     runs-on: ubuntu-latest
     env:
       GUARD_PG_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
-      GUARD_APPROVAL_SHA: f9f9fa25422ae152038a9c966a7219ab0a97352b
+      GUARD_APPROVAL_SHA: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
       EXPECTED_ACP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     services:
       postgres:
@@ -445,9 +532,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
         with:
           repository: avaargsh/EngageGuard
-          ref: f9f9fa25422ae152038a9c966a7219ab0a97352b
+          ref: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
           path: guard-approval-source
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.26.12'
+          cache: false
       - name: Require actual ACP process, Guard mTLS and PostgreSQL recovery
         shell: bash
         working-directory: guard-approval-source

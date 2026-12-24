@@ -28,6 +28,7 @@ import (
 )
 
 const protectedTestPeer = "spiffe://example.org/ns/guard/sa/engageguard"
+const protectedTestServerPeer = "spiffe://example.org/ns/acp/sa/authority"
 
 type protectedRunReaderFixture struct {
 	authority Snapshot
@@ -112,7 +113,7 @@ func testProtectedTLS(t *testing.T, peer string) (tls.Certificate, tls.Certifica
 		}
 		return tls.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: key, Leaf: parsed}
 	}
-	return makeCert(2, x509.ExtKeyUsageServerAuth, ""),
+	return makeCert(2, x509.ExtKeyUsageServerAuth, protectedTestServerPeer),
 		makeCert(3, x509.ExtKeyUsageClientAuth, peer), roots
 }
 

@@ -122,7 +122,9 @@ func (r *Repository) create(ctx context.Context, intent runintent.Intent, event 
 		"admission_issuer, admission_external_subject, admission_client_id) " +
 		"VALUES ($1::uuid, $2, $3, '" + operationCreate + "', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, " +
 		"$15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27) " +
-		"ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING " +
+		// Either unique index can detect a concurrent retry first. Only the
+		// scoped idempotency lookup below can authorize returning a replay.
+		"ON CONFLICT DO NOTHING " +
 		"RETURNING " + selectIntentColumns
 
 	persisted, err := scanIntent(tx.QueryRow(ctx, query,
@@ -141,6 +143,11 @@ func (r *Repository) create(ctx context.Context, intent runintent.Intent, event 
 			"SELECT "+selectIntentColumns+" FROM run_intents WHERE tenant_id = $1 AND principal_id = $2 AND operation = $3 AND idempotency_key = $4",
 			intent.TenantID, intent.PrincipalID, operationCreate, intent.IdempotencyKey,
 		))
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			// A conflicting proposed ID belongs to another creation key.
+			// Do not disclose that row or treat it as a successful replay.
+			return runintent.Intent{}, false, ErrIdempotencyConflict
+		}
 		if lookupErr != nil {
 			return runintent.Intent{}, false, fmt.Errorf("load idempotency replay: %w", lookupErr)
 		}
@@ -206,6 +213,18 @@ func (r *Repository) Get(ctx context.Context, tenantID, id string) (runintent.In
 // transaction. The row lock and version predicate protect concurrent writers;
 // the transition check prevents callers from skipping domain states.
 func (r *Repository) CompareAndSwap(ctx context.Context, tenantID, id string, expectedVersion uint64, next runintent.Intent, event Event) (runintent.Intent, error) {
+	return r.compareAndSwap(ctx, tenantID, id, expectedVersion, next, event, nil)
+}
+
+// CompareAndSwapCatalogClaim binds the original current catalog grant to
+// the same transaction as claiming or expiring a lease. Finalizing a
+// Runtime outcome is deliberately separate: revocation must not erase the
+// durable fact that a previously authorized request may have reached Runtime.
+func (r *Repository) CompareAndSwapCatalogClaim(ctx context.Context, tenantID, id string, expectedVersion uint64, next runintent.Intent, event Event, claims CatalogClaims) (runintent.Intent, error) {
+	return r.compareAndSwap(ctx, tenantID, id, expectedVersion, next, event, &claims)
+}
+
+func (r *Repository) compareAndSwap(ctx context.Context, tenantID, id string, expectedVersion uint64, next runintent.Intent, event Event, claims *CatalogClaims) (runintent.Intent, error) {
 	if r == nil || r.pool == nil {
 		return runintent.Intent{}, errors.New("postgres run intent repository is not configured")
 	}
@@ -256,6 +275,16 @@ func (r *Repository) CompareAndSwap(ctx context.Context, tenantID, id string, ex
 		current.Status == runintent.Unknown && next.Status == runintent.Reconciling
 	if acquiringLease && next.FenceToken != current.FenceToken+1 {
 		return runintent.Intent{}, ErrFenceRegression
+	}
+	if claims != nil {
+		expiringLease := (current.Status == runintent.Dispatching || current.Status == runintent.Reconciling) &&
+			next.Status == runintent.Unknown && next.FenceToken == current.FenceToken+1
+		if !acquiringLease && !expiringLease {
+			return runintent.Intent{}, ErrInvalidTransition
+		}
+		if err := verifyCatalogIntent(ctx, tx, current, *claims); err != nil {
+			return runintent.Intent{}, err
+		}
 	}
 	if event.AggregateVersion != next.Version {
 		return runintent.Intent{}, ErrInvalidEvent
@@ -320,6 +349,17 @@ func (r *Repository) CompareAndSwap(ctx context.Context, tenantID, id string, ex
 	}
 	if err := insertEvent(ctx, tx, event); err != nil {
 		return runintent.Intent{}, fmt.Errorf("insert RunIntent transition event: %w", err)
+	}
+	if claims != nil {
+		// An Outbox insert can wait on a database lock after the catalog
+		// check. Do not commit a new claim using an already expired token.
+		var stillActive bool
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp() < $1::timestamptz", claims.ExpiresAt).Scan(&stillActive); err != nil {
+			return runintent.Intent{}, ErrCatalogUnavailable
+		}
+		if !stillActive {
+			return runintent.Intent{}, ErrCatalogDenied
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return runintent.Intent{}, fmt.Errorf("commit RunIntent transition: %w", err)

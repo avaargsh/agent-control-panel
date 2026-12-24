@@ -129,8 +129,20 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-runtime
-          ref: b5e2a7473189c7be5f27ccd6a17642c5b75e2459
+          ref: 495375a171a597216db12eeff3cf2b7cefaf4976
           path: runtime-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: avaargsh/EngageGuard
+          ref: b8c5772e4c9d21308e15fdea90818deea0839b7a
+          path: guard-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: avaargsh/agent-decision
+          ref: ad1bf24994bcf086e450c73d205a9c695bec0734
+          path: decision-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
@@ -168,7 +180,7 @@ jobs:
             log="$RUNNER_TEMP/acp-native-preview-$attempt.log"
             python3 -B deploy/dev/execution-preview.py --runtime-source "$PWD/../runtime-source" --state "$state" --check | tee "$log"
             grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
-            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=22' "$log"
+            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=25' "$log"
             grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
           done
           cmp "$RUNNER_TEMP/acp-native-preview-1.log.ledger" "$RUNNER_TEMP/acp-native-preview-2.log.ledger"
@@ -181,13 +193,23 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           package="$RUNNER_TEMP/acp-execution-package"
           install="$RUNNER_TEMP/acp-execution-install"
-          python3 -B deploy/dev/package-execution-preview.py --runtime-source "$PWD/../runtime-source" --output "$package"
+          python3 -B deploy/dev/package-execution-preview.py --runtime-source "$PWD/../runtime-source" --guard-source "$PWD/../guard-source" --decision-source "$PWD/../decision-source" --output "$package"
           mkdir -m 700 "$install"
           (cd "$package"; sha256sum --check --strict execution-install.tar.gz.sha256)
           tar --no-same-owner -xzf "$package/execution-install.tar.gz" -C "$install"
           (cd "$install"; sha256sum --check --strict SHA256SUMS)
           grep -Fxq "acp_commit=$GITHUB_SHA" "$install/BUILD-INFO.txt"
           grep -Fxq "acp_tree=$(git rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
+          grep -Fxq "guard_commit=$(git -C ../guard-source rev-parse HEAD)" "$install/BUILD-INFO.txt"
+          grep -Fxq "guard_tree=$(git -C ../guard-source rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
+          grep -Fxq "decision_commit=$(git -C ../decision-source rev-parse HEAD)" "$install/BUILD-INFO.txt"
+          grep -Fxq "decision_tree=$(git -C ../decision-source rev-parse HEAD^{tree})" "$install/BUILD-INFO.txt"
+          test -x "$install/bin/guard-local-reference"
+          test -x "$install/bin/guard-risk-authority"
+          if "$install/bin/guard-local-reference"; then
+            echo "Guard unexpectedly accepted missing local configuration"
+            exit 1
+          fi
       - name: Verify installed opt-in native Goal API against the real disposable issuer
         working-directory: acp
         shell: bash
@@ -199,6 +221,88 @@ jobs:
           openssl verify -x509_strict -CAfile "$ACP_PREVIEW_STATE/goal-server.crt" \
             -verify_ip 127.0.0.1 -purpose sslserver "$ACP_PREVIEW_STATE/goal-server.crt"
           (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+      - name: Verify installed reference-only Runtime mode and private restart ledger
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ca="$RUNNER_TEMP/acp-reference-client-ca"
+          mkdir -m 700 "$ca"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ACP-reference-fixture \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+            -keyout "$ca/ca.key" -out "$ca/ca.pem"
+          state="$RUNNER_TEMP/acp-installed-reference-state"
+          for attempt in 1 2; do
+            log="$RUNNER_TEMP/acp-installed-reference-$attempt.log"
+            python3 -I -B "$RUNNER_TEMP/acp-execution-install/deploy/dev/execution-preview.py" --installed \
+              --state "$state" --reference-sre-tenant tenant-dev --reference-client-ca "$ca/ca.pem" --check | tee "$log"
+            grep -Fq 'reference_start=opt-in model_egress=false protected_effects=false' "$log"
+            grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
+          done
+          cmp "$RUNNER_TEMP/acp-installed-reference-1.log.ledger" "$RUNNER_TEMP/acp-installed-reference-2.log.ledger"
+          openssl verify -x509_strict -CAfile "$state/ca.crt" -verify_ip 127.0.0.1 -purpose sslserver "$state/server.crt"
+          openssl x509 -in "$state/server.crt" -noout -ext subjectAltName | grep -Fq 'URI:spiffe://acp-preview.local/runtime'
+      - name: Verify explicit authorized local Runtime acceptance from installed native binaries
+        working-directory: acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          db="$RUNNER_TEMP/acp-local-accept-pg"
+          mkdir -m 700 "$db"
+          openssl rand -hex 32 > "$db/admin-password"
+          openssl rand -hex 32 > "$db/acp-password"
+          openssl rand -hex 32 > "$db/runtime-password"
+          initdb -D "$db/data" -U postgres --auth-local=reject --auth-host=scram-sha-256 --pwfile "$db/admin-password" --no-locale --encoding=UTF8
+          port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+          pg_ctl -D "$db/data" -o "-h 127.0.0.1 -p $port -c unix_socket_directories=" -l "$db/postgres.log" -w start
+          trap 'pg_ctl -D "$db/data" -m fast -w stop || true' EXIT
+          acp_pw=$(cat "$db/acp-password")
+          runtime_pw=$(cat "$db/runtime-password")
+          PGPASSWORD=$(cat "$db/admin-password") psql -h 127.0.0.1 -p "$port" -U postgres -d postgres -v ON_ERROR_STOP=1 -v acp_pw="$acp_pw" -v runtime_pw="$runtime_pw" <<'SQL'
+          CREATE ROLE acp_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'acp_pw';
+          CREATE ROLE runtime_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'runtime_pw';
+          CREATE DATABASE acp_dev OWNER acp_dev;
+          CREATE DATABASE runtime_dev OWNER runtime_dev;
+          SQL
+          export ACP_LOCAL_ACCEPT_DB="postgres://acp_dev:$acp_pw@127.0.0.1:$port/acp_dev?sslmode=disable"
+          export ACP_LOCAL_RUNTIME_DB="postgres://runtime_dev:$runtime_pw@127.0.0.1:$port/runtime_dev?sslmode=disable"
+          export ACP_LOCAL_ACCEPT_PASSWORD_FILE="$db/acp-password"
+          export ACP_LOCAL_DEVCTL="$RUNNER_TEMP/acp-execution-install/bin/acp-devctl"
+          export ACP_LOCAL_RUNTIME_API="$RUNNER_TEMP/acp-execution-install/bin/runtime-api"
+          export ACP_LOCAL_RUNTIME_WORKER="$RUNNER_TEMP/acp-execution-install/bin/runtime-worker"
+          export ACP_LOCAL_TEMPORAL_BIN="$(command -v temporal)"
+          bash scripts/test-real-oidc-admission.sh local-reference-sre
+          (cd "$RUNNER_TEMP/acp-execution-package"; sha256sum --check --strict execution-install.tar.gz.sha256)
+      - name: Exercise literal installed Worker with independent local mTLS protocol peers
+        working-directory: runtime-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          db="$RUNNER_TEMP/acp-literal-worker-pg"
+          mkdir -m 700 "$db"
+          openssl rand -hex 32 > "$db/admin-password"
+          openssl rand -hex 32 > "$db/runtime-password"
+          initdb -D "$db/data" -U postgres --auth-local=reject --auth-host=scram-sha-256 --pwfile "$db/admin-password" --no-locale --encoding=UTF8
+          port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+          pg_ctl -D "$db/data" -o "-h 127.0.0.1 -p $port -c unix_socket_directories=" -l "$db/postgres.log" -w start
+          trap 'pg_ctl -D "$db/data" -m fast -w stop || true' EXIT
+          runtime_pw=$(cat "$db/runtime-password")
+          PGPASSWORD=$(cat "$db/admin-password") psql -h 127.0.0.1 -p "$port" -U postgres -d postgres -v ON_ERROR_STOP=1 -v runtime_pw="$runtime_pw" <<'SQL'
+          CREATE ROLE runtime_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'runtime_pw';
+          CREATE DATABASE runtime_dev OWNER runtime_dev;
+          SQL
+          cache="$RUNNER_TEMP/acp-literal-temporal-cache"
+          mkdir -m 700 "$cache"
+          cp "$(command -v temporal)" "$cache/temporal-cli-v1.10.0"
+          export TMPDIR="$cache"
+          export RUNTIME_LITERAL_WORKER_BIN="$RUNNER_TEMP/acp-execution-install/bin/runtime-worker"
+          export RUNTIME_LITERAL_WORKER_DSN="postgres://runtime_dev:$runtime_pw@127.0.0.1:$port/runtime_dev?sslmode=disable"
+          go test -race ./internal/store/postgres -count=1 -v -run '^TestLiteralReferenceWorkerAuthorityAdmission$' | tee "$RUNNER_TEMP/acp-literal-worker.log"
+          grep -Fq 'LITERAL_REFERENCE_WORKER_ADMISSION_PASS' "$RUNNER_TEMP/acp-literal-worker.log"
+          grep -Fq -- '--- PASS: TestLiteralReferenceWorkerAuthorityAdmission' "$RUNNER_TEMP/acp-literal-worker.log"
       - name: Upload verified native application preview (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 pinned
         with:
@@ -277,18 +381,20 @@ jobs:
           # Exact regular-file allowlist, before extracting anything.
           python3 -I -B - <<'PYTHON'
           import tarfile
-          expected = [
+          expected = sorted([
               "BUILD-INFO.txt", "README.md", "SHA256SUMS",
               "bin/acp-devctl", "bin/acp-goal", "bin/acp-goal-api",
-              "bin/acp-postfault-verify",
+              "bin/acp-postfault-verify", "bin/guard-local-reference", "bin/guard-risk-authority",
+              "bin/acp-authority-api", "bin/runtime-decision-authority-api", "bin/runtime-guard-authority-api", "bin/agent-decision",
               "bin/operations", "bin/runtime-api", "bin/runtime-worker",
               "deploy/dev/execution-preview.py", "deploy/dev/goal-db-role.sql",
               "docs/examples/issue-goal.example.json",
+              "docs/guard/local-reference-install.md", "docs/decision/postgres-runbook.md",
               "docs/implementation/G05-AGENTD-MTLS-CLIENT.md",
               "migrations/head-acceptance/0001_checkpoint_ledger.sql",
               "migrations/head-acceptance/0002_signed_envelope.sql",
               "migrations/head-acceptance/0003_operation_identity.sql",
-          ]
+          ])
           with tarfile.open("execution-install.tar.gz", "r:gz") as archive:
               members = archive.getmembers()
               if [member.name for member in members] != expected or not all(m.isfile() for m in members):
@@ -333,7 +439,7 @@ jobs:
             env -i PATH="$tools" HOME="$HOME" /usr/bin/python3 -I -B "$launcher" --installed --state "$work/state" --check | tee "$log"
             grep -Fq "ACP_EXECUTION_INSTALL_VERIFIED acp_commit=$MERGE_SHA " "$log"
             grep -Fq 'ACP_EXECUTION_PREVIEW_READY ' "$log"
-            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=22' "$log"
+            grep -Fxq 'ACP_EXECUTION_RUNTIME_SCHEMA_PASS version=25' "$log"
             grep '^ACP_EXECUTION_PREVIEW_LEDGER ' "$log" > "$log.ledger"
             test ! -e "$work/state/bin"
           done

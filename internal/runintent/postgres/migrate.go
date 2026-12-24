@@ -55,8 +55,25 @@ const optimizationAttemptMigrationName = "0013_optimization_verification_attempt
 const guardRunLookupMigrationVersion int64 = 14
 const guardRunLookupMigrationName = "0014_guard_accepted_run_lookup.sql"
 
-const dasEntitlementMigrationVersion int64 = 15
-const dasEntitlementMigrationName = "0015_das_entitlements.sql"
+const reviewerGrantMigrationVersion int64 = 15
+const reviewerGrantMigrationName = "0015_admission_reviewer_grants.sql"
+
+const reviewerRevocationMigrationVersion int64 = 16
+const reviewerRevocationMigrationName = "0016_reviewer_grant_terminal.sql"
+
+const reviewerPolicyMigrationVersion int64 = 17
+const reviewerPolicyMigrationName = "0017_reviewer_tenant_policy_activation.sql"
+const reviewerCatalogLockMigrationVersion int64 = 18
+const reviewerCatalogLockMigrationName = "0018_reviewer_catalog_lock_activation.sql"
+const reviewerAuditMigrationVersion int64 = 19
+const reviewerAuditMigrationName = "0019_reviewer_grant_audit.sql"
+const reviewerAuditWriterMigrationVersion int64 = 20
+const reviewerAuditWriterMigrationName = "0020_reviewer_audit_writer_activation.sql"
+
+// DAS is independent of the optional reviewer activation chain (17–20).
+// Its v21 ledger entry requires v16, not activation of reviewer privileges.
+const dasEntitlementMigrationVersion int64 = 21
+const dasEntitlementMigrationName = "0021_das_entitlements.sql"
 
 var (
 	ErrSchemaDrift       = errors.New("RunIntent schema migration checksum or relation drift")
@@ -68,6 +85,48 @@ var (
 // service starts; schema objects and migration history commit or roll back
 // together. Existing unversioned schemas are never silently adopted.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	return migrate(ctx, pool, "", nil, false, false, false)
+}
+
+// MigrateWithReviewerTenantPolicies is an explicit operator-only cutover
+// from a previously migrated v16 schema. It never seeds grants or roles.
+// Every later migration replay must present the same trusted bindings.
+func MigrateWithReviewerTenantPolicies(ctx context.Context, pool *pgxpool.Pool, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
+		return ErrSchemaDrift
+	}
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), false, false, false)
+}
+
+// MigrateWithReviewerCatalogLocks is a separate explicit owner-only cutover
+// from existing v17. Later replay requires the same trusted binding set.
+func MigrateWithReviewerCatalogLocks(ctx context.Context, pool *pgxpool.Pool, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
+		return ErrSchemaDrift
+	}
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true, false, false)
+}
+
+// MigrateWithReviewerAuditLedger explicitly installs the owner-only v19
+// ledger after existing v18. It never expands the serving Writer ACL.
+func MigrateWithReviewerAuditLedger(ctx context.Context, pool *pgxpool.Pool, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
+		return ErrSchemaDrift
+	}
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true, true, false)
+}
+
+// MigrateWithReviewerAuditWriter is an explicit maintenance cutover from
+// existing v19. It installs a bounded database profile, not trusted
+// issuer evidence, a serving route or a production write authorization.
+func MigrateWithReviewerAuditWriter(ctx context.Context, pool *pgxpool.Pool, schema string, bindings []ReviewerTenantPolicyBinding) error {
+	if !reviewerPolicyName.MatchString(schema) || strings.HasPrefix(schema, "pg_") || schema == "information_schema" || len(bindings) == 0 || len(bindings) > 64 {
+		return ErrSchemaDrift
+	}
+	return migrate(ctx, pool, schema, append([]ReviewerTenantPolicyBinding(nil), bindings...), true, true, true)
+}
+
+func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindings []ReviewerTenantPolicyBinding, catalogLock, auditLedger, auditWriter bool) error {
 	if pool == nil {
 		return errors.New("postgres migration pool is nil")
 	}
@@ -91,6 +150,13 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("begin schema migration transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if policySchema != "" {
+		var schemaMatches bool
+		if err := tx.QueryRow(ctx, "SELECT current_schema()=$1::name", policySchema).Scan(&schemaMatches); err != nil || !schemaMatches {
+			return ErrSchemaDrift
+		}
+	}
 
 	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version BIGINT PRIMARY KEY CHECK (version > 0),
@@ -287,6 +353,36 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("read guarded Run lookup index migration: %w", err)
 	}
 	guardRunLookupChecksum := fmt.Sprintf("%x", sha256.Sum256(guardRunLookupSource))
+	reviewerGrantSource, err := migrations.FS.ReadFile(reviewerGrantMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer grants migration: %w", err)
+	}
+	reviewerGrantChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerGrantSource))
+	reviewerRevocationSource, err := migrations.FS.ReadFile(reviewerRevocationMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer revocation migration: %w", err)
+	}
+	reviewerRevocationChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerRevocationSource))
+	reviewerPolicySource, err := migrations.FS.ReadFile(reviewerPolicyMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer policy migration: %w", err)
+	}
+	reviewerPolicyChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerPolicySource))
+	reviewerCatalogLockSource, err := migrations.FS.ReadFile(reviewerCatalogLockMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer catalog lock migration: %w", err)
+	}
+	reviewerCatalogLockChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerCatalogLockSource))
+	reviewerAuditSource, err := migrations.FS.ReadFile(reviewerAuditMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer audit migration: %w", err)
+	}
+	reviewerAuditChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerAuditSource))
+	reviewerAuditWriterSource, err := migrations.FS.ReadFile(reviewerAuditWriterMigrationName)
+	if err != nil {
+		return fmt.Errorf("read reviewer audit Writer migration: %w", err)
+	}
+	reviewerAuditWriterChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerAuditWriterSource))
 	dasEntitlementSource, err := migrations.FS.ReadFile(dasEntitlementMigrationName)
 	if err != nil {
 		return fmt.Errorf("read DAS entitlement migration: %w", err)
@@ -297,7 +393,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("read schema migration history: %w", err)
 	}
-	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, dasEntitlementApplied bool
+	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied, reviewerPolicyApplied, reviewerCatalogLockApplied, reviewerAuditApplied, reviewerAuditWriterApplied, dasEntitlementApplied bool
 	for rows.Next() {
 		var version int64
 		var name, appliedChecksum string
@@ -390,6 +486,42 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 				return ErrSchemaDrift
 			}
 			guardRunLookupApplied = true
+		case reviewerGrantMigrationVersion:
+			if name != reviewerGrantMigrationName || appliedChecksum != reviewerGrantChecksum || reviewerGrantApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerGrantApplied = true
+		case reviewerRevocationMigrationVersion:
+			if name != reviewerRevocationMigrationName || appliedChecksum != reviewerRevocationChecksum || reviewerRevocationApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerRevocationApplied = true
+		case reviewerPolicyMigrationVersion:
+			if name != reviewerPolicyMigrationName || appliedChecksum != reviewerPolicyChecksum || reviewerPolicyApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerPolicyApplied = true
+		case reviewerCatalogLockMigrationVersion:
+			if name != reviewerCatalogLockMigrationName || appliedChecksum != reviewerCatalogLockChecksum || reviewerCatalogLockApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerCatalogLockApplied = true
+		case reviewerAuditMigrationVersion:
+			if name != reviewerAuditMigrationName || appliedChecksum != reviewerAuditChecksum || reviewerAuditApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerAuditApplied = true
+		case reviewerAuditWriterMigrationVersion:
+			if name != reviewerAuditWriterMigrationName || appliedChecksum != reviewerAuditWriterChecksum || reviewerAuditWriterApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			reviewerAuditWriterApplied = true
 		case dasEntitlementMigrationVersion:
 			if name != dasEntitlementMigrationName || appliedChecksum != dasEntitlementChecksum || dasEntitlementApplied {
 				rows.Close()
@@ -419,10 +551,29 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		admissionOriginApplied && !admissionCatalogApplied ||
 		optimizationAttemptApplied && !admissionOriginApplied ||
 		guardRunLookupApplied && !optimizationAttemptApplied ||
-		dasEntitlementApplied && !guardRunLookupApplied {
+		reviewerGrantApplied && !guardRunLookupApplied ||
+		reviewerRevocationApplied && !reviewerGrantApplied ||
+		reviewerPolicyApplied && !reviewerRevocationApplied ||
+		reviewerCatalogLockApplied && !reviewerPolicyApplied ||
+		reviewerAuditApplied && !reviewerCatalogLockApplied ||
+		reviewerAuditWriterApplied && !reviewerAuditApplied ||
+		dasEntitlementApplied && !reviewerRevocationApplied {
 		return ErrSchemaDrift
 	}
 
+	if (reviewerPolicyApplied && len(bindings) == 0) || (len(bindings) != 0 && !reviewerRevocationApplied) {
+		return fmt.Errorf("%w: reviewer policy cutover requires explicit bindings and prior v16 history", ErrSchemaDrift)
+	}
+
+	if (reviewerCatalogLockApplied && !catalogLock) || (catalogLock && !reviewerPolicyApplied) {
+		return fmt.Errorf("%w: catalog lock cutover requires explicit v18 entry and prior v17 history", ErrSchemaDrift)
+	}
+	if (reviewerAuditApplied && !auditLedger) || (auditLedger && !reviewerCatalogLockApplied) {
+		return fmt.Errorf("%w: audit ledger requires explicit v19 entry and prior v18 history", ErrSchemaDrift)
+	}
+	if (reviewerAuditWriterApplied && !auditWriter) || (auditWriter && !reviewerAuditApplied) {
+		return fmt.Errorf("%w: audit Writer requires explicit v20 entry and prior v19 history", ErrSchemaDrift)
+	}
 	if appliedVersion {
 		if err := verifyRunIntentSchema(ctx, tx); err != nil {
 			return err
@@ -466,6 +617,24 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if err := ensureGuardRunLookupMigration(ctx, tx, guardRunLookupApplied, guardRunLookupSource, guardRunLookupChecksum); err != nil {
 			return err
 		}
+		if err := ensureReviewerGrantMigration(ctx, tx, reviewerGrantApplied, reviewerGrantSource, reviewerGrantChecksum, reviewerPolicyApplied); err != nil {
+			return err
+		}
+		if err := ensureReviewerRevocationMigration(ctx, tx, reviewerRevocationApplied, reviewerRevocationSource, reviewerRevocationChecksum); err != nil {
+			return err
+		}
+		if err := ensureReviewerPolicyActivation(ctx, tx, reviewerPolicyApplied, reviewerPolicySource, reviewerPolicyChecksum, policySchema, bindings, reviewerCatalogLockApplied); err != nil {
+			return err
+		}
+		if err := ensureReviewerCatalogLockActivation(ctx, tx, reviewerCatalogLockApplied, catalogLock, reviewerCatalogLockSource, reviewerCatalogLockChecksum, policySchema, bindings); err != nil {
+			return err
+		}
+		if err := ensureReviewerAuditLedger(ctx, tx, reviewerAuditApplied, auditLedger, reviewerAuditSource, reviewerAuditChecksum, reviewerAuditWriterApplied); err != nil {
+			return err
+		}
+		if err := ensureReviewerAuditWriterActivation(ctx, tx, reviewerAuditWriterApplied, auditWriter, reviewerAuditWriterSource, reviewerAuditWriterChecksum, policySchema, bindings); err != nil {
+			return err
+		}
 		if err := ensureDASEntitlementMigration(ctx, tx, dasEntitlementApplied, dasEntitlementSource, dasEntitlementChecksum); err != nil {
 			return err
 		}
@@ -499,6 +668,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		OR to_regclass('admission_releases') IS NOT NULL
 		OR to_regclass('admission_sessions') IS NOT NULL
 		OR to_regclass('optimization_verification_attempts') IS NOT NULL
+		OR to_regclass('admission_reviewer_grants') IS NOT NULL
+		OR to_regclass('reviewer_tenant_policy_activation') IS NOT NULL
+		OR to_regclass('reviewer_catalog_lock_activation') IS NOT NULL
+		OR to_regclass('reviewer_grant_audit') IS NOT NULL
+		OR to_regprocedure('guard_reviewer_audit_mutation()') IS NOT NULL
+		OR to_regclass('reviewer_audit_writer_activation') IS NOT NULL
 		OR to_regclass('das_entitlements') IS NOT NULL
 		OR to_regclass('das_entitlement_revocations') IS NOT NULL
 		OR to_regprocedure('reject_das_entitlement_mutation()') IS NOT NULL
@@ -568,6 +743,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	if err := ensureGuardRunLookupMigration(ctx, tx, false, guardRunLookupSource, guardRunLookupChecksum); err != nil {
+		return err
+	}
+	if err := ensureReviewerGrantMigration(ctx, tx, false, reviewerGrantSource, reviewerGrantChecksum, false); err != nil {
+		return err
+	}
+	if err := ensureReviewerRevocationMigration(ctx, tx, false, reviewerRevocationSource, reviewerRevocationChecksum); err != nil {
 		return err
 	}
 	if err := ensureDASEntitlementMigration(ctx, tx, false, dasEntitlementSource, dasEntitlementChecksum); err != nil {

@@ -5,6 +5,11 @@
 \getenv goal_password ACP_PREVIEW_DB_ROLE_PASSWORD
 BEGIN;
 CREATE ROLE :"goal_role" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD :'goal_password';
+-- The installed preview separates bootstrap administration from the durable
+-- migration owner. Keep the view and the ACL definitions owned by the latter.
+\if :{?goal_owner}
+SET LOCAL ROLE :"goal_owner";
+\endif
 GRANT USAGE ON SCHEMA :"goal_schema" TO :"goal_role";
 GRANT SELECT ON :"goal_schema".run_capability_locks TO :"goal_role";
 

@@ -9,13 +9,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/workspace-minio-release.yml'
-      - 'internal/workspace/s3blob/**'
+      - 'internal/workspace/**'
+      - 'internal/runintent/postgres/workspace*.go'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/fixtures/minio/**'
-      - 'internal/runintent/postgres/workspace_minio_iam_integration_test.go'
-      - 'internal/runintent/postgres/workspace_incident_evidence_minio_integration_test.go'
-      - 'internal/runintent/postgres/workspace_evidence.go'
-      - 'internal/runintent/postgres/workspace_evidence_integration_test.go'
       - 'tests/fixtures/incident_evidence/**'
+      - 'scripts/prepare_incident_evidence.py'
+      - 'internal/runintent/postgres/workspace_minio_iam_integration_test.go'
       - 'internal/runintent/postgres/workspace_minio_history_integration_test.go'
       - 'docs/implementation/WORKSPACE-MINIO-HISTORICAL-RETENTION.md'
       - 'docs/implementation/WORKSPACE-MINIO-SCOPED-IAM.md'
@@ -57,10 +58,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Verify patched Go toolchain
-        run: test "$(go env GOVERSION)" = "go1.27.4"
+        run: test "$(go env GOVERSION)" = "go1.27.5"
       - name: Download SHA256-pinned OFFICIAL legacy MinIO release binary
         shell: bash
         env:
@@ -229,6 +230,10 @@ jobs:
           grep --fixed-strings -- '--- PASS: TestWorkspaceRealMinIOHistoricalRetainedBytesPG (' "$RUNNER_TEMP/minio-history-pg.log"
           grep --fixed-strings -- 'REAL MINIO HISTORICAL RETENTION PASS: separate IAM reader verified v1/v2 bytes after v3 empty CAS;' "$RUNNER_TEMP/minio-history-pg.log"
           grep -Fq 'REAL MINIO PINNED REVISION PASS: v1 bytes under v2 replacement and both receipts under v3 empty manifest; wrong asset denied' "$RUNNER_TEMP/minio-history-pg.log"
+          grep --fixed-strings -- 'REAL MINIO CONTEXT PASS: v1/v2 data-only projection and decode; stale replay, foreign scope and removed path denied' "$RUNNER_TEMP/minio-history-pg.log"
+          grep -Fq -- 'REAL MINIO INLINE BOUNDARY PASS: 1 MiB round trip, 1 MiB + 1 artifact readable, zero oversized context reads' "$RUNNER_TEMP/minio-history-pg.log"
+          grep -Eq -- 'REAL MINIO ARTIFACT REF PASS: bytes=[1-9][0-9]* wire_sha256=[0-9a-f]{64} removed path denied$' "$RUNNER_TEMP/minio-history-pg.log"
+          grep -Fq -- 'REAL MINIO REFERENCE CONSUMPTION PASS: v1/v2 and 1 MiB verified; stale, forged, foreign, removed and oversized references denied before blob read' "$RUNNER_TEMP/minio-history-pg.log"
       - name: Revoke real reader principal and prove provider blocks existing object
         shell: bash
         env:

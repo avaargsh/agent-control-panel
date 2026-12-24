@@ -26,11 +26,11 @@ func ensureDASEntitlementMigration(ctx context.Context, tx pgx.Tx, applied bool,
 			return ErrSchemaDrift
 		}
 		if _, err := tx.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol); err != nil {
-			return fmt.Errorf("apply DAS entitlement migration v15: %w", err)
+			return fmt.Errorf("apply DAS entitlement migration v21: %w", err)
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version,name,checksum) VALUES($1,$2,$3)",
 			dasEntitlementMigrationVersion, dasEntitlementMigrationName, checksum); err != nil {
-			return fmt.Errorf("record DAS entitlement migration v15: %w", err)
+			return fmt.Errorf("record DAS entitlement migration v21: %w", err)
 		}
 	}
 	return verifyDASEntitlementSchema(ctx, tx, sql)

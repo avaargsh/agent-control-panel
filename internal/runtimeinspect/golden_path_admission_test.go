@@ -70,6 +70,9 @@ func admitGoldenPathWithLiveIssuer(t *testing.T, ctx context.Context, pool *pgxp
 
 // mintLiveIssuerBearer obtains and introspects a fresh disposable issuer token.
 func mintLiveIssuerBearer(t *testing.T, ctx context.Context) (*admission.Introspector, string, admission.Identity) {
+	return mintLiveIssuerBearerScope(t, ctx, admission.RunIntentCreateScope)
+}
+func mintLiveIssuerBearerScope(t *testing.T, ctx context.Context, scope string) (*admission.Introspector, string, admission.Identity) {
 	t.Helper()
 	if os.Getenv("ACP_REAL_IDP") != "1" {
 		t.Fatal("Golden Path must use the actual isolated OIDC issuer")
@@ -97,7 +100,7 @@ func mintLiveIssuerBearer(t *testing.T, ctx context.Context) (*admission.Introsp
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	t.Cleanup(h.CloseIdleConnections)
-	form := url.Values{"grant_type": {"client_credentials"}, "scope": {admission.RunIntentCreateScope}}
+	form := url.Values{"grant_type": {"client_credentials"}, "scope": {scope}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/protocol/openid-connect/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)

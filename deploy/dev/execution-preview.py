@@ -13,6 +13,7 @@ import secrets
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,19 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_SHA = "b5e2a7473189c7be5f27ccd6a17642c5b75e2459"
-RUNTIME_SCHEMA_VERSION = 22
+RUNTIME_SHA = "495375a171a597216db12eeff3cf2b7cefaf4976"
+# Local Guard is packaged but never started by this launcher. The exact
+# source pin must be updated to the accepted main before building.
+GUARD_SHA = "b8c5772e4c9d21308e15fdea90818deea0839b7a"
+GUARD_TREE = "89957c1b7085726d384ce77bec4f736c49ab0297"
+DECISION_SHA = "ad1bf24994bcf086e450c73d205a9c695bec0734"
+DECISION_TREE = "a7b3c36018b06118dd64673f92a97ff7b9877a4a"
+RUNTIME_SCHEMA_VERSION = 25
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
+REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"
+REFERENCE_SERVER_IDENTITY = "spiffe://acp-preview.local/runtime"
 QUEUE = "agent-runtime-v1"
+REFERENCE_QUEUE = "runtime-accepted-decision-development-v1"
 GO_VERSION = "go1.27.5"
 BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
                  ("acp", "acp-devctl", "acp-devctl"),
@@ -32,7 +42,10 @@ BUILD_TARGETS = (("acp", "agent-control-panel", "operations"),
                  ("runtime", "worker", "runtime-worker"),
                  ("acp", "acp-goal-api", "acp-goal-api"),
                  ("acp", "acp-goal", "acp-goal"),
-                 ("acp", "acp-postfault-verify", "acp-postfault-verify"))
+                 ("acp", "acp-postfault-verify", "acp-postfault-verify"),
+                 ("acp", "acp-authority-api", "acp-authority-api"),
+                 ("runtime", "decision-authority-api", "runtime-decision-authority-api"),
+                 ("runtime", "guard-authority-api", "runtime-guard-authority-api"))
 # Explicit product delivery allowlist. The Head ledger SQL is opt-in for
 # its own database; it is never applied by the native preview launcher.
 INSTALL_SOURCE_FILES = (
@@ -43,8 +56,16 @@ INSTALL_SOURCE_FILES = (
     "migrations/head-acceptance/0002_signed_envelope.sql",
     "migrations/head-acceptance/0003_operation_identity.sql",
 )
+GUARD_BUILD_TARGETS = (("local-reference", "guard-local-reference"),
+                       ("risk-authority", "guard-risk-authority"))
+GUARD_INSTALL_DOC = "docs/guard/local-reference-install.md"
+DECISION_BUILD_TARGETS = (("agent-decision", "agent-decision"),)
+DECISION_INSTALL_DOC = "docs/decision/postgres-runbook.md"
 INSTALL_FILES = tuple(sorted(("BUILD-INFO.txt", "README.md",
-    *INSTALL_SOURCE_FILES, *("bin/" + name for _, _, name in BUILD_TARGETS))))
+    *INSTALL_SOURCE_FILES, GUARD_INSTALL_DOC, DECISION_INSTALL_DOC,
+    *("bin/" + name for _, _, name in BUILD_TARGETS),
+    *("bin/" + name for _, name in GUARD_BUILD_TARGETS),
+    *("bin/" + name for _, name in DECISION_BUILD_TARGETS))))
 INSTALL_ENTRIES = tuple(sorted((*INSTALL_FILES, "SHA256SUMS")))
 
 
@@ -54,7 +75,7 @@ def file_sha256(path):
 
 
 def verify_runtime_ledger(raw):
-    """The exact pinned candidate must have every migration through v22."""
+    """The exact pinned candidate must have every migration through v25."""
     try:
         versions = [json.loads(line)["version"] for line in raw.splitlines()]
     except (ValueError, KeyError, TypeError) as exc:
@@ -66,6 +87,8 @@ def install_info(commit, tree):
     if not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (commit, tree)):
         raise RuntimeError("invalid execution preview source identity")
     return (f"acp_commit={commit}\nacp_tree={tree}\nruntime_commit={RUNTIME_SHA}\n"
+            f"guard_commit={GUARD_SHA}\nguard_tree={GUARD_TREE}\n"
+            f"decision_commit={DECISION_SHA}\ndecision_tree={DECISION_TREE}\n"
             f"go_version={GO_VERSION}\ngoos=linux\ngoarch=amd64\n"
             "production=false\ndispatch=false\n")
 
@@ -95,7 +118,7 @@ def verify_install(root):
         raise RuntimeError("execution preview installation checksum mismatch")
     info = (root / "BUILD-INFO.txt").read_text()
     lines = info.splitlines()
-    if len(lines) != 8 or not lines[0].startswith("acp_commit=") or not lines[1].startswith("acp_tree="):
+    if len(lines) != 12 or not lines[0].startswith("acp_commit=") or not lines[1].startswith("acp_tree="):
         raise RuntimeError("invalid execution preview build metadata")
     commit, tree = lines[0].split("=", 1)[1], lines[1].split("=", 1)[1]
     if info != install_info(commit, tree):
@@ -105,7 +128,7 @@ def verify_install(root):
     return commit, tree
 
 
-def build_binaries(runtime, bin_dir, env, goal):
+def build_binaries(runtime, bin_dir, env, goal, reviewer=False):
     if run(["git", "rev-parse", "HEAD"], env=env, cwd=runtime) != RUNTIME_SHA:
         raise RuntimeError("Runtime checkout must match the documented exact SHA")
     if run(["git", "status", "--porcelain", "--untracked-files=all"], env=env, cwd=runtime):
@@ -114,7 +137,8 @@ def build_binaries(runtime, bin_dir, env, goal):
     if run(["go", "env", "GOVERSION"], env=env, cwd=ROOT) != GO_VERSION:
         raise RuntimeError("preview requires the pinned Go toolchain")
     bin_dir.mkdir(exist_ok=True)
-    for repo, target, output in BUILD_TARGETS if goal else BUILD_TARGETS[:4]:
+    targets = BUILD_TARGETS if goal else BUILD_TARGETS[:4] + (tuple(t for t in BUILD_TARGETS if t[2] == "acp-authority-api") if reviewer else ())
+    for repo, target, output in targets:
         print(f"Building {output}...", flush=True)
         run(["go", "build", "-trimpath", "-o", str(bin_dir / output),
              f"./cmd/{target}"], env=env, cwd=ROOT if repo == "acp" else runtime, timeout=600)
@@ -170,6 +194,49 @@ def private_text(path, value):
         stream.write(value + "\n")
 
 
+def reference_authority_bytes(path):
+    # Operator-owned JSON contains only absolute credential paths and scope.
+    # The Runtime independently validates the config and TLS files at startup.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                or meta.st_mode & 0o077 or not 0 < meta.st_size <= 65536):
+            raise ValueError("authority config must be an owner-private regular file")
+        data = stream.read(65537)
+        if not data or len(data) > 65536:
+            raise ValueError("invalid authority config size")
+        return data
+
+
+def retain_reference_authority(state, data, *, fresh):
+    path = state / "reference-authority.json"
+    if fresh:
+        if data is not None:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+        return
+    if path.exists() or path.is_symlink():
+        if data is None or reference_authority_bytes(path) != data:
+            raise RuntimeError("reference authority config changed; use a new directory")
+    elif data is not None:
+        raise RuntimeError("reference authority opt-in changed; use a new directory")
+
+
+def reviewer_profile_bytes(path, state):
+    raw = reference_authority_bytes(path)
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        raise RuntimeError("invalid private reviewer profile") from exc
+    if (not isinstance(value, dict) or value.get("schema_version") != "acp.local-reviewer-profile.v1"
+            or value.get("schema") != "public"
+            or value.get("database_url_file") != str(state / "acp-owner-dsn")):
+        raise RuntimeError("reviewer profile must name this preview's owner DSN")
+    return raw
+
+
 def current_poller(value, prefix):
     if isinstance(value, dict):
         return (isinstance(value.get("identity"), str) and value["identity"].startswith(prefix)
@@ -206,14 +273,24 @@ def loopback_client(context=None):
 
 
 class Preview:
-    def __init__(self, state, runtime, goal=None, *, installed=False):
+    def __init__(self, state, runtime, goal=None, *, installed=False, reference_sre_tenant=None, reference_client_ca=None, reference_authority=None, reviewer_profile=None):
         self.state, self.runtime, self.goal = state, runtime, goal
         self.bin_dir = ROOT / "bin" if installed else state / "bin"
         self.installed = installed
+        self.reference_sre_tenant = reference_sre_tenant
+        self.reference_client_ca = reference_client_ca
+        self.reference_authority = reference_authority
+        self.reviewer_profile = reviewer_profile
         self.env = clean_env()
         self.children = []
+        ports_file = state / "ports.json"
+        ports = json.loads(reference_authority_bytes(ports_file)) if ports_file.exists() else allocate_ports(5)
+        if (not isinstance(ports, (list, tuple)) or len(ports) != 5
+                or any(type(port) is not int or not 1 <= port <= 65535 for port in ports)
+                or len(set(ports)) != 5):
+            raise RuntimeError("invalid isolated preview port state")
         (self.pg_port, self.temporal_port, self.runtime_port,
-         self.ops_port, self.goal_port) = allocate_ports(5)
+         self.ops_port, self.goal_port) = ports
 
     def command(self, args, **kwargs):
         return run(args, env=self.env, **kwargs)
@@ -259,22 +336,25 @@ class Preview:
             raise RuntimeError("forced shutdown: " + ", ".join(forced))
 
     def psql(self, db, sql, *, user="acp_dev", password=None):
-        secret = password or (self.state / "acp-password").read_text().strip()
+        secret = password or (self.state / ("bootstrap-password" if user == "acp_bootstrap" else "acp-password")).read_text().strip()
         return run(["psql", "-XAt", "-h", "127.0.0.1", "-p", str(self.pg_port),
                     "-U", user, "-d", db, "-v", "ON_ERROR_STOP=1"],
                    env={**self.env, "PGPASSWORD": secret, "PGTZ": "UTC"}, input=sql)
 
     def prepare(self):
         if not self.installed:
-            build_binaries(self.runtime, self.bin_dir, self.env, bool(self.goal))
+            build_binaries(self.runtime, self.bin_dir, self.env, bool(self.goal), self.reviewer_profile is not None)
 
     def initialize(self):
         state = self.state
+        private_text(state / "bootstrap-password", secrets.token_hex(32))
         private_text(state / "acp-password", secrets.token_hex(32))
         private_text(state / "runtime-password", secrets.token_hex(32))
-        self.command(["initdb", "-D", str(state / "postgres"), "-U", "acp_dev",
+        private_text(state / "ports.json", json.dumps([self.pg_port, self.temporal_port,
+                    self.runtime_port, self.ops_port, self.goal_port]))
+        self.command(["initdb", "-D", str(state / "postgres"), "-U", "acp_bootstrap",
                       "--auth-local=reject", "--auth-host=scram-sha-256",
-                      "--pwfile", str(state / "acp-password"), "--no-locale", "--encoding=UTF8"])
+                      "--pwfile", str(state / "bootstrap-password"), "--no-locale", "--encoding=UTF8"])
         self.command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                       "-subj", "/CN=ACP local preview CA", "-days", "30",
                       "-addext", "basicConstraints=critical,CA:TRUE",
@@ -284,16 +364,23 @@ class Preview:
         self.command(["openssl", "req", "-newkey", "rsa:2048", "-nodes",
                       "-subj", "/CN=127.0.0.1", "-keyout", str(state / "server.key"),
                       "-out", str(state / "server.csr")])
+        if self.reference_client_ca is not None:
+            with (state / "reference-client-ca.pem").open("xb") as stream:
+                stream.write(self.reference_client_ca)
+        retain_reference_authority(state, self.reference_authority, fresh=True)
+        san = "IP:127.0.0.1"
+        if self.reference_sre_tenant:
+            san += ",URI:" + REFERENCE_SERVER_IDENTITY
         private_text(state / "server.ext",
                      "basicConstraints=critical,CA:FALSE\n"
                      "keyUsage=critical,digitalSignature,keyEncipherment\n"
                      "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
-                     "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth")
+                     f"subjectAltName={san}\nextendedKeyUsage=serverAuth")
         self.command(["openssl", "x509", "-req", "-in", str(state / "server.csr"),
                       "-CA", str(state / "ca.crt"), "-CAkey", str(state / "ca.key"),
                       "-CAcreateserial", "-days", "30", "-extfile", str(state / "server.ext"),
                       "-out", str(state / "server.crt")])
-        # No ACP client credential is issued: the Runtime API stays inaccessible.
+        # No ACP client credential is issued. Reference mode trusts the separately provisioned client CA.
         (state / "ca.key").unlink()
 
     def goal_database_password(self):
@@ -306,12 +393,12 @@ class Preview:
         if not password_file.exists() and not marker.exists():
             private_text(password_file, secrets.token_hex(32))
             password = password_file.read_text().strip()
-            owner_password = (s / "acp-password").read_text().strip()
+            bootstrap_password = (s / "bootstrap-password").read_text().strip()
             run(["psql", "-XqAt", "-h", "127.0.0.1", "-p", str(self.pg_port),
-                 "-U", "acp_dev", "-d", "acp_dev", "-v", "ON_ERROR_STOP=1",
-                 "-v", "goal_schema=public", "-v", "goal_role=acp_goal_dev",
+                 "-U", "acp_bootstrap", "-d", "acp_dev", "-v", "ON_ERROR_STOP=1",
+                 "-v", "goal_schema=public", "-v", "goal_role=acp_goal_dev", "-v", "goal_owner=acp_dev",
                  "-f", str(ROOT / "deploy/dev/goal-db-role.sql")],
-                env={**self.env, "PGPASSWORD": owner_password,
+                env={**self.env, "PGPASSWORD": bootstrap_password,
                      "ACP_PREVIEW_DB_ROLE_PASSWORD": password})
             private_text(marker, "acp_goal_dev")
         if not password_file.is_file() or not marker.is_file() or marker.read_text().strip() != "acp_goal_dev":
@@ -392,12 +479,28 @@ class Preview:
             self.initialize()
         self.spawn("postgres", ["postgres", "-D", str(s / "postgres"), "-h", "127.0.0.1",
                                 "-p", str(self.pg_port), "-c", "unix_socket_directories="])
-        self.wait("PostgreSQL", lambda: self.psql("postgres", "SELECT 1") == "1")
+        self.wait("PostgreSQL", lambda: self.psql("postgres", "SELECT 1", user="acp_bootstrap") == "1")
         pw = (s / "runtime-password").read_text().strip()
+        acp_pw = (s / "acp-password").read_text().strip()
+        if not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in (pw, acp_pw)):
+            raise RuntimeError("invalid private database credential")
         if fresh:
-            self.psql("postgres", "CREATE DATABASE acp_dev;")
-            self.psql("postgres", f"CREATE ROLE runtime_dev LOGIN PASSWORD '{pw}';")
-            self.psql("postgres", "CREATE DATABASE runtime_dev OWNER runtime_dev;")
+            self.psql("postgres", f"CREATE ROLE acp_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '{acp_pw}';", user="acp_bootstrap")
+            self.psql("postgres", "CREATE DATABASE acp_dev OWNER acp_dev;", user="acp_bootstrap")
+            self.psql("postgres", f"CREATE ROLE runtime_dev LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '{pw}';", user="acp_bootstrap")
+            self.psql("postgres", "CREATE DATABASE runtime_dev OWNER runtime_dev;", user="acp_bootstrap")
+            private_text(s / "acp-owner-dsn", f"postgres://acp_dev:{acp_pw}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable")
+        for user, password in (("acp_dev", acp_pw), ("runtime_dev", pw)):
+            if self.psql(user, """
+                SELECT session_user=current_user AND pg_get_userbyid(d.datdba)=current_user
+                   AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+                   AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
+                FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database();
+            """, user=user, password=password) != "t":
+                raise RuntimeError("preview database owner privilege drift")
+        owner_dsn = f"postgres://acp_dev:{acp_pw}@127.0.0.1:{self.pg_port}/acp_dev?sslmode=disable"
+        if reference_authority_bytes(s / "acp-owner-dsn") != (owner_dsn + "\n").encode():
+            raise RuntimeError("preview owner DSN drift")
         self.spawn("temporal", ["temporal", "server", "start-dev", "--ip", "127.0.0.1",
                                "--port", str(self.temporal_port), "--headless",
                                "--db-filename", str(s / "temporal.db"),
@@ -406,16 +509,36 @@ class Preview:
         self.wait("Temporal", lambda: json.loads(self.command(
             ["temporal", "--address", address, "--output", "json",
              "operator", "cluster", "health"])).get("status") == "SERVING")
-        run([str(self.bin_dir / "acp-devctl"), "migrate"], env={
-            **self.env, "ACP_DEV_PG_ADDRESS": f"127.0.0.1:{self.pg_port}",
-            "ACP_DEV_PG_PASSWORD_FILE": str(s / "acp-password")}, timeout=60)
+        if self.reviewer_profile is None:
+            run([str(self.bin_dir / "acp-devctl"), "migrate"], env={
+                **self.env, "ACP_DEV_PG_ADDRESS": f"127.0.0.1:{self.pg_port}",
+                "ACP_DEV_PG_PASSWORD_FILE": str(s / "acp-password")}, timeout=60)
+        else:
+            # Deliberate v17-v20 owner attestation, never the default migration
+            # path. Pin the exact operator profile after a successful check.
+            with tempfile.TemporaryDirectory(prefix="reviewer-profile-", dir=s) as directory:
+                profile = Path(directory) / "profile.json"
+                profile.write_bytes(self.reviewer_profile)
+                receipt = json.loads(self.command([str(self.bin_dir / "acp-authority-api"),
+                    "--local-reviewer-profile-config", str(profile)], timeout=90))
+                if receipt.get("migration_version") != 20:
+                    raise RuntimeError("reviewer owner profile did not verify v20")
+            pin = s / "reviewer-profile.json"
+            if not pin.exists():
+                with pin.open("xb") as output:
+                    output.write(self.reviewer_profile)
         if self.goal:
             self.start_goal()
         dsn = f"postgres://runtime_dev:{pw}@127.0.0.1:{self.pg_port}/runtime_dev?sslmode=disable"
+        reference_env = ({"RUNTIME_DEV_REFERENCE_ENABLE": "true",
+                          "RUNTIME_DEV_REFERENCE_TENANT": self.reference_sre_tenant,
+                          "TEMPORAL_ADDRESS": address}
+                         if self.reference_sre_tenant else {})
         self.spawn("runtime-api", [str(self.bin_dir / "runtime-api")], {
-            "RUNTIME_DATABASE_URL": dsn,
+            **reference_env, "RUNTIME_DATABASE_URL": dsn,
             "RUNTIME_TLS_CERT": str(s / "server.crt"), "RUNTIME_TLS_KEY": str(s / "server.key"),
-            "RUNTIME_CLIENT_CA": str(s / "ca.crt"), "RUNTIME_ACP_SPIFFE_ID": IDENTITY,
+            "RUNTIME_CLIENT_CA": str(s / ("reference-client-ca.pem" if self.reference_sre_tenant else "ca.crt")),
+            "RUNTIME_ACP_SPIFFE_ID": REFERENCE_CLIENT_IDENTITY if self.reference_sre_tenant else IDENTITY,
             "RUNTIME_ACP_LISTEN_ADDR": f"127.0.0.1:{self.runtime_port}"})
         def tls_denied():
             context = ssl.create_default_context(cafile=str(s / "ca.crt"))
@@ -428,16 +551,18 @@ class Preview:
                 return "CERTIFICATE_REQUIRED" in str(exc)
             raise RuntimeError("Runtime API accepted an unauthenticated request")
         self.wait("Runtime mTLS rejection", tls_denied)
+        authority_env = ({"RUNTIME_DEV_REFERENCE_AUTHORITY_CONFIG": str(s / "reference-authority.json")}
+                         if self.reference_authority is not None else {})
         worker = self.spawn("runtime-worker", [str(self.bin_dir / "runtime-worker")], {
-            "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
-            # No Decision provider is installed and Runtime's data protector is absent.
+            **reference_env, **authority_env, "DATABASE_URL": dsn, "TEMPORAL_ADDRESS": address,
+            # No model provider is installed and Runtime's data protector is absent.
             "DECISION_PLUGIN_URL": "http://127.0.0.1:0/"})
         def worker_polling():
             # Prior pollers can remain visible after a restart. Require this
             # invocation's Worker PID in both the Workflow and Activity queues.
             for kind in ("workflow", "activity"):
                 result = self.command(["temporal", "--address", address, "--output", "json",
-                                       "task-queue", "describe", "--task-queue", QUEUE,
+                                       "task-queue", "describe", "--task-queue", REFERENCE_QUEUE if self.reference_sre_tenant else QUEUE,
                                        "--task-queue-type", kind])
                 if not current_poller(json.loads(result), f"{worker.pid}@"):
                     return False
@@ -454,18 +579,21 @@ class Preview:
         runtime = self.psql("runtime_dev", "SELECT row_to_json(m) FROM runtime_schema_migrations m ORDER BY version;",
                             user="runtime_dev", password=pw)
         verify_runtime_ledger(runtime)
-        cluster = self.psql("postgres", "SELECT system_identifier FROM pg_control_system();")
+        cluster = self.psql("postgres", "SELECT system_identifier FROM pg_control_system();", user="acp_bootstrap")
         if not acp or not runtime or not cluster.isdecimal() or not (s / "temporal.db").is_file():
             raise RuntimeError("persistent preview storage not ready")
         ledger = hashlib.sha256((cluster + "\n" + acp + "\n" + runtime).encode()).hexdigest()
         if fresh:
+            private_text(s / "reference-tenant", self.reference_sre_tenant or "")
             private_text(s / "initialized", RUNTIME_SHA)
         print(f"ACP_EXECUTION_PREVIEW_LEDGER sha256={ledger}", flush=True)
         print(f"ACP_EXECUTION_RUNTIME_SCHEMA_PASS version={RUNTIME_SCHEMA_VERSION}", flush=True)
         print(f"ACP_EXECUTION_PREVIEW_READY operations={url}/operations "
-              f"temporal={address} runtime=127.0.0.1:{self.runtime_port} "
+              f"postgres=127.0.0.1:{self.pg_port} temporal={address} runtime=127.0.0.1:{self.runtime_port} "
               f"admission={'opt-in' if self.goal else 'false'} "
-              "model_egress=false protected_effects=false", flush=True)
+              f"reference_start={'opt-in' if self.reference_sre_tenant else 'false'} "
+              "model_egress=false protected_effects=false "
+              f"reference_authority={'opt-in' if self.reference_authority is not None else 'false'}", flush=True)
 
 
 def interrupted(*_):
@@ -481,7 +609,41 @@ def main():
     parser.add_argument("--check", action="store_true", help="verify startup and stop; preserve state")
     parser.add_argument("--enable-goal", action="store_true",
                         help="explicitly enable the non-dispatch Goal API using existing OAuth/scope settings")
+    parser.add_argument("--reference-sre-tenant",
+                        help="opt into isolated, reference-only SRE preparation for this tenant")
+    parser.add_argument("--reference-client-ca", type=Path,
+                        help="operator-provisioned PEM CA for the exact local ACP client identity")
+    parser.add_argument("--reviewer-profile-config", type=Path,
+                        help="explicit existing reference state reviewer owner profile; never creates roles")
+    parser.add_argument("--reference-authority-config", type=Path,
+                        help="owner-private isolated Decision/Guard mTLS configuration; admission only")
     args = parser.parse_args()
+    tenant = args.reference_sre_tenant
+    if tenant is not None and (not tenant or len(tenant.encode("utf-8")) > 255
+                               or tenant.strip() != tenant or any(c in tenant for c in "\x00\r\n\t")):
+        parser.error("invalid reference SRE tenant")
+    if bool(tenant) != bool(args.reference_client_ca):
+        parser.error("reference mode requires both tenant and operator client CA")
+    authority = None
+    if args.reference_authority_config is not None:
+        if not tenant:
+            parser.error("reference authority requires reference SRE tenant and client CA")
+        try:
+            authority = reference_authority_bytes(args.reference_authority_config)
+        except (OSError, ValueError):
+            parser.error("invalid private reference authority configuration")
+    client_ca = None
+    if args.reference_client_ca:
+        try:
+            if not args.reference_client_ca.is_file() or args.reference_client_ca.is_symlink():
+                raise ValueError("client CA must be a regular PEM file")
+            with args.reference_client_ca.open("rb") as stream:
+                client_ca = stream.read(65537)
+            if not client_ca or len(client_ca) > 65536:
+                raise ValueError("invalid client CA size")
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_verify_locations(cadata=client_ca.decode("ascii"))
+        except (OSError, ValueError, UnicodeError) as exc:
+            parser.error("invalid reference client CA")
     try:
         goal = goal_settings() if args.enable_goal else None
     except RuntimeError as exc:
@@ -495,10 +657,18 @@ def main():
             if state.resolve().is_relative_to(ROOT):
                 raise RuntimeError("installed preview state must be outside the installation")
             commit, tree = verify_install(ROOT)
-            print(f"ACP_EXECUTION_INSTALL_VERIFIED acp_commit={commit} acp_tree={tree} runtime_commit={RUNTIME_SHA}", flush=True)
+            print(f"ACP_EXECUTION_INSTALL_VERIFIED acp_commit={commit} acp_tree={tree} runtime_commit={RUNTIME_SHA} guard_commit={GUARD_SHA}", flush=True)
         except (OSError, RuntimeError, ValueError) as exc:
             parser.error(str(exc))
     fresh = not state.exists()
+    reviewer_profile = None
+    if args.reviewer_profile_config is not None:
+        if fresh or not tenant or goal or (state / "goal-db-role-initialized").exists():
+            parser.error("reviewer profile requires an existing dedicated reference state, without Goal")
+        try:
+            reviewer_profile = reviewer_profile_bytes(args.reviewer_profile_config, state)
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
     if fresh:
         state.mkdir(mode=0o700)
     if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
@@ -508,10 +678,24 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not fresh and (not (state / "initialized").is_file() or
                               (state / "initialized").read_text().strip() != RUNTIME_SHA
-                              or not (state / "temporal.db").is_file()):
+                              or not (state / "temporal.db").is_file()
+                              or not (state / "bootstrap-password").is_file()
+                              or not (state / "ports.json").is_file()
+                              or not (state / "reference-tenant").is_file()
+                              or (state / "reference-tenant").read_text() != (tenant or "") + "\n"):
                 raise RuntimeError("state not initialized by this preview; use a new directory")
+            if not fresh and client_ca is not None and (not (state / "reference-client-ca.pem").is_file()
+                    or (state / "reference-client-ca.pem").read_bytes() != client_ca):
+                raise RuntimeError("reference client CA changed; use a new directory")
+            if not fresh:
+                retain_reference_authority(state, authority, fresh=False)
+            profile_pin = state / "reviewer-profile.json"
+            if profile_pin.exists() or profile_pin.is_symlink():
+                if reviewer_profile is None or reference_authority_bytes(profile_pin) != reviewer_profile:
+                    raise RuntimeError("reviewer profile changed or omitted; use the exact original profile")
             preview = Preview(state, args.runtime_source.resolve() if args.runtime_source else None,
-                              goal, installed=args.installed)
+                              goal, installed=args.installed, reference_sre_tenant=tenant, reference_client_ca=client_ca,
+                              reference_authority=authority, reviewer_profile=reviewer_profile)
             signal.signal(signal.SIGTERM, interrupted)
             ready = False
             try:

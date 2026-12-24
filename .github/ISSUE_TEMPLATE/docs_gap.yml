@@ -1,0 +1,49 @@
+name: Documentation gap
+description: A missing or incorrect step in the published docs.
+title: "Docs: "
+labels:
+  - documentation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when a document on `main` is missing, wrong, or cannot be followed.
+
+        **Never paste tokens, OAuth secrets, DSNs with passwords, private keys, or tenant data.**
+
+        An install or run failure belongs in the bug report form. A suspected vulnerability belongs in [SECURITY.md](https://github.com/avaargsh/agent-control-panel/blob/main/SECURITY.md#reporting-a-vulnerability), not here.
+
+  - type: input
+    id: document
+    attributes:
+      label: Document
+      description: Repository path, and heading when you have one.
+      placeholder: docs/operations/OFFLINE-PREVIEW.md
+    validations:
+      required: true
+
+  - type: textarea
+    id: gap
+    attributes:
+      label: What is missing or wrong
+      description: Quote the sentence or step that failed, or name the step the document does not cover.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the document should say
+      description: The correction or the missing step. Do not include secrets or tenant data.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed tokens, OAuth secrets, DSNs with passwords, private keys, and tenant data from this report.
+          required: true

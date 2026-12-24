@@ -26,11 +26,13 @@ Verified locally with [agentgateway v1.7.0](https://github.com/agentgateway/agen
 ### Optional real Worker model receipt recovery
 
 On a disposable local development host only, prepare the documented pinned GGUF,
-trusted Gateway/llama.cpp binaries, Go 1.26.11, the clean Runtime checkout
-`7b1ddfe7e4920bb116c0840d39fd4ab0df4808b3`, and the isolated test database
+trusted Gateway/llama.cpp binaries, Go 1.27.5, the clean Runtime checkout
+`1bb28f00db0b8cf18cd0b5ec3d334d6173e8a789`, and the isolated test database
 `agent_runtime_test` on loopback port 5432 (fixture-only postgres/postgres).
 The Temporal development server is started by the existing Runtime test;
-its existing pinned CLI download and Go dependency prerequisites must be available.
+prepare the verified CLI with the native asset helper --with-temporal and
+set RUNTIME_ISSUE_TEMPORAL_CLI to its absolute path. Go module dependencies
+must be available.
 Do not use a shared or production database.
 
 ```sh
@@ -58,6 +60,43 @@ output tokens; Docker startup and offline tests remain separate. Release asset
 hashes are not signatures, and the Python transitive dependencies and PostgreSQL
 image tag are not fully digest-locked. No production dispatch, terminal
 business status, general retry authorization or billing is established.
+
+
+### Same ACP Run with a real local CPU model and synthetic admitted input
+
+The native-worker-recovery job uses the same verified assets with the current
+Runtime main pin and runs an additional bounded same-Run fixture. It creates
+fresh, dedicated loopback PostgreSQL databases `acp72_disposable` and
+`runtime72_disposable`, compiles actual ACP/Runtime test binaries and the
+Runtime API from the exact source checkouts, and exercises real mTLS,
+PostgreSQL, Temporal, Worker process loss and a real model via the Gateway.
+The fixture persists explicitly synthetic ACP input, not public-source
+authorization or a successful real business Run. The separate live-Issue
+test below remains pinned and unchanged.
+
+The local launcher uses the existing verified assets (prepare with
+`--with-temporal`) and the same named disposable databases, and requires
+absolute fixture binary paths:
+
+```sh
+export ACP_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/acp72_disposable?sslmode=disable'
+export ACP_RUNTIME_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/runtime72_disposable?sslmode=disable'
+export ACP_RUNTIME_API_BIN=/absolute/path/to/runtime-api
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_TEST_BIN=/absolute/path/to/runtime.test
+export ACP_DISPOSABLE_ISSUE_TEMPORAL_CLI=/absolute/path/to/verified/temporal
+python model_mcp_smoke.py --gateway /path/to/agentgateway \
+  --llama-server /path/to/llama-server --weights /path/to/model.gguf \
+  --acp-cpu-fixture-test-bin /absolute/path/to/acp-runtimeinspect.test
+```
+
+Build the binaries at ACP's current checkout and the explicitly pinned
+Runtime main revision using the native-worker-recovery job commands.
+The test verifies a single matching Run identity, persisted receipt and
+independent Gateway count and output-token count. It makes no Runtime MCP
+call; the subsequent separate diagnostic MCP call is read-only and synthetic.
+No public Issue is fetched, no original caller grant is attested, no
+protected effect or terminal business outcome is claimed.
+
 
 ### Optional same-ACP-Run model recovery
 
@@ -252,3 +291,220 @@ access. The test does not request SQL or authorize publication, and does not
 prove sandbox confinement. It is a provider adapter contract gate, not
 same-Run authorized MCP acceptance, Gateway HTTP integration or Runtime
 dispatch.
+
+### Operator-launched local SRE read-only MCP observation
+
+This optional **local development** adapter exposes the existing SRE Agent
+`investigate-alert` and `verify-alert-evidence` commands as one stdio MCP tool,
+`sre_alert_observation`. The only tool arguments are `{}`. It does not create a
+new collector, model, runtime, money-spending API or remotely listening service.
+The local operator supplies the existing trusted SRE CLI binary, the Alertmanager
+notification and canonical plan, their SHA-256 pins, a fixed Kubernetes
+namespace/Deployment, a fixed PromQL, read-only ServiceAccount token file,
+CA file and numeric loopback endpoints. The Kubernetes endpoint must be HTTPS;
+the Prometheus endpoint is an isolated loopback HTTP(S) endpoint.
+
+The subprocess does not inherit the model's environment, proxy or credentials.
+The adapter captures the pinned alert/plan bytes and reserves a private,
+create-only output attempt before making any source request. The existing
+collector reads Kubernetes and Prometheus, then a separate invocation of the
+existing evidence verifier must confirm exact structural linkage. The bundle is
+stored in an operator-owned directory (mode 0700), in a file with mode 0600.
+The MCP response only contains evidence digests and a structural review status,
+never raw alert contents, metric samples, Kubernetes payloads, token or path.
+
+Example MCP server configuration (adapt the paths and **independently review**
+the endpoint, scope, query, binary and input pins; no default activation):
+
+```json
+{
+  "command": "/absolute/venv/bin/python",
+  "args": [
+    "/absolute/agent-control-panel/experiments/agentgateway-standalone/sre_observation_mcp.py",
+    "--binary", "/absolute/sre-agent",
+    "--alert-file", "/absolute/private/alert.json",
+    "--alert-sha256", "<64 lowercase hex digits>",
+    "--plan", "/absolute/private/plan.json",
+    "--plan-sha256", "<64 lowercase hex digits>",
+    "--cluster", "golden-aiops",
+    "--namespace", "golden-demo",
+    "--deployment", "checkout-api",
+    "--kube-api", "https://127.0.0.1:6443",
+    "--prometheus", "http://127.0.0.1:9090",
+    "--kube-token-file", "/absolute/private/reader.token",
+    "--ca-file", "/absolute/private/ca.pem",
+    "--query", "max(checkout_request_latency_seconds)",
+    "--output", "/absolute/private/evidence.json"
+  ]
+}
+```
+
+Use the documented `mcp==1.29.0` environment. A trusted operator's MCP client
+can initialize, list the tool and call it once with an empty object. If the
+response is lost, **do not remove the attempt marker or repeat the source
+request**. Independently inspect the existing private bundle, if any, using
+the existing SRE CLI `verify-alert-evidence` with the original pinned alert,
+plan, target and expected query. A marker without a bundle means the local
+attempt is unresolved; a fresh explicitly authorized observation must use a
+new output path. The marker is a local filesystem reservation, not a
+distributed exactly-once guarantee or a durable ACP Run ledger.
+
+Do not expose this tool to an untrusted model or remote client. It is not an
+EngageGuard Permit endpoint, does not bind the local operator to a current
+ACP Run/Attempt/Turn, and does not implement production egress or result
+publication. The source token provides genuine Kubernetes RBAC, but
+`STRUCTURALLY_LINKED` is not a source-origin attestation, policy approval,
+root-cause proof or recovery verification. It does not claim that access to
+both Kubernetes and Prometheus is implied by an ACP `sre.metrics.read` grant.
+
+#### Reproducible native-source acceptance
+
+Use a clean SRE Agent checkout at
+`88f8b062210f7aa720dcbe7f367449bce7a33aeb`, build its existing
+`./cmd/sre-agent` using Go 1.27.5, and supply verified official native
+Linux amd64 executables. Local acceptance used:
+
+* [controller-tools envtest v1.36.2](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.36.2):
+  archive SHA-256 `5e99f4eef3d6f9d4dd063730299f708c98da8801f2f14d8fc762cb354f30c332`,
+  Kubernetes 1.36.2 and etcd 3.6.8.
+* [Prometheus v3.17.0](https://github.com/prometheus/prometheus/releases/tag/v3.17.0):
+  Linux amd64 archive SHA-256 `9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427`.
+
+Run without Python optimization on a disposable Linux host with OpenSSL and
+loopback networking, from the ACP checkout. The work directory must not exist.
+
+```sh
+python -B -m unittest discover -s experiments/agentgateway-standalone \
+  -p test_sre_observation_mcp.py -v
+python -B experiments/agentgateway-standalone/sre_observation_live.py \
+  --work-dir /absolute/new-private-lab \
+  --sre-agent-bin /absolute/sre-agent \
+  --kube-apiserver /absolute/kube-apiserver \
+  --etcd /absolute/etcd \
+  --prometheus-bin /absolute/prometheus
+```
+
+The live test starts genuine Kubernetes API/etcd and Prometheus processes, creates
+only disposable synthetic Deployment and Pod state (no kubelet or controller
+execution), uses a real TokenRequest and RBAC grants, serves a synthetic metric
+for actual Prometheus scraping and queries, and calls the stdio MCP tool with
+the official SDK. It independently checks two observations against the
+provisioned state, rejects a caller-selected query, and uses the Kubernetes
+audit log to prove exactly one Deployment GET and one Pod LIST per successful
+attempt. Revoking the reader RoleBinding must deny the actual API read with no
+bundle; after restoring the RBAC grant, another process must refuse the reserved
+output with zero API calls. A new explicit output then succeeds. The lab
+directory contains disposable credentials and data, so keep it private and
+remove it after collecting non-secret evidence. It is not a production
+diagnostic, actual Pod execution, complete same-Run ACP/Runtime/Guard
+authorization, or full business delivery.
+
+The same-Run Golden Path uses the independent Decision evidence-source registry
+for **pre-Decision** metrics evidence as a separate lane from the operator
+stdio adapter above. Its genuine native Prometheus fixture scrapes actual
+isolated checkout latency/counter observations, invokes the pinned SRE Agent
+`verify-sli` collector and persists the signed metrics evidence under the
+recovered Run's immutable source scope. The independently authenticated
+source reader serves the existing Decision evidence-publication contract;
+source revocation invalidates fresh Decision/Guard observations. This proves
+evidence provenance and recovery, not an executed post-Decision MCP tool or
+a protected-effect Permit. See the Decision local source process and the ACP
+`acp-temporal-golden-path.yml` workflow for the exact pinned fixture.
+
+The Golden Path now additionally runs the existing EngageGuard
+`TestExternalLiveBoundAdmissionController`. Only its restricted publisher and
+reader configuration crosses the fixture boundary. The actual OAuth-admitted
+ACP subject/actor is distinct from the independently mTLS-authenticated Runtime
+transport fixture; the immutable v2 release binds each read-only capability to
+an explicit fixture tool tuple. The fixed Step's service is its resource
+selector, with canonical empty action arguments, not caller-supplied scope.
+
+The actual local ACP authority is opted into its existing v2/v3 read-only
+review observations using `ACP_AUTHORITY_LOCAL_BOUND_REVIEW_CANDIDATE=1`;
+the dedicated Guard-only listener and fresh read-role checks remain mandatory.
+The bound Guard candidate uses its existing isolated PostgreSQL v20
+original-identity adapter and does **not** register that migration in normal
+installation. The controller requires exactly one accepted operation, original
+snapshot, Runtime transport identity and outbox row across the live verified
+and revoked subprocesses, with zero permits. Same-key replay must preserve the
+original operation, while live revocation denies both replay and fresh
+submission. This is durable admission and independent review evidence, not
+authorization to execute a tool or a production identity registry.
+
+
+### Explicit local SRE result model/MCP readback
+
+This optional lane consumes an **already successful** typed payments/latency
+SRE Run from the installed ACP CLI. It does not create an Agent, issue a
+Permit, dispatch another provider read, switch the rule-only Decision
+strategy to an LLM, or enable Runtime's default model egress. The ACP
+known-read numeric fact remains authoritative. The model's output is
+advisory only.
+
+1. Prepare the exact public CPU/Gateway assets with
+   `prepare_native_assets.py`; the existing SHA checks verify all binaries
+   and weights before use. This runs locally, not against a paid API.
+2. In your private isolated preview directory, use the existing authenticated
+   `acp-devctl status-sre MANIFEST BEARER_FILE`. Copy the actual
+   `run_intent_id`, `run_id`, `known_read_result.operation_id` and
+   `evidence_digest` into the following private JSON envelope. Its
+   `environment` map is the exact installed CLI configuration described in
+   the execution-install README; the bearer and credentials are file paths,
+   not values. Include all exact `ACP_DEV_*` keys enumerated by
+   `sre_result_model_readback.py:ENV_KEYS`. No other environment overrides.
+3. Use a new receipt path in an owner-private directory.
+
+```json
+{
+  "schema": "acp.sre-result-model-readback.v1",
+  "cli": "/absolute/install/bin/acp-devctl",
+  "manifest": "/private/sre-manifest.json",
+  "bearer_file": "/private/current-bearer",
+  "environment": {
+    "ACP_DEV_ACCEPT_ENABLE": "true",
+    "ACP_DEV_PG_ADDRESS": "127.0.0.1:15432",
+    "ACP_DEV_PG_PASSWORD_FILE": "/private/acp-password",
+    "ACP_DEV_OAUTH_ISSUER": "https://127.0.0.1:8443/realms/acp-ci",
+    "ACP_DEV_OAUTH_ENDPOINT": "https://127.0.0.1:8443/realms/acp-ci/protocol/openid-connect/token/introspect",
+    "ACP_DEV_OAUTH_AUDIENCE": "acp-control-plane",
+    "ACP_DEV_OAUTH_CLIENT_ID": "acp-control-plane",
+    "ACP_DEV_OAUTH_CLIENT_SECRET_FILE": "/private/introspection-secret",
+    "ACP_DEV_OAUTH_CA_FILE": "/private/issuer-ca.pem",
+    "ACP_DEV_RUNTIME_ORIGIN": "https://127.0.0.1:18443",
+    "ACP_DEV_RUNTIME_SPIFFE_ID": "spiffe://acp-preview.local/runtime",
+    "ACP_DEV_RUNTIME_CA_FILE": "/private/runtime-ca.pem",
+    "ACP_DEV_RUNTIME_CLIENT_CERT_FILE": "/private/acp.pem",
+    "ACP_DEV_RUNTIME_CLIENT_KEY_FILE": "/private/acp.key"
+  },
+  "expected": {
+    "run_intent_id": "<exact UUID>",
+    "run_id": "<exact UUID>",
+    "operation_id": "<exact UUID>",
+    "evidence_digest": "<64 lowercase hex digits>"
+  },
+  "receipt": "/private/new-readback-receipt.json"
+}
+```
+
+The example is a shape illustration; a complete actual `environment`
+from the installed CLI is required. Keep the envelope and manifest mode 0600.
+Run the existing local Gateway launcher (no elevated privileges):
+
+```sh
+"$lab/venv/bin/python" -B model_mcp_smoke.py \
+  --gateway "$lab/agentgateway" --llama-server "$(cat "$lab/llama-server.path")" \
+  --weights "$lab/model.gguf" --sre-readback-config /private/readback.json
+```
+
+The MCP tool is an isolated stdio child with exactly one no-argument
+`read_sre_result` capability. It invokes the actual installed CLI under
+current OAuth and catalog authority; neither model nor Gateway receives the
+bearer, manifest, identity, or database credentials. Only a finite,
+independently verified metric value is sent to the loopback CPU model.
+The CLI result is independently rechecked after the advisory response.
+The private receipt links the immutable Guard evidence to token count,
+prompt/output digests, a diagnostic trace ID and the advisory. A reservation
+is created before inference; uncertainty or a prior receipt never implies
+permission to repeat the model request. This is a local readback audit, not
+an enterprise billing ledger, automatic tool decision, or general MCP
+write authorization.

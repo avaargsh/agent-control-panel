@@ -48,11 +48,15 @@ func TestGuardAcceptedRunLookupMigrationUpgradesV13WithoutMutatingHistory(t *tes
 	defer cancel()
 
 	// Simulate a checksum-valid v13 installation, without modifying any
-	// historical SQL bytes; v14 and later authority schema/ledger rows are absent.
+	// historical SQL bytes; remove the future v15 grant table and ledger first.
 	for _, stmt := range []string{
 		"DROP TABLE das_entitlement_revocations",
 		"DROP TABLE das_entitlements",
 		"DROP FUNCTION reject_das_entitlement_mutation()",
+		"DELETE FROM schema_migrations WHERE version=21",
+		"DROP TABLE admission_reviewer_grants",
+		"DROP FUNCTION guard_reviewer_grant_mutation()",
+		"DELETE FROM schema_migrations WHERE version=16",
 		"DELETE FROM schema_migrations WHERE version=15",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {

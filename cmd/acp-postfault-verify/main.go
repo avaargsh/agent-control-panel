@@ -59,6 +59,14 @@ func run(args []string) error {
 	agentDClientKey := flags.String("agentd-client-key", "", "per-tenant mTLS client private key PEM (0600)")
 	agentDServerCA := flags.String("agentd-server-ca", "", "trusted AgentD HTTPS server CA PEM")
 	agentDServerName := flags.String("agentd-server-name", "", "expected AgentD HTTPS server certificate name")
+	// Help is not verification. Keep a nonzero result and never enter the
+	// postfault reader for a standalone help invocation.
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		var usage strings.Builder
+		flags.SetOutput(&usage)
+		flags.Usage()
+		return errors.New(strings.TrimSpace(usage.String()))
+	}
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
 		*bundlePath == "" || *expectedPath == "" || *headAcceptancePath == "" || *trustDir == "" ||
 		*agentDEndpoint == "" || *agentDClientCert == "" || *agentDClientKey == "" ||
