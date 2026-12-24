@@ -437,7 +437,7 @@ on this stack. stderr from the tool is prefixed with `acp-devctl:`.
 **Symptom:** The migrate container exits, `up --wait` times out after 120
 seconds, or a manual `acp-devctl` prints `acp-devctl:` and one of:
 
-- `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`
+- `usage: acp-devctl help | version [--json] | migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`
 - `development database address and password file required`
 - `development database password file unavailable`
 - `invalid development database password file; run deploy/dev/init.sh`
@@ -484,7 +484,7 @@ removes that volume so the next `make dev-up` initializes a new one. Do that
 only when you intend to delete the development database. `make dev-down`
 keeps it.
 
-- **Quoted error:** `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE` in `cmd/acp-devctl/main.go`
+- **Quoted error:** `usage: acp-devctl help | version [--json] | migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `development database address and password file required` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `development database password file unavailable` in `cmd/acp-devctl/main.go`
 - **Quoted error:** `invalid development database password file; run deploy/dev/init.sh` in `cmd/acp-devctl/main.go`
@@ -603,7 +603,7 @@ or evidence bundles.
   `usage: acp-goal <command> [options]`. `acp-goal prepare` without `--file`
   prints `prepare requires exactly one --file path`. A missing manifest path
   prints `open manifest:` and the OS error.
-- `acp-devctl` with no argument prints `usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`.
+- `acp-devctl` with no argument prints `usage: acp-devctl help | version [--json] | migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE`.
 - `acp-goal-api` logs `ACP Goal API configuration incomplete or invalid:` and
   `missing or invalid required setting` plus the setting name.
 - `acp-authority-api` logs `database, mTLS trust and tenant configuration required`
@@ -688,7 +688,7 @@ Read the printed URL. Do not assume `18080` or `8080`.
 - **Quoted source:** `hashlib.file_digest` in `deploy/dev/execution-preview.py`
 - **Quoted source:** `521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890` in `deploy/dev/README.md`
 - **Quoted source:** `add_mutually_exclusive_group(required=True)` in `deploy/dev/execution-preview.py`
-- **Quoted source:** `RUNTIME_SHA = "495375a171a597216db12eeff3cf2b7cefaf4976"` in `deploy/dev/execution-preview.py`
+- **Quoted source:** `RUNTIME_SHA = "32df55a7cf4d512e257efe6d07ee58f01c6da0ed"` in `deploy/dev/execution-preview.py`
 
 ### The preview refuses the state directory, checkout, or install tree
 
@@ -714,7 +714,7 @@ not group- or world-accessible. A partial directory, a different Runtime SHA
 in its `initialized` marker, or a missing `temporal.db` produces
 `state not initialized by this preview; use a new directory`. Source mode
 requires a clean Runtime checkout at
-`495375a171a597216db12eeff3cf2b7cefaf4976`. Installed mode checks Linux
+`32df55a7cf4d512e257efe6d07ee58f01c6da0ed`. Installed mode checks Linux
 `x86_64`, the archive layout, checksums, metadata, and the executable bit on
 installed binaries. The state directory must sit outside that install tree.
 Development certificates are created with `-days` `30`. The launcher does

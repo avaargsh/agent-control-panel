@@ -6,6 +6,36 @@ Operations executable, Goal CLI, a synthetic manifest, this guide and build
 metadata/checksums. It does not install a database, identity provider, Runtime,
 Gateway, Guard, or executor.
 
+## Verified source and download
+
+The accepted [main run 51518827024](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024)
+produced the [offline preview artifact](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024/artifacts/17740861643)
+for tested source `d23f34067660b11b832945c5bca73188e25cb2a0`:
+
+- GitHub wrapper ZIP SHA-256: `13917a1b969ab24bf4c4f0a832deaa4698c29d573404f078e745cbb564a5c753`.
+- Inner `.tar.gz` SHA-256: `b06b1ff53f172436697d2e7ae43da58386ea6817f12baf4e5af58ad00b5c7329`.
+- GitHub artifact expires 2026-12-31 05:39 UTC and requires signed-in repository access.
+
+These are exact accepted source/byte identities, not a release signature.
+If download access has expired, either select a newer explicitly accepted
+artifact and verify its own source/digests, or build the source-pinned preview
+using Go 1.27.5 and the existing commands (no GitHub credential is needed to
+run the local Operations/Goal prepare path):
+
+```sh
+git clone https://github.com/avaargsh/agent-control-panel.git
+cd agent-control-panel
+git checkout --detach d23f34067660b11b832945c5bca73188e25cb2a0
+export GOTOOLCHAIN=local
+make build
+bin/acp-goal prepare --file docs/examples/issue-goal.example.json
+LISTEN_ADDR=127.0.0.1:8080 bin/agent-control-panel
+```
+
+The source build is not byte-identical to the CI archive. Verify its revision,
+actual read-only endpoints and synthetic proposal; stop using Ctrl-C. It does
+not provide the native Runtime or a completed Run.
+
 ## Agent-assisted verification (Python 3.9+ on Linux/amd64)
 
 Use the trusted checkout’s `deploy/dev/offline-preview.py` to check the

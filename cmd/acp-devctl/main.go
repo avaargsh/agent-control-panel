@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -68,12 +70,95 @@ func probe(ctx context.Context) error {
 	return nil
 }
 
-func run(args []string) error {
+const usage = "usage: acp-devctl help | version [--json] | migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE"
+
+const help = `acp-devctl: ACP local development operator (no default dispatch)
+
+Commands:
+  help                            Show this help without credentials.
+  version [--json]                Report build and source identity.
+  migrate                         Initialize the isolated development database.
+  probe                           Check the local Operations process.
+  accept PREPARED_GOAL BEARER_FILE     Explicit authorized Goal acceptance.
+  reconcile PREPARED_GOAL BEARER_FILE  Inspect an uncertain Goal outcome.
+  admit-sre SRE_MANIFEST BEARER_FILE    Explicit local SRE admission.
+  accept-sre SRE_MANIFEST BEARER_FILE   Explicit local SRE acceptance.
+  reconcile-sre SRE_MANIFEST BEARER_FILE  Inspect an uncertain SRE acceptance.
+  start-sre SRE_MANIFEST BEARER_FILE    Explicit start with separate start scope.
+  status-sre SRE_MANIFEST BEARER_FILE   Read the authorized Run and known result.
+
+UNKNOWN is not retry permission. Acceptance commands require independently
+configured OAuth/catalog and Runtime mTLS. This CLI grants no credentials,
+protected effects or production authorization.
+`
+
+type versionReport struct {
+	SchemaVersion string `json:"schema_version"`
+	Project       string `json:"project"`
+	Command       string `json:"command"`
+	Version       string `json:"version"`
+	SourceSHA     string `json:"source_sha"`
+	Modified      *bool  `json:"modified"`
+	GoVersion     string `json:"go_version"`
+}
+
+var revisionSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func versionInfo(info *debug.BuildInfo) versionReport {
+	v := versionReport{SchemaVersion: "1.0", Project: "acp", Command: "acp-devctl", Version: "devel", SourceSHA: "unknown", GoVersion: "unknown"}
+	if info == nil {
+		return v
+	}
+	if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		v.Version = info.Main.Version
+	}
+	if info.GoVersion != "" {
+		v.GoVersion = info.GoVersion
+	}
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			if revisionSHA.MatchString(setting.Value) {
+				v.SourceSHA = setting.Value
+			}
+		case "vcs.modified":
+			if setting.Value == "true" || setting.Value == "false" {
+				modified := setting.Value == "true"
+				v.Modified = &modified
+			}
+		}
+	}
+	return v
+}
+
+func run(args []string) error { return runWithOutput(args, os.Stdout) }
+
+func runWithOutput(args []string, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help" || args[0] == "-help") {
+		_, err := fmt.Fprint(out, help)
+		return err
+	}
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+		if len(args) != 1 && !(len(args) == 2 && args[0] == "version" && args[1] == "--json") {
+			return errors.New(usage)
+		}
+		info, _ := debug.ReadBuildInfo()
+		version := versionInfo(info)
+		if len(args) == 2 {
+			return json.NewEncoder(out).Encode(version)
+		}
+		modified := "unknown"
+		if version.Modified != nil {
+			modified = fmt.Sprint(*version.Modified)
+		}
+		_, err := fmt.Fprintf(out, "acp-devctl %s source=%s modified=%s go=%s\n", version.Version, version.SourceSHA, modified, version.GoVersion)
+		return err
+	}
 	if len(args) > 0 && isAcceptanceCommand(args[0]) {
-		return runAcceptance(args, os.Getenv, os.Stdout)
+		return runAcceptance(args, os.Getenv, out)
 	}
 	if len(args) != 1 {
-		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE")
+		return errors.New(usage)
 	}
 	switch args[0] {
 	case "migrate":
@@ -85,7 +170,7 @@ func run(args []string) error {
 		defer cancel()
 		return probe(ctx)
 	default:
-		return errors.New("usage: acp-devctl migrate | probe | accept PREPARED_GOAL BEARER_FILE | reconcile PREPARED_GOAL BEARER_FILE | admit-sre|accept-sre|reconcile-sre|start-sre|status-sre SRE_MANIFEST BEARER_FILE")
+		return errors.New(usage)
 	}
 }
 
