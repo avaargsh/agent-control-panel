@@ -213,12 +213,17 @@ func containsAudience(raw json.RawMessage, want string) bool {
 	if json.Unmarshal(raw, &many) != nil {
 		return false
 	}
+	// Validate every audience before accepting a match. A JSON null in a
+	// []string decodes to an empty string, and an early match would otherwise
+	// hide malformed members after the expected resource audience.
+	matched := false
 	for _, value := range many {
-		if value == want {
-			return true
+		if !validIdentityValue(value) {
+			return false
 		}
+		matched = matched || value == want
 	}
-	return false
+	return matched
 }
 
 // Only exact top-level claims are consumed; duplicate fields and trailing
