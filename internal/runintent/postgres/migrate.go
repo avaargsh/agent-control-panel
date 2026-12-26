@@ -70,6 +70,11 @@ const reviewerAuditMigrationName = "0019_reviewer_grant_audit.sql"
 const reviewerAuditWriterMigrationVersion int64 = 20
 const reviewerAuditWriterMigrationName = "0020_reviewer_audit_writer_activation.sql"
 
+// DAS is independent of the optional reviewer activation chain (17–20).
+// Its v21 ledger entry requires v16, not activation of reviewer privileges.
+const dasEntitlementMigrationVersion int64 = 21
+const dasEntitlementMigrationName = "0021_das_entitlements.sql"
+
 var (
 	ErrSchemaDrift       = errors.New("RunIntent schema migration checksum or relation drift")
 	ErrUnversionedSchema = errors.New("RunIntent schema exists without migration history")
@@ -378,12 +383,17 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		return fmt.Errorf("read reviewer audit Writer migration: %w", err)
 	}
 	reviewerAuditWriterChecksum := fmt.Sprintf("%x", sha256.Sum256(reviewerAuditWriterSource))
+	dasEntitlementSource, err := migrations.FS.ReadFile(dasEntitlementMigrationName)
+	if err != nil {
+		return fmt.Errorf("read DAS entitlement migration: %w", err)
+	}
+	dasEntitlementChecksum := fmt.Sprintf("%x", sha256.Sum256(dasEntitlementSource))
 
 	rows, err := tx.Query(ctx, "SELECT version, name, checksum FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("read schema migration history: %w", err)
 	}
-	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied, reviewerPolicyApplied, reviewerCatalogLockApplied, reviewerAuditApplied, reviewerAuditWriterApplied bool
+	var appliedVersion, conflictApplied, dispositionApplied, principalSnapshotApplied, capabilityLockApplied, workspaceApplied, blobStageApplied, uploadIntentApplied, gcClaimApplied, executionInputApplied, admissionCatalogApplied, admissionOriginApplied, optimizationAttemptApplied, guardRunLookupApplied, reviewerGrantApplied, reviewerRevocationApplied, reviewerPolicyApplied, reviewerCatalogLockApplied, reviewerAuditApplied, reviewerAuditWriterApplied, dasEntitlementApplied bool
 	for rows.Next() {
 		var version int64
 		var name, appliedChecksum string
@@ -512,6 +522,12 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 				return ErrSchemaDrift
 			}
 			reviewerAuditWriterApplied = true
+		case dasEntitlementMigrationVersion:
+			if name != dasEntitlementMigrationName || appliedChecksum != dasEntitlementChecksum || dasEntitlementApplied {
+				rows.Close()
+				return ErrSchemaDrift
+			}
+			dasEntitlementApplied = true
 		default:
 			rows.Close()
 			return ErrSchemaDrift
@@ -540,7 +556,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		reviewerPolicyApplied && !reviewerRevocationApplied ||
 		reviewerCatalogLockApplied && !reviewerPolicyApplied ||
 		reviewerAuditApplied && !reviewerCatalogLockApplied ||
-		reviewerAuditWriterApplied && !reviewerAuditApplied {
+		reviewerAuditWriterApplied && !reviewerAuditApplied ||
+		dasEntitlementApplied && !reviewerRevocationApplied {
 		return ErrSchemaDrift
 	}
 
@@ -618,6 +635,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		if err := ensureReviewerAuditWriterActivation(ctx, tx, reviewerAuditWriterApplied, auditWriter, reviewerAuditWriterSource, reviewerAuditWriterChecksum, policySchema, bindings); err != nil {
 			return err
 		}
+		if err := ensureDASEntitlementMigration(ctx, tx, dasEntitlementApplied, dasEntitlementSource, dasEntitlementChecksum); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit schema verification: %w", err)
 		}
@@ -654,6 +674,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		OR to_regclass('reviewer_grant_audit') IS NOT NULL
 		OR to_regprocedure('guard_reviewer_audit_mutation()') IS NOT NULL
 		OR to_regclass('reviewer_audit_writer_activation') IS NOT NULL
+		OR to_regclass('das_entitlements') IS NOT NULL
+		OR to_regclass('das_entitlement_revocations') IS NOT NULL
+		OR to_regprocedure('reject_das_entitlement_mutation()') IS NOT NULL
 	`).Scan(&anySchemaExists); err != nil {
 		return fmt.Errorf("inspect existing RunIntent schema: %w", err)
 	}
@@ -726,6 +749,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, policySchema string, bindi
 		return err
 	}
 	if err := ensureReviewerRevocationMigration(ctx, tx, false, reviewerRevocationSource, reviewerRevocationChecksum); err != nil {
+		return err
+	}
+	if err := ensureDASEntitlementMigration(ctx, tx, false, dasEntitlementSource, dasEntitlementChecksum); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

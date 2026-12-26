@@ -157,7 +157,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			})
 		}
 		var historyBefore, historyAfter string
-		const historySQL = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=16"
+		const historySQL = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=16 OR version=21"
 		if err := owner.QueryRow(ctx, historySQL).Scan(&historyBefore); err != nil {
 			t.Fatal(err)
 		}
@@ -200,8 +200,8 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			t.Fatalf("v1-v16 migration history changed: %v", err)
 		}
 		var versions int
-		if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 17 {
-			t.Fatalf("expected 17 migrations: %d %v", versions, err)
+		if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 18 {
+			t.Fatalf("expected 18 migrations (17 plus DAS): %d %v", versions, err)
 		}
 		// Reordering a trusted binding set is semantically equivalent.
 		if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, []runpg.ReviewerTenantPolicyBinding{bindings[1], bindings[0]}); err != nil {
@@ -526,7 +526,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				}
 			}
 			var historyBefore, historyAfter string
-			const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=17"
+			const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=17 OR version=21"
 			if err := owner.QueryRow(ctx, history).Scan(&historyBefore); err != nil {
 				t.Fatal(err)
 			}
@@ -569,8 +569,8 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				t.Fatalf("v18 changed v1-v17 history: %v", err)
 			}
 			var versions int
-			if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 18 {
-				t.Fatalf("expected 18 migrations: %d %v", versions, err)
+			if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 19 {
+				t.Fatalf("expected 19 migrations (18 plus DAS): %d %v", versions, err)
 			}
 			if err := runpg.MigrateWithReviewerTenantPolicies(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {
 				t.Fatalf("v17-only entry accepted v18: %v", err)
@@ -735,7 +735,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 			})
 			t.Run("versioned_owner_audit_ledger", func(t *testing.T) {
 				var before, after string
-				const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=18"
+				const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=18 OR version=21"
 				if err := owner.QueryRow(ctx, history).Scan(&before); err != nil {
 					t.Fatal(err)
 				}
@@ -755,7 +755,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 					t.Fatalf("v19 changed historical checksums: %v", err)
 				}
 				var count int
-				if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 19 {
+				if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 20 {
 					t.Fatalf("expected v19 history: %d %v", count, err)
 				}
 				if err := owner.QueryRow(ctx, "SELECT count(*) FROM reviewer_grant_audit").Scan(&count); err != nil || count != 0 {
@@ -799,7 +799,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 				})
 				t.Run("versioned_audit_writer_activation", func(t *testing.T) {
 					var before, after string
-					const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=19"
+					const history = "SELECT string_agg(version::text || ':' || checksum, ',' ORDER BY version) FROM schema_migrations WHERE version<=19 OR version=21"
 					if err := owner.QueryRow(ctx, history).Scan(&before); err != nil {
 						t.Fatal(err)
 					}
@@ -825,7 +825,7 @@ func testReviewerWriterTenantIsolation(t *testing.T, scoped bool) {
 						t.Fatalf("v20 changed historical checksums: %v", err)
 					}
 					var versions int
-					if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 20 {
+					if err := owner.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&versions); err != nil || versions != 21 {
 						t.Fatalf("expected v20 history: %d %v", versions, err)
 					}
 					if err := runpg.MigrateWithReviewerAuditLedger(ctx, owner, schema, bindings); !errors.Is(err, runpg.ErrSchemaDrift) {

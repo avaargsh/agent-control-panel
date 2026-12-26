@@ -12,6 +12,8 @@ FLAGS = ('answer_releasable', 'iam_verified', 'sql_executed',
 VERSION = '2025-11-25'
 MAX_OUTPUT = 1024 * 1024
 PLAN_CUTOFF = '2026-11-05T00:00:00Z'
+CATALOG_PLAN_COUNT = 156
+BILINGUAL_QUESTION_COUNT = 2 * CATALOG_PLAN_COUNT
 INIT_RESULT = {'protocolVersion': VERSION,
                'serverInfo': {'name': 'offline-finance', 'version': '0.1.0'},
                'capabilities': {'tools': {'listChanged': False}}}
@@ -82,15 +84,15 @@ def validate_catalog(result):
             and data.get('source_type') == 'OFFLINE_TEMPLATE_CATALOG'
             and data.get('status') == 'CATALOG', 'unexpected catalog identity')
     questions = data.get('questions')
-    require(type(questions) is list and len(questions) == 120, 'unexpected catalog size')
+    require(type(questions) is list and len(questions) == CATALOG_PLAN_COUNT, 'unexpected catalog size')
     for item in questions:
         require(type(item) is dict and set(item) == {'en', 'zh', 'plan'}
                 and all(type(item[lang]) is str and 1 <= len(item[lang]) <= 128
                         for lang in ('en', 'zh')), 'invalid question entry')
         validate_plan_shape(item['plan'])
-    require(len({item[lang] for item in questions for lang in ('en', 'zh')}) == 240,
+    require(len({item[lang] for item in questions for lang in ('en', 'zh')}) == BILINGUAL_QUESTION_COUNT,
             'duplicate question')
-    require(len({json.dumps(item['plan'], sort_keys=True) for item in questions}) == 120,
+    require(len({json.dumps(item['plan'], sort_keys=True) for item in questions}) == CATALOG_PLAN_COUNT,
             'duplicate catalog plan')
     return questions
 
@@ -221,11 +223,14 @@ class DataAgentCatalogTests(unittest.TestCase):
                 'questions': [{'en': f'en-{i}', 'zh': f'zh-{i}', 'plan': {
                         'operation': 'POINT', 'region': f'fixture-{i}',
                         'months': ['fixture-month'], 'metrics': ['fixture-metric'],
-                        'baseline_region': None}} for i in range(120)]}
+                        'baseline_region': None}} for i in range(CATALOG_PLAN_COUNT)]}
         def result(value):
             return {'isError': False, 'structuredContent': value,
                     'content': [{'type': 'text', 'text': json.dumps(value)}]}
         validate_catalog(result(data))
+        for questions in (data['questions'][:-1], data['questions'] + [data['questions'][0]]):
+            with self.subTest(size=len(questions)), self.assertRaises(ValueError):
+                validate_catalog(result({**data, 'questions': questions}))
         for flag in FLAGS:
             bad = copy.deepcopy(data)
             bad[flag] = True
@@ -352,8 +357,8 @@ class DataAgentCatalogTests(unittest.TestCase):
         self.assertTrue(script.is_file())
         questions = verify_exchange(run_exchange(root, script, test_payload()))
         verify_plan_exchange(run_exchange(root, script, plan_payload(questions)), questions)
-        print('ACP_DATA_AGENT_CATALOG_PROTOCOL_PASS: 120 offline templates; no authority or SQL')
-        print('ACP_DATA_AGENT_PLAN_ONLY_PROTOCOL_PASS: 240 bilingual plan bindings; 3 denials; no authority or SQL')
+        print(f'ACP_DATA_AGENT_CATALOG_PROTOCOL_PASS: {CATALOG_PLAN_COUNT} offline templates; no authority or SQL')
+        print(f'ACP_DATA_AGENT_PLAN_ONLY_PROTOCOL_PASS: {BILINGUAL_QUESTION_COUNT} bilingual plan bindings; 3 denials; no authority or SQL')
 
 
 if __name__ == '__main__':

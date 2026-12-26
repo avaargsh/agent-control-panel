@@ -152,6 +152,10 @@ func dropAdmissionCatalogMigrationForTest(t *testing.T, pool *pgxpool.Pool) {
 	// index and its checksum ledger entry. Keeping a future migration while
 	// deleting v11-v13 history is correctly rejected as schema drift.
 	for _, stmt := range []string{
+		"DROP TABLE das_entitlement_revocations",
+		"DROP TABLE das_entitlements",
+		"DROP FUNCTION reject_das_entitlement_mutation()",
+		"DELETE FROM schema_migrations WHERE version=21",
 		"DROP TABLE admission_reviewer_grants",
 		"DROP FUNCTION guard_reviewer_grant_mutation()",
 		"DELETE FROM schema_migrations WHERE version=16",
