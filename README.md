@@ -4,6 +4,8 @@ Agent Control Panel (ACP) is the control plane for self-hosted agent workloads. 
 
 A RunIntent records ACP's acceptance of an execution request. Agent Runtime creates the canonical Run and Workflow IDs and owns execution, retries, and recovery. ACP can retain verified references to Runtime records. EngageGuard owns approvals and protected effects. External query executors retain authority over query execution. Sandbox and compute providers manage execution infrastructure.
 
+**Review the system in one page / 一页了解系统:** [Enterprise Agent Infrastructure — system map](docs/architecture/SYSTEM-MAP.md). It links the existing Runtime, EngageGuard, Sandbox, compute and SRE evidence, and distinguishes accepted local paths from remaining live integration gates.
+
 ## Install with an AI Coding Agent / 一句话体验
 
 > From `https://github.com/avaargsh/agent-control-panel`, follow the ACP use skill. Verify a trusted fixed offline preview, check prerequisites, run the local Operations and synthetic Goal preparation, return the version, verification evidence and stop method. Do not submit or dispatch a Goal or modify permissions.
