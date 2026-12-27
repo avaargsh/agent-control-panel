@@ -161,7 +161,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: avaargsh/agent-decision
-          ref: ad1bf24994bcf086e450c73d205a9c695bec0734
+          ref: 9f795edc47bcdafa7201a0e4379b4ad5db2373c7
           path: decision-source
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned

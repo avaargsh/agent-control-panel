@@ -27,8 +27,8 @@ RUNTIME_SHA = "32df55a7cf4d512e257efe6d07ee58f01c6da0ed"
 # source pin must be updated to the accepted main before building.
 GUARD_SHA = "7a3973cafbe1ec470839fa8896d302cd8e8b803a"
 GUARD_TREE = "de27f0e8dccb376d10f0892e1a72c92cc8b83d5a"
-DECISION_SHA = "ad1bf24994bcf086e450c73d205a9c695bec0734"
-DECISION_TREE = "a7b3c36018b06118dd64673f92a97ff7b9877a4a"
+DECISION_SHA = "9f795edc47bcdafa7201a0e4379b4ad5db2373c7"
+DECISION_TREE = "f38c83b98eb6648a85667d0fa7510ba41de3562f"
 RUNTIME_SCHEMA_VERSION = 25
 IDENTITY = "spiffe://acp-preview.local/unissued-acp"
 REFERENCE_CLIENT_IDENTITY = "spiffe://acp-preview.local/acp"

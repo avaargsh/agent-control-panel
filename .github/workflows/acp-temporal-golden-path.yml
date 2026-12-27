@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: avaargsh/agent-decision
-          ref: ad1bf24994bcf086e450c73d205a9c695bec0734
+          ref: 9f795edc47bcdafa7201a0e4379b4ad5db2373c7
           path: decision
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -66,7 +66,7 @@ jobs:
         run: |
           test "$(git -C acp rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C runtime-api rev-parse HEAD)" = '32df55a7cf4d512e257efe6d07ee58f01c6da0ed'
-          test "$(git -C decision rev-parse HEAD)" = 'ad1bf24994bcf086e450c73d205a9c695bec0734'
+          test "$(git -C decision rev-parse HEAD)" = '9f795edc47bcdafa7201a0e4379b4ad5db2373c7'
           test "$(git -C guard rev-parse HEAD)" = '7a3973cafbe1ec470839fa8896d302cd8e8b803a'
           test "$(git -C sre-observer rev-parse HEAD)" = '88f8b062210f7aa720dcbe7f367449bce7a33aeb'
           git -C acp rev-parse HEAD
