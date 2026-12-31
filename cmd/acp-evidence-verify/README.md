@@ -4,7 +4,7 @@ The existing `acp-evidence-verify` command supports an explicit `safety-report` 
 
 ## Build and review
 
-From the repository root with the Go toolchain pinned by CI (1.27.4):
+From the repository root with the Go toolchain pinned by CI (1.27.5):
 
 ```sh
 go build -o bin/acp-evidence-verify ./cmd/acp-evidence-verify

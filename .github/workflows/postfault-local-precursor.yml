@@ -35,12 +35,12 @@ jobs:
           printf 'VERIFIED_LOCAL_PRECURSOR_SOURCE_SHA=%s\n' "$EXPECTED_SOURCE_SHA"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain and dependencies
         run: |
           set -euo pipefail
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go mod verify
       - name: Reject ambiguous signed JSON field aliases (all evidence verifiers)
         shell: bash
@@ -133,7 +133,7 @@ jobs:
           path: .sandbox-source
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Verify both independent source commits and module checksums
         env:
@@ -144,7 +144,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_POSTFAULT_SHA"
           test "$(git -C .sandbox-source rev-parse --verify HEAD)" = "$PINNED_SANDBOX_SHA"
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go mod verify
           (cd .sandbox-source/services/sandbox-journal && go mod verify)
           printf "POSTFAULT_SOURCE_SHA=%s\nSANDBOX_SOURCE_SHA=%s\n" "$EXPECTED_POSTFAULT_SHA" "$PINNED_SANDBOX_SHA"

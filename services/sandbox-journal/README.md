@@ -8,7 +8,7 @@ The separate database is not a production permit ledger; the module doesn't auth
 
 ## Quickstart: disposable local demo
 
-**One command from the repository root** (requires Docker Compose v2 and Go 1.27.4):
+**One command from the repository root** (requires Docker Compose v2 and Go 1.27.5):
 
 ```bash
 bash services/sandbox-journal/scripts/demo.sh

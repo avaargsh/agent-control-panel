@@ -10,7 +10,7 @@ for command in docker go openssl; do
 done
 docker info >/dev/null 2>&1 || die "Docker daemon is not accessible; start Docker and grant local access."
 export GOTOOLCHAIN=local
-[[ "$(go env GOVERSION)" == "go1.27.4" ]] || die "Install Go 1.27.4 (the audited CI toolchain)."
+[[ "$(go env GOVERSION)" == "go1.27.5" ]] || die "Install Go 1.27.5 (the audited CI toolchain)."
 [[ "$(go env CGO_ENABLED)" == "1" ]] || die "Enable CGO and install a C compiler for go test -race."
 
 pg_id=

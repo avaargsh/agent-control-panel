@@ -22,7 +22,7 @@ The existing `PERMIT_UNAVAILABLE`/pre-Permit tables remain completely separate a
 
 ## What the real CI proves
 
-`AgentD original-command Inspect (non-production)` runs exact candidate HEAD, Go 1.27.4, PostgreSQL 16 and `go test -p 1 -race -count=1 -v ./agentd`. It starts genuine disposable shell/sleep commands under OS test control, captures `/proc` identity, persists original attempts, and tests:
+`AgentD original-command Inspect (non-production)` runs exact candidate HEAD, Go 1.27.5, PostgreSQL 16 and `go test -p 1 -race -count=1 -v ./agentd`. It starts genuine disposable shell/sleep commands under OS test control, captures `/proc` identity, persists original attempts, and tests:
 
 - OS Wait committed → ACK lost → *new* DB pool retrieves the signed original terminal and does not re-dispatch.
 - Worker process SIGKILL **before** source terminal commit → fresh process returns `UNKNOWN/HOLD`, even when the command process eventually disappears.

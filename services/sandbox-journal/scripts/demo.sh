@@ -9,7 +9,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
   exit 2
 fi
 if ! command -v go >/dev/null 2>&1; then
-  echo "REQUIRES_GO: install the repository Go toolchain (Go 1.27.4)" >&2
+  echo "REQUIRES_GO: install the repository Go toolchain (Go 1.27.5)" >&2
   exit 2
 fi
 
