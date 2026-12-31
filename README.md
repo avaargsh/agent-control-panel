@@ -29,7 +29,11 @@ verified two-binary installation. No GitHub account, database, Runtime,
 model/tool calls or dispatch is needed for this synthetic first experience.
 See [source first run](docs/operations/OFFLINE-PREVIEW.md#source-first-run).
 
-**Verified offline preview:** [Linux/amd64 archive + checksum](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024/artifacts/17740861643), source `d23f34067660b11b832945c5bca73188e25cb2a0`. GitHub Actions downloads require signed-in repository access and expire 2026-12-31 UTC; the local demo itself needs no credentials. [Verify the exact artifact or use the pinned source fallback](docs/operations/OFFLINE-PREVIEW.md#verified-source-and-download).
+**Verified offline preview:** [Fixed Linux/amd64 artifact, exact checksums and
+expiry, or credential-free pinned source fallback](docs/operations/OFFLINE-PREVIEW.md#verified-source-and-download).
+GitHub Actions artifacts expire and may require signed-in repository access;
+the local demo itself needs no credentials. The guide is the single source
+for the accepted artifact and source pin.
 
 This first experience is intentionally read-only and offline: Goal preparation
 is not RunIntent admission or a completed Run. ACP retains its role as the
