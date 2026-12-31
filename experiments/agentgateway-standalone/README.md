@@ -258,10 +258,10 @@ Static YAML parsing and configuration assertions are not Docker Compose schema v
 
 ### Data Agent offline catalog and PLAN_ONLY protocol gate
 
-The independent stdio protocol test pins Data Agent `303398a63454a110b53015c2d171cf57cfcd5785` and invokes its
+The independent stdio protocol test pins Data Agent `756e8bdbafe0ca28498a480ea74ae3ecf4acd3fb` and invokes its
 existing `scripts/finance_mcp.py` subprocess, not a new adapter. It checks
 initialization, tool discovery, the exact finance_catalog and finance_query
-bindings, 120 unique bilingual templates and 240 distinct questions, and a
+bindings, 156 unique bilingual templates and 312 distinct questions, and a
 second initialized subprocess checks every English and Chinese question with
 explicit boolean `plan_only=true` and the pinned synthetic cutoff. Each
 successful result must contain exactly the expected non-authorizing PLAN_ONLY

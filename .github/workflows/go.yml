@@ -258,6 +258,18 @@ jobs:
           grep -Fq 'ACP_G05_HEAD_LEDGER_RLS_DRIFT_PASS: hidden tombstone reproduced, stale checkpoint and recovery denied before source' "$log"
           grep -Fq 'ACP_G05_HEAD_ENVELOPE_RECOVERY_PASS: exact bytes, stale expired missing corrupt revoked denied' "$log"
           grep -Fq 'ACP_G05_HEAD_REAL_COMMIT_ACK_LOSS_PASS: backend COMMIT suppressed, unknown result, exact independent operation recovery, duplicate insert denied' "$log"
+      - name: Require exact immutable Workspace evidence revision binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-pinned-evidence.log"
+          go test -race -count=1 -v -run '^TestWorkspacePinnedEvidenceRead$' ./internal/runintent/postgres | tee "$log"
+          grep -Fq -- '--- PASS: TestWorkspacePinnedEvidenceRead (' "$log"
+          for phase in historical_revision other_valid_run legacy_unretained replacement_asset zero_revision missing_revision wrong_previous wrong_commit wrong_manifest wrong_tenant wrong_workspace wrong_principal wrong_session wrong_das_digest wrong_run forged_receipt_same_owner unpersisted_lock changed_size wrong_path corrupted_bytes missing_bytes cancellation; do
+            grep -Fq -- "--- PASS: TestWorkspacePinnedEvidenceRead/$phase (" "$log"
+          done
+          grep -Fq 'WORKSPACE_PINNED_EVIDENCE_PASS: historical=2 denied_before_provider=18 corrupt_missing_cancelled=denied; no mutation' "$log"
       - name: Race-enabled tests
         run: go test -race -count=1 ./...
       - name: Require real PostgreSQL Workspace context and reference regressions
@@ -288,6 +300,29 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Verify exact source authorized historical evidence (real PostgreSQL)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -n "$PGTEST_DSN"
+          log="$RUNNER_TEMP/acp-authorized-evidence.log"
+          go test -race -count=1 -v -run '^TestAuthorizedWorkspaceEvidence$' ./internal/runintent/postgres | tee "$log"
+          grep -Fq -- '--- PASS: TestAuthorizedWorkspaceEvidence (' "$log"
+          for phase in atomic_replay_and_rollback pending_denied historical_positive scope_and_receipt_denied catalog_revocation_before_or_during_read entitlement_denied_before_read entitlement_revoked_during_read entitlement_service_failure cancelled_during_read postgres_entitlement_authority; do
+            grep -Fq -- "--- PASS: TestAuthorizedWorkspaceEvidence/$phase (" "$log"
+          done
+          grep -Fq 'WORKSPACE_AUTHORIZED_EVIDENCE_PASS: combined_admission=atomic historical_read=verified catalog_and_entitlement_rechecked no_mutation' "$log"
+          grep -Fq 'DAS_LIVE_EVIDENCE_PASS: exact_grant historical_read revoked_during_io denied_replacement immutable_history' "$log"
+          das_log="$RUNNER_TEMP/acp-das-entitlement.log"
+          go test -race -count=1 -v -run '^(TestDASEntitlementMigration|TestDASEntitlementRestrictedReader)$' ./internal/runintent/postgres | tee "$das_log"
+          grep -Fq -- '--- PASS: TestDASEntitlementMigration (' "$das_log"
+          grep -Fq -- '--- PASS: TestDASEntitlementRestrictedReader (' "$das_log"
+          grep -Fq 'DAS_ENTITLEMENT_MIGRATION_PASS: empty_v16_upgrade durable_ledger weakened_schema_denied' "$das_log"
+          grep -Fq 'DAS_ENTITLEMENT_RESTRICTED_READER_PASS: tenant_scope read_only no_cross_tenant' "$das_log"
       - name: Verify literal source HEAD security regression and race
         if: github.event_name == 'pull_request'
         shell: bash
@@ -355,15 +390,15 @@ jobs:
           test -n "$PGTEST_DSN"
           log="$RUNNER_TEMP/reviewer-authority-source.log"
           go test -race -count=1 -v -run '^TestReviewer(GrantV15ForwardMigration|GrantV15RejectsDrift|RevocationV16RejectsCatalogDrift)$' ./internal/runintent/postgres | tee "$log"
-          go test -race -count=1 -v -run '^TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)$' ./cmd/acp-authority-api | tee -a "$log"
+          go test -race -count=1 -v -run '^(TestReviewer(WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)|TestLocalReviewerProfileIndependentDASMigration)$' ./cmd/acp-authority-api | tee -a "$log"
           base=TestReviewerWriterTenantRLSPrototype
           v18=$base/versioned_catalog_lock_activation
           v19=$v18/versioned_owner_audit_ledger
           v20=$v19/versioned_audit_writer_activation
-          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction"; do
+          for probe in TestReviewerGrantV15ForwardMigration TestReviewerGrantV15RejectsDrift TestReviewerRevocationV16RejectsCatalogDrift TestReviewerWriterRoleIsolatedAndTerminal "$base" "$v18" "$v19" "$v20" "$v20/v20_runtime_attestation" "$v20/v20_grant_audit_transaction" TestLocalReviewerProfileIndependentDASMigration TestLocalReviewerProfileIndependentDASMigration/unknown_version TestLocalReviewerProfileIndependentDASMigration/DAS_checksum_drift; do
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
-          if grep -E -- '--- SKIP: TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)' "$log"; then
+          if grep -E -- '--- SKIP: (TestReviewer(GrantV15|RevocationV16|WriterRoleIsolatedAndTerminal|WriterTenantRLSPrototype)|TestLocalReviewerProfileIndependentDASMigration)' "$log"; then
             echo 'Required reviewer security probe skipped' >&2
             exit 1
           fi
@@ -465,3 +500,74 @@ jobs:
           grep -Fq 'ACP_GUARD_PROTECTED_COMPUTE_EXTERNAL_CANDIDATE_PASS phases=4 pg=real mtls=real production=false permit=false' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
           printf 'ACP_GUARD_COMPUTE_OBSERVATION_SOURCE_PASS acp=%s guard=%s production=false permit=false\n' "$ACP_SOURCE_SHA" "$GUARD_SOURCE_SHA"
+
+  approval-recovery:
+    runs-on: ubuntu-latest
+    env:
+      GUARD_PG_DSN: postgres://postgres:agent-ci@127.0.0.1:5432/postgres?sslmode=disable
+      GUARD_APPROVAL_SHA: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
+      EXPECTED_ACP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: agent-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build literal ACP source and validate reviewer CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = "go1.27.5"
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_ACP_SHA"
+          go test -race -count=1 -v ./cmd/acp-goal -run '^(TestApproval(StatusCLI|DecideCLI)|TestDecodeApprovalDecisionReceipt)'
+          CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/acp-goal" ./cmd/acp-goal
+          go version -m "$RUNNER_TEMP/acp-goal" | grep -F "vcs.revision=$EXPECTED_ACP_SHA"
+          go version -m "$RUNNER_TEMP/acp-goal" | grep -F 'vcs.modified=false'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
+        with:
+          repository: avaargsh/EngageGuard
+          ref: 7a3973cafbe1ec470839fa8896d302cd8e8b803a
+          path: guard-approval-source
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Require actual ACP process, Guard mTLS and PostgreSQL recovery
+        shell: bash
+        working-directory: guard-approval-source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GUARD_APPROVAL_SHA"
+          git diff --exit-code HEAD --
+          export ACP_APPROVAL_CLI_BIN="$RUNNER_TEMP/acp-goal"
+          test -x "$ACP_APPROVAL_CLI_BIN" && test -n "$GUARD_PG_DSN"
+          log="$RUNNER_TEMP/acp-approval-recovery.log"
+          go test -race -count=1 -v ./internal/approval -run '^(TestPostgresApprovalIndependentPools|TestACPApprovalDecisionCLI)$' | tee "$log"
+          grep -F -- '--- PASS: TestPostgresApprovalIndependentPools (' "$log"
+          grep -F -- '--- PASS: TestACPApprovalDecisionCLI (' "$log"
+          grep -F -- 'ACP_APPROVAL_DECISION_CLI_ACK_LOSS_PASS committed=true response=unknown dispatch=false' "$log"
+          grep -F -- 'ACP_APPROVAL_DECISION_CLI_REPLAY_PASS same_decision_id=true same_revision=true dispatch=false' "$log"
+          grep -F -- 'ACP_APPROVAL_DECISION_CLI_CHANGED_PAYLOAD_REJECT_PASS dispatch=false' "$log"
+          grep -F -- 'ACP_APPROVAL_DECISION_CLI_UNAUTHORIZED_REJECT_PASS events=2 dispatch=false' "$log"
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=PENDING revision=1 revoked=false dispatch=false' "$log")" -eq 2
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=APPROVED revision=2 revoked=false dispatch=false' "$log")" -eq 1
+          test "$(grep -Fc 'ACP_APPROVAL_CLI_RECOVERY_PASS status=APPROVED revision=3 revoked=true dispatch=false' "$log")" -eq 1
+          printf 'ACP_GUARD_APPROVAL_CLI_INTEROP_PASS acp=%s guard=%s dispatch=false production=false\n' "$EXPECTED_ACP_SHA" "$GUARD_APPROVAL_SHA"

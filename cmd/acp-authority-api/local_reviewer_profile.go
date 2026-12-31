@@ -89,7 +89,12 @@ func runLocalReviewerProfile(ctx context.Context, path string, out io.Writer) er
 	 )`, c.Schema).Scan(&owner); err != nil || !owner {
 		return errLocalReviewerDenied
 	}
-	if err = pool.QueryRow(ctx, "SELECT coalesce(max(version),0) FROM schema_migrations").Scan(&version); err != nil || version < 16 || version > 20 {
+	// DAS v21 is an explicitly independent migration: ordinary startup
+	// installs it before the optional reviewer 17–20 owner cutover.
+	// Exclude only that reviewed version when finding the reviewer prefix.
+	// Every migration call below still validates the entire ledger (including
+	// v21 checksum, gaps and schema); unknown future versions remain denied.
+	if err = pool.QueryRow(ctx, "SELECT coalesce(max(version) FILTER (WHERE version<>21),0) FROM schema_migrations").Scan(&version); err != nil || version < 16 || version > 20 {
 		return errLocalReviewerDenied
 	}
 	// Reuse the explicit, versioned migration functions and their catalog

@@ -248,7 +248,7 @@ func verifyAuthoritySchema(ctx context.Context, pool *pgxpool.Pool) error {
 		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
 			// v17 is an explicit operator cutover, not a startup requirement.
 			// Goal API has not been qualified for the activated RLS catalog.
-			// Keep the exact v16 ledger count and checksums; a v17 ledger is
+			// Keep exact ordinary ledger count and checksums (v1–16 plus DAS v21); a v17 ledger is
 			// deliberately rejected until this consumer is qualified.
 			if entry.Name() == "0017_reviewer_tenant_policy_activation.sql" || entry.Name() == "0018_reviewer_catalog_lock_activation.sql" || entry.Name() == "0019_reviewer_grant_audit.sql" || entry.Name() == "0020_reviewer_audit_writer_activation.sql" {
 				continue

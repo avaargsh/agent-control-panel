@@ -266,11 +266,11 @@ func TestVerifyAuthoritySchemaRequiresLatestAdmissionMigration(t *testing.T) {
 	if err := verifyAuthoritySchema(ctx, pool); err != nil {
 		t.Fatalf("fully migrated ACP authority schema rejected: %v", err)
 	}
-	// The optional v17 file is embedded, but ordinary migration is v16.
+	// Ordinary migration includes v1–16 and independent DAS v21.
 	// Do not accept a v17 ledger until Goal has its own RLS cutover.
-	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 16 {
-		t.Fatalf("ordinary migration is not v16: %d %v", count, err)
+	var count, baseCount, dasCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*),count(*) FILTER (WHERE version BETWEEN 1 AND 16),count(*) FILTER (WHERE version=21 AND name='0021_das_entitlements.sql') FROM schema_migrations").Scan(&count, &baseCount, &dasCount); err != nil || count != 17 || baseCount != 16 || dasCount != 1 {
+		t.Fatalf("ordinary migration must contain v1–16 and DAS v21: %d/%d/%d %v", count, baseCount, dasCount, err)
 	}
 	if _, err := pool.Exec(ctx, "INSERT INTO schema_migrations(version,name,checksum) VALUES(17,'0017_reviewer_tenant_policy_activation.sql',repeat('a',64))"); err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestVerifyAuthoritySchemaRequiresLatestAdmissionMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := verifyAuthoritySchema(ctx, pool); err != nil {
-		t.Fatalf("v16 replay after unsupported migration rejected: %v", err)
+		t.Fatalf("ordinary ledger replay after unsupported migration rejected: %v", err)
 	}
 	// Test the non-owner verifier independently of the producer/consumer
 	// process acceptance. A role without ledger access must initially fail.

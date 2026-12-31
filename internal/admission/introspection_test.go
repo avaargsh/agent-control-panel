@@ -172,3 +172,30 @@ func TestIntrospectionDirectClientScopeAndDelegation(t *testing.T) {
 		})
 	}
 }
+
+func TestIntrospectionAudienceRepresentation(t *testing.T) {
+	for _, tc := range []struct {
+		name, audience string
+		allowed        bool
+	}{
+		{"canonical", fmt.Sprintf("[%q]", testAudience), true},
+		{"canonical_multi", fmt.Sprintf("[%q,\"secondary\"]", testAudience), true},
+		{"null_after_expected", fmt.Sprintf("[%q,null]", testAudience), false},
+		{"null_before_expected", fmt.Sprintf("[null,%q]", testAudience), false},
+		{"empty_after_expected", fmt.Sprintf("[%q,\"\"]", testAudience), false},
+		{"wrong_type_after_expected", fmt.Sprintf("[%q,12]", testAudience), false},
+		{"unmatched", "[\"other\"]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"active":true,"iss":%q,"aud":%s,"sub":"alice","exp":%d,"token_type":"Bearer"}`, testIssuer, tc.audience, time.Now().Add(time.Hour).Unix())
+			got, err := introspectionFixture(t, body).Authenticate(context.Background(), "opaque-test-token")
+			if tc.allowed {
+				if err != nil || got.Subject != "alice" {
+					t.Fatalf("valid audience refused: %v", err)
+				}
+			} else if !errors.Is(err, ErrUnauthenticated) || got != (Identity{}) {
+				t.Fatalf("malformed audience accepted as identity: %v", err)
+			}
+		})
+	}
+}

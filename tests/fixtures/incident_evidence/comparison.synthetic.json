@@ -1,0 +1,74 @@
+{
+  "affected_tenant_count": null,
+  "answer_releasable": false,
+  "baseline": {
+    "bucket_count": 2,
+    "end_exclusive": "2026-12-05T00:00:00Z",
+    "failed_requests": 6,
+    "failure_rate": {
+      "denominator": 300,
+      "numerator": 6
+    },
+    "requests": 300,
+    "start": "2026-12-04T23:58:00Z",
+    "success_rate": {
+      "denominator": 300,
+      "numerator": 294
+    },
+    "successful_requests": 294
+  },
+  "bucket_coverage_complete": true,
+  "business_impact_verified": false,
+  "comparison": {
+    "failed_request_delta": 44,
+    "failure_rate_delta": {
+      "denominator": 25,
+      "numerator": 12
+    },
+    "request_delta": -200
+  },
+  "data_origin": "SYNTHETIC",
+  "execution_authorized": false,
+  "gpu_attributable_failed_requests": null,
+  "iam_verified": false,
+  "incident_window": {
+    "bucket_count": 2,
+    "end_exclusive": "2026-12-05T00:02:00Z",
+    "failed_requests": 50,
+    "failure_rate": {
+      "denominator": 100,
+      "numerator": 50
+    },
+    "requests": 100,
+    "start": "2026-12-05T00:00:00Z",
+    "success_rate": {
+      "denominator": 100,
+      "numerator": 50
+    },
+    "successful_requests": 50
+  },
+  "input_sha256": {
+    "rca": "bbcb0286ba9a910ad7e0c2613f427a0f6c02effc036c586ace51825334526170",
+    "usage": "cb207bb77e776059965c85b1d3db04a755d6b6d3bb3c1a48a28e0e60957b3cf0"
+  },
+  "metric_contract": "terminal-inference-requests/v1",
+  "reported_sre_context": {
+    "endpoint_capture_sha256": "3f4f0e72d0d08e83b423d8a0efcc23ef3f0bf130c909809cccfce57cf97ac706",
+    "gpu_capture_sha256": "4d47343fcb810c5b9ceadf646b2d5d46046a6159498f684351ceb24bc321afa5",
+    "reported_endpoint_classification": "NO_READY_ENDPOINTS_OBSERVED",
+    "reported_reference_state": "REPORTED_POD_REFERENCE_MATCH"
+  },
+  "root_cause_verified": false,
+  "same_cluster_verified": false,
+  "schema_version": "data-agent.reported-incident-usage/v1",
+  "scope": {
+    "cluster_id": "cluster-a",
+    "namespace": "demo",
+    "service_name": "checkout",
+    "service_uid": "demo-service",
+    "tenant_id": "tenant-a"
+  },
+  "source_authenticated": false,
+  "source_event_completeness_verified": false,
+  "status": "PINNED_REPORTED_WINDOW_COMPARISON"
+}
