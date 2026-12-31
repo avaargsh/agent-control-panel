@@ -8,33 +8,38 @@ Gateway, Guard, or executor.
 
 ## Verified source and download
 
-The accepted [main run 51518827024](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024)
-produced the [offline preview artifact](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024/artifacts/17740861643)
-for tested source `d23f34067660b11b832945c5bca73188e25cb2a0`:
+The accepted [main run 52963931418](https://github.com/avaargsh/agent-control-panel/actions/runs/52963931418)
+produced the [offline preview artifact](https://github.com/avaargsh/agent-control-panel/actions/runs/52963931418/artifacts/18329912517)
+for tested source `6d8e5e28d49814893bf19aedb05711990a4d9f64` (tree
+`73df8ce2783d4966290781ee918cf7d2690c3bf9`):
 
-- GitHub wrapper ZIP SHA-256: `13917a1b969ab24bf4c4f0a832deaa4698c29d573404f078e745cbb564a5c753`.
-- Inner `.tar.gz` SHA-256: `b06b1ff53f172436697d2e7ae43da58386ea6817f12baf4e5af58ad00b5c7329`.
-- GitHub artifact expires 2026-12-31 05:39 UTC and requires signed-in repository access.
+- GitHub wrapper ZIP SHA-256: `dfd322da1777a6c94044247560ca1cf4829ad4a0849971dc2709baa2d0cd1532`.
+- Inner `.tar.gz` SHA-256: `18593c065a5517eae19f720de3f9015549dac7789632a6ab3813ac4ed86f0a78`.
+- GitHub artifact expires 2027-01-07 12:29 UTC and requires signed-in repository access.
 
 These are exact accepted source/byte identities, not a release signature.
-If download access has expired, either select a newer explicitly accepted
-artifact and verify its own source/digests, or build the source-pinned preview
-using Go 1.27.5 and the existing commands (no GitHub credential is needed to
-run the local Operations/Goal prepare path):
+The earlier [main run 51518827024](https://github.com/avaargsh/agent-control-panel/actions/runs/51518827024)
+for source `d23f34067660b11b832945c5bca73188e25cb2a0` is historical
+acceptance evidence; its download expired 2026-12-31 05:39 UTC.
+
+If the current artifact is expired or inaccessible, choose a newer explicitly
+accepted artifact and verify its own source/digests, or run this pinned
+source fallback. The source command checks the clean checkout, builds the two
+offline binaries with Go 1.27.5, verifies the synthetic Goal and read-only
+Operations behavior, and stops the process it starts:
 
 ```sh
+trusted_source_sha=6d8e5e28d49814893bf19aedb05711990a4d9f64
 git clone https://github.com/avaargsh/agent-control-panel.git
 cd agent-control-panel
-git checkout --detach d23f34067660b11b832945c5bca73188e25cb2a0
+git checkout --detach "$trusted_source_sha"
 export GOTOOLCHAIN=local
-make build
-bin/acp-goal prepare --file docs/examples/issue-goal.example.json
-LISTEN_ADDR=127.0.0.1:8080 bin/agent-control-panel
+python3 -B deploy/dev/offline-preview.py source --expect-source "$trusted_source_sha" --json
 ```
 
-The source build is not byte-identical to the CI archive. Verify its revision,
-actual read-only endpoints and synthetic proposal; stop using Ctrl-C. It does
-not provide the native Runtime or a completed Run.
+For an interactive instance, retain a verified installation with
+`--extract-to` as described below. The source build is not byte-identical to
+the CI archive and does not provide the native Runtime or a completed Run.
 
 ## Source first run
 
