@@ -10,7 +10,7 @@ or database. No GitHub token or existing database is required.
 
 - Linux (or a Linux development VM), Bash, Docker Engine running locally,
   OpenSSL, and a C compiler for the Go race detector.
-- Go **1.27.4**, matching the audited toolchain in the repository CI.
+- Go **1.27.5**, matching the audited toolchain in the repository CI.
 - Network access for the first image/module downloads. PostgreSQL uses the
   same version-family tag as CI; the NATS image uses an immutable digest.
 

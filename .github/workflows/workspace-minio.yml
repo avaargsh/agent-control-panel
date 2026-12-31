@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 pinned
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Start approved digest-pinned disposable MinIO
         shell: bash
@@ -55,7 +55,7 @@ jobs:
           S3BLOB_MINIO_TEST_ACCESS_KEY: acp-ci-access
           S3BLOB_MINIO_TEST_SECRET_KEY: acp-ci-secret-only
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go test -race -count=1 -run '^TestMinIOBackend$' -v ./internal/workspace/s3blob
       - name: Stop isolated MinIO
         if: always()

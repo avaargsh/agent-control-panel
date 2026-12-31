@@ -50,12 +50,12 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Go version / independent module graph
         working-directory: services/sandbox-journal
         run: |
-          test "$(go env GOVERSION)" = 'go1.27.4'
+          test "$(go env GOVERSION)" = 'go1.27.5'
           go mod verify
       - name: Verify source Go formatting
         run: |

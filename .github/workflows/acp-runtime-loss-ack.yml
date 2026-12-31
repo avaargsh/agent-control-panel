@@ -50,11 +50,11 @@ jobs:
         run: test "$(git rev-parse HEAD)" = '157bad70f3ef35b7cbc8a674ad74b0eb8f2a1e55'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Create two independent authoritative databases
         env:
@@ -132,11 +132,11 @@ jobs:
           test "$(git -C runtime-source rev-parse HEAD)" = "$EXPECTED_RUNTIME_SHA"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Create independent ACP and Runtime databases
         env:
@@ -211,11 +211,11 @@ jobs:
         run: test "$(git rev-parse HEAD)" = '0427c39d14482ff52595f1d25e10af9b872f7901'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 pinned
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Create two independent authoritative databases
         env:
@@ -302,7 +302,7 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE runtime72_disposable'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Same ACP Run mTLS recovery and Worker SIGKILL with synthetic HTTP
         working-directory: acp
@@ -317,7 +317,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(go env GOVERSION)" = 'go1.27.4'
+          test "$(go env GOVERSION)" = 'go1.27.5'
           go test -race -count=1 -v -run '^TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture$' ./internal/runtimeinspect | tee "$RUNNER_TEMP/same-run-model.log"
           grep -Fq -- '--- PASS: TestCrossServiceSameRunModelRecoveryWithLocalHTTPFixture ' "$RUNNER_TEMP/same-run-model.log"
           grep -Fq 'ACP_SAME_RUN_MODEL_RECOVERY_PASS:' "$RUNNER_TEMP/same-run-model.log"
